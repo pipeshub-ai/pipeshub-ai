@@ -4,7 +4,8 @@ import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from '@/lib/navigation';
 
-import { Badge, Flex, IconButton, Tooltip } from '@radix-ui/themes';
+import { Flex, Tooltip } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useNotificationStore } from '@/app/(main)/notifications/store';
 import { useMobileSidebarStore } from '@/lib/store/mobile-sidebar-store';
@@ -15,9 +16,6 @@ import { getModifierSymbol } from '@/lib/utils/platform';
 import { focusSidebarToggle } from '@/app/components/sidebar/sidebar-toggle-focus';
 import { BrandMark } from '@/config';
 import { useChatStore } from '@/chat/store';
-
-/** The 24px square of a header control: Radix's size 1 box with the ghost's negative margin cleared. */
-const HEADER_CONTROL_STYLE = { width: 'var(--space-5)', height: 'var(--space-5)', padding: 0, margin: 0 } as const;
 
 /** A count you check rather than a place you browse to, so it rides the bar with its number on the glyph. */
 function InboxButton() {
@@ -32,43 +30,41 @@ function InboxButton() {
     <Tooltip content={t('nav.inboxTooltip')} side="bottom">
       <IconButton
         data-ph-notifications-trigger=""
-        className="touch-hit"
-        variant="ghost"
-        color="gray"
-        size="1"
         aria-label={unreadCount > 0 ? t('nav.inboxUnread', { count: unreadCount }) : t('nav.inbox')}
         onClick={() => {
           if (isDrawerLayout) closeMobileSidebar();
           togglePanel();
         }}
-        style={{ ...HEADER_CONTROL_STYLE, position: 'relative', overflow: 'visible' }}
       >
-        <MaterialIcon name="inbox" size={16} color="var(--text-secondary)" />
+        <MaterialIcon name="inbox" size={16} />
         {unreadCount > 0 && (
-          <Badge
+          <span
             aria-hidden
-            size="1"
-            variant="solid"
-            color="red"
-            radius="full"
+            className="pop-in"
             style={{
-              // A dot with a number that rides the glyph: Radix's size 1 scaled down to 14px and a 9px count.
               position: 'absolute',
-              top: 'calc(var(--space-1) * -0.75)',
-              right: 'calc(var(--space-1) * -0.5)',
-              minWidth: 'calc(var(--space-4) * 0.875)',
-              height: 'calc(var(--space-4) * 0.875)',
-              paddingInline: 'calc(var(--space-1) * 0.75)',
+              top: 1,
+              right: 1,
+              minWidth: 14,
+              height: 14,
+              boxSizing: 'border-box',
+              paddingInline: 3,
+              display: 'inline-flex',
+              alignItems: 'center',
               justifyContent: 'center',
-              fontSize: 'calc(var(--font-size-1) * 0.75)',
+              borderRadius: 7,
+              fontSize: 10,
+              fontWeight: 500,
               lineHeight: 1,
-              // A ring in the rail's own ground, so the badge sits on the glyph rather than merging with it.
+              color: '#fff',
+              backgroundColor: 'var(--danger-fill)',
+              // A ring in the rail's own ground, so the count sits on the glyph rather than merging with it.
               boxShadow: '0 0 0 2px var(--surface-raised)',
               pointerEvents: 'none',
             }}
           >
             {label}
-          </Badge>
+          </span>
         )}
       </IconButton>
     </Tooltip>
@@ -92,16 +88,11 @@ export function SidebarHeaderActions() {
         <Tooltip content={t('sidebar.hideWithShortcut', { shortcut })} side="right">
           <IconButton
             data-sidebar-toggle="hide"
-            className="touch-hit"
-            variant="ghost"
-            color="gray"
-            size="1"
             aria-label={t('sidebar.hide')}
             onClick={() => {
               setNavCollapsed(true);
               focusSidebarToggle('show');
             }}
-            style={HEADER_CONTROL_STYLE}
           >
             <MaterialIcon name="left_panel_close" size={16} color="var(--text-secondary)" />
           </IconButton>

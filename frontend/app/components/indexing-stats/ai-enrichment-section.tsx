@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useId, useState } from 'react';
+import React, { useId } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { IndexActionButton } from './index-action-button';
 import { stageApplicableCount, type StageProgress } from './derive-records-status';
@@ -55,7 +56,6 @@ export function AiEnrichmentSection({
 }: AiEnrichmentSectionProps) {
   const { t } = useTranslation();
   const bodyId = useId();
-  const [isHeaderHovered, setIsHeaderHovered] = useState(false);
 
   // With named-entity extraction off every record reads SKIPPED, so the row would say nothing.
   const showEntities = Boolean(entities && stageApplicableCount(entities) > 0);
@@ -65,15 +65,14 @@ export function AiEnrichmentSection({
     <Flex
       direction="column"
       gap="3"
-      style={{ borderTop: '1px solid var(--olive-3)', paddingTop: 'var(--space-2)' }}
+      style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 'var(--space-2)' }}
     >
       <button
         type="button"
         aria-expanded={open}
         aria-controls={bodyId}
         onClick={() => onOpenChange(!open)}
-        onMouseEnter={() => setIsHeaderHovered(true)}
-        onMouseLeave={() => setIsHeaderHovered(false)}
+        className="hover-fill"
         style={{
           appearance: 'none',
           margin: 0,
@@ -86,21 +85,13 @@ export function AiEnrichmentSection({
           padding: `0 ${HEADER_INSET_X}`,
           border: 'none',
           borderRadius: 'var(--radius-2)',
-          backgroundColor: isHeaderHovered ? 'var(--olive-3)' : 'transparent',
-          color: 'var(--gray-12)',
+          backgroundColor: 'transparent',
+          color: 'var(--text-primary)',
           cursor: 'pointer',
           textAlign: 'left',
-          transition: 'background-color 150ms ease',
         }}
       >
-        <span aria-hidden style={{ display: 'inline-flex' }}>
-          <MaterialIcon
-            name="chevron_right"
-            size={CHEVRON_SIZE}
-            color="var(--gray-11)"
-            style={{ transform: open ? 'rotate(90deg)' : undefined, transition: 'transform 150ms ease' }}
-          />
-        </span>
+        <MaterialIcon name={open ? 'expand_more' : 'chevron_right'} size={CHEVRON_SIZE} color="var(--text-secondary)" />
         <Text size="2" weight="medium" style={{ flex: 1, minWidth: 0 }}>
           {t('workspace.connectors.overview.enrichment.title')}
         </Text>
@@ -114,7 +105,7 @@ export function AiEnrichmentSection({
           gap="4"
           style={{ padding: `0 ${HEADER_INSET_X} var(--space-1) ${BODY_INDENT}` }}
         >
-          <Text size="1" style={{ color: 'var(--gray-11)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {t('workspace.connectors.overview.enrichment.description')}
           </Text>
           <StageRow
@@ -153,30 +144,21 @@ function EnrichmentStatusBadge({ stages }: { stages: StageProgress[] }) {
 
   if (failed > 0) {
     return (
-      <Badge color="red" variant="soft" size="1">
-        <span aria-hidden style={{ display: 'inline-flex' }}>
-          <MaterialIcon name="error_outline" size={14} />
-        </span>
+      <Badge tone="danger" icon="error_outline">
         {t('workspace.connectors.overview.enrichment.failedCount', { count: failed })}
       </Badge>
     );
   }
   if (waiting > 0) {
     return (
-      <Badge color="gray" variant="soft" size="1">
-        <span aria-hidden style={{ display: 'inline-flex' }}>
-          <MaterialIcon name="schedule" size={14} />
-        </span>
+      <Badge icon="schedule">
         {t('workspace.connectors.overview.enrichment.inProgress')}
       </Badge>
     );
   }
   if (completed > 0) {
     return (
-      <Badge color="green" variant="soft" size="1">
-        <span aria-hidden style={{ display: 'inline-flex' }}>
-          <MaterialIcon name="check_circle" size={14} />
-        </span>
+      <Badge tone="success" icon="check_circle">
         {t('workspace.connectors.overview.enrichment.done')}
       </Badge>
     );
@@ -230,15 +212,15 @@ function StageRow({
     <Flex direction="column" gap="2">
       <Flex align="start" justify="between" gap="3">
         <Flex direction="column" style={{ minWidth: 0 }}>
-          <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+          <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
             {label}
           </Text>
-          <Text size="1" style={{ color: 'var(--gray-11)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {hint}
           </Text>
         </Flex>
         {applicable > 0 ? (
-          <Text size="2" weight="medium" style={{ color: 'var(--gray-12)', whiteSpace: 'nowrap' }}>
+          <Text size="2" weight="medium" style={{ color: 'var(--text-primary)', whiteSpace: 'nowrap' }}>
             {progressText}
           </Text>
         ) : null}
@@ -247,7 +229,7 @@ function StageRow({
       {applicable > 0 ? (
         <StageMeter label={label} progress={progress} applicable={applicable} valueText={progressText} />
       ) : progress.skipped === 0 ? (
-        <Text size="1" style={{ color: 'var(--gray-11)' }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
           {t('workspace.connectors.overview.enrichment.notStarted')}
         </Text>
       ) : null}
@@ -262,7 +244,7 @@ function StageRow({
                   style={{
                     width: 8,
                     height: 8,
-                    borderRadius: 2,
+                    borderRadius: 'var(--radius-1)',
                     backgroundColor: item.color,
                     // The waiting swatch is a pale track step; the ring keeps it visible on the panel.
                     boxShadow: item.key === 'waiting' ? 'inset 0 0 0 1px var(--accent-a7)' : undefined,
@@ -270,10 +252,10 @@ function StageRow({
                   }}
                 />
               ) : null}
-              <Text size="1" weight="medium" style={{ color: 'var(--gray-12)' }}>
+              <Text size="1" weight="medium" style={{ color: 'var(--text-primary)' }}>
                 {item.value}
               </Text>
-              <Text size="1" style={{ color: 'var(--gray-11)' }}>
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                 {item.label}
               </Text>
             </Flex>
@@ -285,7 +267,6 @@ function StageRow({
                 ariaLabel={retryLabel}
                 icon="replay"
                 color="orange"
-                iconColor="var(--orange-11)"
                 onClick={onRetry}
                 disabled={retryDisabled}
                 loading={retryBusy}
@@ -328,7 +309,7 @@ function StageMeter({
         display: 'flex',
         gap: 2,
         height: 8,
-        borderRadius: 4,
+        borderRadius: 'var(--radius-1)',
         overflow: 'hidden',
       }}
     >

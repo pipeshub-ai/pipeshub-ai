@@ -1,19 +1,13 @@
 'use client';
 
 import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
-import { overlayWidth } from '@/app/components/ui/responsive';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  Dialog,
-  Flex,
-  Text,
-  Button,
-  TextField,
-  VisuallyHidden,
-} from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { Flex, TextField } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Button } from '@/app/components/ui/button';
+import { Notice } from '@/app/components/ui/notice';
+import { FormField, LabeledTextField } from '../../components/form-field';
 import { useChangePassword } from '../hooks/use-change-password';
 import { validatePassword } from '@/lib/utils/validators';
 
@@ -71,217 +65,118 @@ export function ChangePasswordDialog({
     validatePassword(form.newPassword) === null &&
     form.confirmPassword === form.newPassword;
 
-
-  // ── Render ───────────────────────────────────────────────────────────────
+  const failed = view !== 'form';
 
   return (
-    <Dialog.Root open={open} onOpenChange={handleOpenChange}>
-      <Dialog.Content
-        style={{
-          width: overlayWidth(600),
-          padding: 'var(--space-5)',
-          borderRadius: 'var(--radius-5)',
-          border: '1px solid var(--olive-a3)',
-          boxShadow: '0 16px 36px -20px var(--slate-a7, rgba(217, 237, 255, 0.25)), 0 16px 64px 0 var(--slate-a2, rgba(216, 244, 246, 0.04)), 0 12px 60px 0 var(--black-a3, rgba(0, 0, 0, 0.15))',
-          overflow: 'hidden',
-        }}
-      >
-        <VisuallyHidden>
-          <Dialog.Title>{t('workspace.profile.changePassword.title')}</Dialog.Title>
-        </VisuallyHidden>
+    <AppDialog
+      open={open}
+      onOpenChange={handleOpenChange}
+      title={t('workspace.profile.changePassword.title')}
+      footer={
+        <>
+          <Button intent="secondary" type="button" onClick={handleClose} disabled={isLoading}>
+            {t('action.cancel')}
+          </Button>
+          {failed ? (
+            <Button type="button" onClick={handleTryAgain}>
+              {t('message.tryAgain')}
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              onClick={handleSave}
+              disabled={!isFormValid}
+              loading={isLoading}
+              loadingLabel={t('action.saving')}
+            >
+              {t('action.save')}
+            </Button>
+          )}
+        </>
+      }
+    >
+      {failed ? (
+        <Notice tone="danger" role="alert" title={t('workspace.profile.changePassword.updateError')}>
+          {apiErrorMessage}
+        </Notice>
+      ) : (
+        <Flex direction="column" gap="4">
+          <FormField label={t('workspace.profile.changePassword.currentPassword')} error={errors.currentPassword}>
+            <LabeledTextField
+              type="password"
+              autoComplete="current-password"
+              placeholder={t('workspace.profile.changePassword.currentPasswordPlaceholder')}
+              value={form.currentPassword}
+              onChange={(e) => {
+                const value = e.target.value;
+                setForm((f) => ({ ...f, currentPassword: value }));
+                if (errors.currentPassword)
+                  setErrors((prev) => ({ ...prev, currentPassword: undefined }));
+              }}
+            />
+          </FormField>
 
-        {view === 'form' ? (
-          /* ── Form view ─── */
-          <Flex direction="column" gap="4">
-            <Text size="5" weight="bold" style={{ color: 'var(--gray-12)' }}>
-              {t('workspace.profile.changePassword.title')}
-            </Text>
-
-            {/* Current Password */}
-            <Flex direction="column" gap="1">
-              <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
-                {t('workspace.profile.changePassword.currentPassword')}
-              </Text>
-              <TextField.Root
-                type="password"
-                autoComplete="current-password"
-                placeholder={t('workspace.profile.changePassword.currentPasswordPlaceholder')}
-                value={form.currentPassword}
-                onChange={(e) => {
-                  const value = e.target.value;
-                  setForm((f) => ({ ...f, currentPassword: value }));
-                  if (errors.currentPassword)
-                    setErrors((prev) => ({ ...prev, currentPassword: undefined }));
-                }}
-                color={errors.currentPassword ? 'red' : undefined}
-              />
-              {errors.currentPassword && (
-                <Text size="1" style={{ color: 'var(--red-a11)' }}>
-                  {errors.currentPassword}
-                </Text>
-              )}
-            </Flex>
-
-            {/* New Password */}
-            <Flex direction="column" gap="1">
-              <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
-                {t('workspace.profile.changePassword.newPassword')}
-              </Text>
-              <Text size="1" style={{ color: 'var(--gray-11)', fontWeight: 300 }}>
-                {t('validation.password.rules')}
-              </Text>
-              <TextField.Root
-                type={showNewPassword ? 'text' : 'password'}
-                autoComplete="new-password"
-                placeholder={t('workspace.profile.changePassword.newPasswordPlaceholder')}
-                value={form.newPassword}
-                onChange={(e) => {
-                  const value = e.target.value;
-                  setForm((f) => ({ ...f, newPassword: value }));
-                  // Inline strength validation
-                  const pwError = value ? validatePassword(value) : null;
-                  setErrors((prev) => ({ ...prev, newPassword: pwError ? t(`validation.password.${pwError}`) : undefined }));
-                  // Re-check confirm match if already filled
-                  if (form.confirmPassword) {
-                    setErrors((prev) => ({
-                      ...prev,
-                      confirmPassword:
-                        form.confirmPassword !== value
-                          ? t('validation.password.mismatch')
-                          : undefined,
-                    }));
-                  }
-                }}
-                color={errors.newPassword ? 'red' : undefined}
-              >
-                <TextField.Slot side="right">
-                  <PasswordRevealButton shown={showNewPassword} onToggle={() => setShowNewPassword((v) => !v)} />
-                </TextField.Slot>
-              </TextField.Root>
-              {errors.newPassword && (
-                <Text size="1" style={{ color: 'var(--red-a11)' }}>
-                  {errors.newPassword}
-                </Text>
-              )}
-            </Flex>
-
-            {/* Confirm New Password */}
-            <Flex direction="column" gap="1">
-              <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
-                {t('workspace.profile.changePassword.confirmPassword')}
-              </Text>
-              <TextField.Root
-                type={showConfirmPassword ? 'text' : 'password'}
-                autoComplete="new-password"
-                placeholder={t('workspace.profile.changePassword.confirmPasswordPlaceholder')}
-                value={form.confirmPassword}
-                onChange={(e) => {
-                  const value = e.target.value;
-                  setForm((f) => ({ ...f, confirmPassword: value }));
-                  // Inline match validation
-                  if (value && value !== form.newPassword) {
-                    setErrors((prev) => ({
-                      ...prev,
-                      confirmPassword: t('validation.password.mismatch'),
-                    }));
-                  } else {
-                    setErrors((prev) => ({ ...prev, confirmPassword: undefined }));
-                  }
-                }}
-                color={errors.confirmPassword ? 'red' : undefined}
-              >
-                <TextField.Slot side="right">
-                  <PasswordRevealButton shown={showConfirmPassword} onToggle={() => setShowConfirmPassword((v) => !v)} />
-                </TextField.Slot>
-              </TextField.Root>
-              {errors.confirmPassword && (
-                <Text size="1" style={{ color: 'var(--red-a11)' }}>
-                  {errors.confirmPassword}
-                </Text>
-              )}
-            </Flex>
-
-            {/* Buttons */}
-            <Flex justify="end" gap="2" style={{ marginTop: 'var(--space-1)' }}>
-              <Button
-                variant="outline"
-                color="gray"
-                size="2"
-                type="button"
-                onClick={handleClose}
-                disabled={isLoading}
-                style={{ cursor: isLoading ? 'not-allowed' : 'pointer' }}
-              >
-                {t('action.cancel')}
-              </Button>
-              <LoadingButton
-                variant="solid"
-                size="2"
-                type="button"
-                onClick={handleSave}
-                disabled={!isFormValid}
-                loading={isLoading}
-                loadingLabel={t('action.saving')}
-              >
-                {t('action.save')}
-              </LoadingButton>
-            </Flex>
-          </Flex>
-        ) : (
-          /* ── Error view ─── */
-          <Flex direction="column" gap="4">
-            {/* Icon row — matches avatar cell squarish style */}
-            <Flex
-              align="center"
-              justify="center"
-              style={{
-                width: 32,
-                height: 32,
-                borderRadius: 'var(--radius-2)',
-                backgroundColor: 'var(--red-3)',
-                flexShrink: 0,
+          <FormField
+            label={t('workspace.profile.changePassword.newPassword')}
+            description={t('validation.password.rules')}
+            error={errors.newPassword}
+          >
+            <LabeledTextField
+              type={showNewPassword ? 'text' : 'password'}
+              autoComplete="new-password"
+              placeholder={t('workspace.profile.changePassword.newPasswordPlaceholder')}
+              value={form.newPassword}
+              onChange={(e) => {
+                const value = e.target.value;
+                setForm((f) => ({ ...f, newPassword: value }));
+                // Inline strength validation
+                const pwError = value ? validatePassword(value) : null;
+                setErrors((prev) => ({ ...prev, newPassword: pwError ? t(`validation.password.${pwError}`) : undefined }));
+                // Re-check confirm match if already filled
+                if (form.confirmPassword) {
+                  setErrors((prev) => ({
+                    ...prev,
+                    confirmPassword:
+                      form.confirmPassword !== value
+                        ? t('validation.password.mismatch')
+                        : undefined,
+                  }));
+                }
               }}
             >
-              <MaterialIcon name="error_outline" size={18} color="var(--red-11)" />
-            </Flex>
+              <TextField.Slot side="right">
+                <PasswordRevealButton shown={showNewPassword} onToggle={() => setShowNewPassword((v) => !v)} />
+              </TextField.Slot>
+            </LabeledTextField>
+          </FormField>
 
-            <Flex direction="column" gap="2">
-              <Text size="4" weight="bold" style={{ color: 'var(--gray-12)' }}>
-                {t('workspace.profile.changePassword.updateError')}
-              </Text>
-              <Text
-                size="2"
-                style={{ color: 'var(--gray-11)', lineHeight: '20px' }}
-              >
-                {apiErrorMessage}
-              </Text>
-            </Flex>
-
-            {/* Buttons */}
-            <Flex justify="end" gap="2">
-              <Button
-                variant="outline"
-                color="gray"
-                size="2"
-                type="button"
-                onClick={handleClose}
-                style={{ cursor: 'pointer' }}
-              >
-                {t('action.cancel')}
-              </Button>
-              <Button
-                variant="solid"
-                size="2"
-                type="button"
-                onClick={handleTryAgain}
-                style={{ cursor: 'pointer' }}
-              >
-                {t('message.tryAgain')}
-              </Button>
-            </Flex>
-          </Flex>
-        )}
-      </Dialog.Content>
-    </Dialog.Root>
+          <FormField label={t('workspace.profile.changePassword.confirmPassword')} error={errors.confirmPassword}>
+            <LabeledTextField
+              type={showConfirmPassword ? 'text' : 'password'}
+              autoComplete="new-password"
+              placeholder={t('workspace.profile.changePassword.confirmPasswordPlaceholder')}
+              value={form.confirmPassword}
+              onChange={(e) => {
+                const value = e.target.value;
+                setForm((f) => ({ ...f, confirmPassword: value }));
+                // Inline match validation
+                if (value && value !== form.newPassword) {
+                  setErrors((prev) => ({
+                    ...prev,
+                    confirmPassword: t('validation.password.mismatch'),
+                  }));
+                } else {
+                  setErrors((prev) => ({ ...prev, confirmPassword: undefined }));
+                }
+              }}
+            >
+              <TextField.Slot side="right">
+                <PasswordRevealButton shown={showConfirmPassword} onToggle={() => setShowConfirmPassword((v) => !v)} />
+              </TextField.Slot>
+            </LabeledTextField>
+          </FormField>
+        </Flex>
+      )}
+    </AppDialog>
   );
 }

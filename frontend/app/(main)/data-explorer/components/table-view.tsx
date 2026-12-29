@@ -4,6 +4,7 @@ import { useMemo, useRef, useState } from 'react';
 import { Box, Flex, SegmentedControl, Text } from '@radix-ui/themes';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useTranslation } from 'react-i18next';
+import { EmptyState } from '@/app/components/ui/empty-state';
 import { colourFor } from '../engine/palette';
 import type { ExplorerGraph } from '../engine/model';
 
@@ -61,12 +62,12 @@ export function TableView({ graph, version, selected, selectedEdge, onSelect, on
           <SegmentedControl.Item value="nodes">{t('dataExplorer.table.nodes')}</SegmentedControl.Item>
           <SegmentedControl.Item value="edges">{t('dataExplorer.table.edges')}</SegmentedControl.Item>
         </SegmentedControl.Root>
-        <Text size="1" color="gray">{t('dataExplorer.table.rows', { n: rows.length.toLocaleString() })}</Text>
+        <Text size="1" color="gray" className="figures">{t('dataExplorer.table.rows', { n: rows.length.toLocaleString() })}</Text>
       </Flex>
       <Grid head={head} />
       <Box ref={parent} style={{ flex: 1, minHeight: 0, overflow: 'auto' }} role="grid" aria-rowcount={rows.length}>
         {rows.length === 0 ? (
-          <Flex align="center" justify="center" style={{ height: '100%' }}><Text size="2" color="gray">{t('dataExplorer.table.empty')}</Text></Flex>
+          <EmptyState title={t('dataExplorer.table.empty')} style={{ height: '100%' }} />
         ) : null}
         <div style={{ height: v.getTotalSize(), position: 'relative' }}>
           {v.getVirtualItems().map((item) => {
@@ -79,6 +80,7 @@ export function TableView({ graph, version, selected, selectedEdge, onSelect, on
                 role="row"
                 aria-selected={active}
                 tabIndex={0}
+                className="hover-fill focus-ring-inset"
                 onClick={open}
                 onKeyDown={(e) => { if (e.key === 'Enter') open(); }}
                 style={{

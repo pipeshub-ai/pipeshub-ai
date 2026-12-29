@@ -2,43 +2,22 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Flex, Text, Tooltip } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { Spinner } from '@/app/components/ui/spinner';
+import { Tooltip } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
 import {
   deriveInstanceSetupStatus,
   deriveInstanceSyncOperation,
   type InstanceSetupStatusKey,
   type InstanceSyncOperationKey,
 } from './instance-status';
+import { InfoRow } from './primitives';
 import type { ConnectorConfig, ConnectorInstance } from '../../types';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { useUserStore, selectRefreshedIsAdmin } from '@/lib/store/user-store';
 
-const SYNC_VALUE_COLOR: Record<
-  NonNullable<ReturnType<typeof deriveInstanceSyncOperation>>['badgeColor'],
-  string
-> = {
-  blue: 'var(--blue-11)',
-  amber: 'var(--amber-11)',
-  red: 'var(--red-11)',
-};
+const SYNC_TONE = { blue: 'info', amber: 'warning', red: 'danger' } as const;
 
-const ROW_LABEL_STYLE: React.CSSProperties = {
-  color: 'var(--gray-11)',
-  flexShrink: 0,
-  lineHeight: '16px',
-};
-
-const SETUP_VALUE_COLOR: Record<
-  ReturnType<typeof deriveInstanceSetupStatus>['badgeColor'],
-  string
-> = {
-  gray: 'var(--gray-11)',
-  amber: 'var(--amber-11)',
-  red: 'var(--red-11)',
-  green: 'var(--green-11)',
-};
+const SETUP_TONE = { gray: 'neutral', amber: 'warning', red: 'danger', green: 'success' } as const;
 
 const SETUP_I18N: Record<InstanceSetupStatusKey, string> = {
   not_configured: 'workspace.connectors.instanceStatus.setup.notConfigured',
@@ -93,35 +72,13 @@ export function InstanceSyncOperationIndicator({ instance }: { instance: Connect
   const syncOp = deriveInstanceSyncOperation(instance);
   if (!syncOp) return null;
 
-  const valueColor = SYNC_VALUE_COLOR[syncOp.badgeColor];
   const label = t(SYNC_I18N[syncOp.key], { defaultValue: SYNC_LABEL_DEFAULTS[syncOp.key] });
-  const tooltipContent = t(SYNC_TOOLTIP_I18N[syncOp.key], {
-    defaultValue: SYNC_TOOLTIP_DEFAULTS[syncOp.key],
-  });
-  const isInProgress =
-    syncOp.key === 'syncing' ||
-    syncOp.key === 'full_syncing' ||
-    syncOp.key === 'queued';
 
   return (
-    <Tooltip content={tooltipContent}>
-      <Flex
-        role="status"
-        aria-live="polite"
-        aria-label={label}
-        align="center"
-        gap="2"
-        style={{ flexShrink: 0, marginLeft: 'var(--space-2)' }}
-      >
-        {isInProgress ? (
-          <Spinner size={14} color={valueColor} ariaLabel={label} />
-        ) : (
-          <MaterialIcon name={syncOp.icon} size={14} color={valueColor} />
-        )}
-        <Text size="2" weight="medium" style={{ color: valueColor, whiteSpace: 'nowrap', lineHeight: '20px' }}>
-          {label}
-        </Text>
-      </Flex>
+    <Tooltip content={t(SYNC_TOOLTIP_I18N[syncOp.key], { defaultValue: SYNC_TOOLTIP_DEFAULTS[syncOp.key] })}>
+      <Badge tone={SYNC_TONE[syncOp.badgeColor]} dot role="status" aria-live="polite" style={{ flexShrink: 0 }}>
+        {label}
+      </Badge>
     </Tooltip>
   );
 }
@@ -134,11 +91,9 @@ export function InstanceSetupStatusRow({
   instance: ConnectorInstance;
   config?: ConnectorConfig;
 }) {
-  const isMobile = useIsMobile();
   const { t } = useTranslation();
   const setup = deriveInstanceSetupStatus(instance, config);
   const valueLabel = t(SETUP_I18N[setup.key]);
-  const valueColor = SETUP_VALUE_COLOR[setup.badgeColor];
 
   // The items' own titles say what to do; the generic text only frames them.
   const tooltip =
@@ -150,21 +105,11 @@ export function InstanceSetupStatusRow({
 
   return (
     <Tooltip content={tooltip}>
-      <Flex direction={isMobile ? 'column' : 'row'} align={isMobile ? 'start' : 'center'} gap={isMobile ? '1' : '4'} style={{ width: '100%' }}>
-        <Text
-          size="1"
-          weight="medium"
-          style={{ ...ROW_LABEL_STYLE, width: isMobile ? 'auto' : 164 }}
-        >
-          {t('workspace.connectors.instanceStatus.setup.rowLabel')}
-        </Text>
-        <Flex align="center" gap="2" style={{ minWidth: 0 }}>
-          <MaterialIcon name={setup.icon} size={14} color={valueColor} />
-          <Text size="2" style={{ color: valueColor, lineHeight: '20px' }}>
-            {valueLabel}
-          </Text>
-        </Flex>
-      </Flex>
+      <InfoRow label={t('workspace.connectors.instanceStatus.setup.rowLabel')}>
+        <Badge tone={SETUP_TONE[setup.badgeColor]} icon={setup.icon}>
+          {valueLabel}
+        </Badge>
+      </InfoRow>
     </Tooltip>
   );
 }
@@ -185,18 +130,18 @@ export function InstanceActionNeededBadge({
 
   return (
     <Tooltip content={items.map((item) => item.title).join('; ')}>
-      <Badge
-        asChild
-        color={anError ? 'red' : 'amber'}
-        variant="soft"
-        size="1"
-        style={{ flexShrink: 0, cursor: onOpen ? 'pointer' : 'default', minHeight: 24 }}
+      <Button
+        type="button"
+        intent={anError ? 'dangerQuiet' : 'secondary'}
+        size="sm"
+        icon="priority_high"
+        aria-label={label}
+        onClick={() => onOpen?.(instance)}
+        disabled={!onOpen}
+        style={{ flexShrink: 0 }}
       >
-        <button type="button" aria-label={label} onClick={() => onOpen?.(instance)} disabled={!onOpen}>
-          <MaterialIcon name="priority_high" size={14} />
-          {label}
-        </button>
-      </Badge>
+        {label}
+      </Button>
     </Tooltip>
   );
 }
@@ -209,8 +154,7 @@ export function InstanceLimitedBadge({ instance }: { instance: ConnectorInstance
 
   return (
     <Tooltip content={t('workspace.connectors.instanceStatus.limitedTooltip')}>
-      <Badge color="gray" variant="soft" size="1" tabIndex={0} style={{ flexShrink: 0, minHeight: 24 }}>
-        <MaterialIcon name="lock" size={14} />
+      <Badge icon="lock" tabIndex={0} style={{ flexShrink: 0 }}>
         {t('workspace.connectors.instanceStatus.limited')}
       </Badge>
     </Tooltip>
@@ -224,14 +168,12 @@ export function InstanceRemovingBadge({ describedBy }: { describedBy?: string })
   return (
     <Tooltip content={t('workspace.connectors.instanceCard.removing')}>
       <Badge
-        color="red"
-        variant="soft"
-        size="1"
+        tone="danger"
+        icon="delete"
         role="status"
         aria-describedby={describedBy}
-        style={{ flexShrink: 0, minHeight: 24 }}
+        style={{ flexShrink: 0 }}
       >
-        <MaterialIcon name="delete" size={14} />
         {label}
       </Badge>
     </Tooltip>

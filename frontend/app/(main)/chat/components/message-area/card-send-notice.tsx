@@ -1,7 +1,8 @@
 'use client';
 
 import React from 'react';
-import { Button, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useCardSend, type SendRetryReason } from '../../card-send';
@@ -77,8 +78,7 @@ export function CardSendNotice({ sendKey, what = 'answer', refusalText }: CardSe
           {what === 'code' ? t('cardSend.codeStopped', { reason }) : t('cardSend.stopped', { reason })}
         </Text>
       </Flex>
-      <Button type="button" size="2" variant="soft" color="gray" onClick={() => state.retry()} style={{ minHeight: 44 }}>
-        <MaterialIcon name="refresh" size={16} />
+      <Button intent="secondary" icon="refresh" type="button" onClick={() => state.retry()}>
         {t('cardSend.tryAgain')}
       </Button>
     </Flex>

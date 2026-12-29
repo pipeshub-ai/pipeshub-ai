@@ -1,7 +1,10 @@
 'use client';
 
 import { useEffect, useId, useRef, useState } from 'react';
-import { Badge, Flex, Select, Text, TextField } from '@radix-ui/themes';
+import { Flex, Select, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Card } from '@/app/components/ui/card';
+import { SearchField } from '@/app/components/ui/search-field';
 import { useTranslation } from 'react-i18next';
 import { GraphApi } from '../api';
 import type { CodeRepoInfo, SearchMatch } from '../types';
@@ -190,8 +193,9 @@ export function SearchBox({ includeTests, initialRepo, pinnedRepo, onPick, api =
             ))}
           </Select.Content>
         </Select.Root>
-        <TextField.Root
+        <SearchField
           ref={input}
+          loading={state === 'loading'}
           style={{ flex: '1 1 220px', minWidth: 0 }}
           value={query}
           placeholder={repo ? t('graph.ui.search.placeholder') : t('graph.ui.search.chooseFirst')}
@@ -203,9 +207,9 @@ export function SearchBox({ includeTests, initialRepo, pinnedRepo, onPick, api =
           aria-controls={listId}
           aria-activedescendant={active >= 0 ? `${listId}-${active}` : undefined}
           disabled={!repo}
-          onChange={(e) => {
+          onChange={(value) => {
             setDismissed(false);
-            setQuery(e.target.value);
+            setQuery(value);
           }}
           onFocus={() => setDismissed(false)}
           onKeyDown={onKeyDown}
@@ -222,18 +226,10 @@ export function SearchBox({ includeTests, initialRepo, pinnedRepo, onPick, api =
       </div>
       {/* A popover over the page, so typing never pushes the graph down. */}
       {hits.length > 0 && !dismissed ? (
-      <div
-        style={{
-          position: 'absolute',
-          top: '100%',
-          left: 0,
-          right: 0,
-          zIndex: 20,
-          background: 'var(--color-panel-solid)',
-          border: '1px solid var(--gray-6)',
-          borderRadius: 'var(--radius-2)',
-          boxShadow: 'var(--shadow-4)',
-        }}
+      <Card
+        padding="none"
+        className="enter-fade"
+        style={{ position: 'absolute', top: 'calc(100% + var(--space-1))', left: 0, right: 0, zIndex: 'var(--z-float)', boxShadow: 'var(--shadow-4)' }}
       >
       <ul
         id={listId}
@@ -248,12 +244,13 @@ export function SearchBox({ includeTests, initialRepo, pinnedRepo, onPick, api =
             role="option"
             aria-selected={i === active}
             onClick={() => pick(hit)}
+            className="hover-fill"
             style={{ cursor: 'pointer', padding: '6px 8px', borderRadius: 'var(--radius-2)', background: i === active ? 'var(--accent-3)' : undefined }}
           >
             <Flex gap="2" align="center">
-              {hit.kind ? <Badge color="gray">{hit.kind}</Badge> : null}
-              <Text size="2" weight="medium">{hit.qualified_name.replace(/^[a-z]+:/, '')}</Text>
-              <Text size="1" color="gray">{hit.file_path}</Text>
+              {hit.kind ? <Badge>{hit.kind}</Badge> : null}
+              <Text size="2" weight="medium" style={{ overflowWrap: 'anywhere' }}>{hit.qualified_name.replace(/^[a-z]+:/, '')}</Text>
+              <Text size="1" color="gray" truncate>{hit.file_path}</Text>
             </Flex>
           </li>
         ))}
@@ -262,7 +259,7 @@ export function SearchBox({ includeTests, initialRepo, pinnedRepo, onPick, api =
       {truncated || hits.length >= SEARCH_PAGE ? (
         <Text as="p" size="1" color="gray" role="status" style={{ margin: 0, padding: '4px 12px 8px' }}>{t('graph.ui.search.more')}</Text>
       ) : null}
-      </div>
+      </Card>
       ) : null}
     </Flex>
   );

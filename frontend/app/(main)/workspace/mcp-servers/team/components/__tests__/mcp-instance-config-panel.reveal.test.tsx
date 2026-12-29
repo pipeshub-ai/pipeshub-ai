@@ -15,7 +15,7 @@ const api = vi.hoisted(() => ({
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (k: string) => k }), initReactI18next: { type: '3rdParty', init: () => undefined } }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false }));
-vi.mock('@/lib/store/toast-store', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('@/lib/store/toast-store', () => ({ useToastStore: () => vi.fn(), toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('@/lib/api', () => ({ apiClient: { get: vi.fn(), post: vi.fn() }, isProcessedError: () => false, fieldErrorsOf: () => ({}) }));
 vi.mock('@/lib/hooks/use-secret-reveal-available', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/hooks/use-secret-reveal-available')>()),

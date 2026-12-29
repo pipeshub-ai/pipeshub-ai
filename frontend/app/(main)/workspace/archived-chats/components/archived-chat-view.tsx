@@ -5,6 +5,7 @@ import { Flex, Box, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { ChatResponse, buildCitationMapsFromApi } from '@/chat/components';
 import { ConversationSkeleton } from '@/app/(main)/chat/components/message-area/conversation-skeleton';
+import { Notice } from '@/app/components/ui/notice';
 import { ChatPixelIcon } from '@/app/components/ui/chat-pixel-icon';
 import { chatExtension, chatSlots } from '@/config';
 import { useUserStore } from '@/lib/store/user-store';
@@ -127,7 +128,7 @@ function EmptyState() {
         size={72}
         style={{ opacity: 0.55, color: 'var(--accent-11)' }}
       />
-      <Text size="2" style={{ color: 'var(--slate-11)' }}>
+      <Text size="2" style={{ color: 'var(--text-secondary)' }}>
         {t('workspace.archivedChats.selectPrompt')}
       </Text>
     </Flex>
@@ -136,7 +137,7 @@ function EmptyState() {
 
 function AuthorName({ name }: { name: string }) {
   return (
-    <Text as="div" size="1" weight="medium" dir="auto" style={{ color: 'var(--slate-11)' }}>
+    <Text as="div" size="1" weight="medium" dir="auto" style={{ color: 'var(--text-secondary)' }}>
       {name}
     </Text>
   );
@@ -148,7 +149,7 @@ function PlainMessage({ author, text }: Pick<MessagePair, 'author'> & { text: st
   return (
     <Flex direction="column" gap="1" data-testid="archived-message">
       {author !== undefined && <AuthorName name={author ?? t('common.you')} />}
-      <Text as="div" size="2" dir="auto" style={{ color: 'var(--slate-12)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+      <Text as="div" size="2" dir="auto" style={{ color: 'var(--text-primary)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
         <QueryText text={text} />
       </Text>
     </Flex>
@@ -181,8 +182,6 @@ export function ArchivedChatView({
   isLoading,
   error,
 }: ArchivedChatViewProps) {
-  const { t } = useTranslation();
-
   const writers = useWriters(messages);
   const messagePairs = useMemo(() => buildMessagePairs(messages, writers), [messages, writers]);
 
@@ -200,9 +199,7 @@ export function ArchivedChatView({
         role="alert"
         style={{ height: '100%', width: '100%' }}
       >
-        <Text size="2" style={{ color: 'var(--red-11)' }}>
-          {error}
-        </Text>
+        <Notice tone="danger">{error}</Notice>
       </Flex>
     );
   }

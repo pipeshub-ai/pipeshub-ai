@@ -43,12 +43,12 @@ export default function UserBadge({ user }: UserBadgeProps) {
       )}
       <Flex direction="column" style={{ minWidth: 0 }}>
         {user.name && (
-          <Text size="2" weight="medium" style={{ color: 'var(--gray-12)', ...ELLIPSIS }}>
+          <Text size="2" weight="medium" style={{ color: 'var(--text-primary)', ...ELLIPSIS }}>
             {user.name}
           </Text>
         )}
         {user.email && (
-          <Text size="1" style={{ color: 'var(--gray-11)', ...ELLIPSIS }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)', ...ELLIPSIS }}>
             {user.email}
           </Text>
         )}

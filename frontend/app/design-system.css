@@ -1,0 +1,471 @@
+/* The design system: size, shape and motion of every shared control and surface.
+   Change a value in the token blocks and every button, field, select, card, dialog and menu follows, whether it is
+   drawn by a kit component (app/components/ui) or straight from Radix. Colours and motion durations are in
+   globals.css. How to use all of it: docs/design-system.md.
+   Classes are doubled (.rt-X.rt-X) so these win over Radix's single-class rules in whatever order a build emits them. */
+
+/* ======================== Tokens ======================== */
+
+:root {
+  /* Control heights. sm: table rows, toolbars, dense panels. md: everything else. lg: sign-in and first-run forms. */
+  --control-sm: 28px;
+  --control-md: 32px;
+  --control-lg: 40px;
+  --control-pad-sm: 10px;
+  --control-pad-md: 12px;
+  --control-pad-lg: 16px;
+  /* The smallest area a finger can hit. Small controls keep their drawn size and grow an invisible edge. */
+  --touch-target: 44px;
+
+  /* A filled red button: dark enough for its white label (5.2:1) in both themes; Radix's own red is 3.9:1. */
+  --danger-fill: #ce2c31;
+  --danger-fill-hover: #b9262b;
+
+  /* Dialog widths, always capped by the screen. */
+  --dialog-sm: 420px;
+  --dialog-md: 520px;
+  --dialog-lg: 680px;
+  --dialog-xl: 920px;
+
+  /* Stacking order of layers outside Radix's own portals. Inside one component use 1, 2, 3. */
+  --z-sticky: 10;
+  --z-float: 20;
+  --z-panel: 100;
+  --z-overlay: 1000;
+  --z-toast: 10000;
+
+  /* Motion amounts. Durations and curves are the --motion-* roles in globals.css. */
+  --press-scale: 0.97;
+  --press-scale-icon: 0.92;
+  --enter-shift: 6px;
+  --stagger-step: 28ms;
+}
+
+/* On every Radix theme root, where Radix's own --space-* and --radius-* live: a token that reads them is empty on :root.
+   Corner radii: one step rounder than Radix's "medium", concentric with the paddings. */
+.radix-themes.radix-themes {
+  --radius-1: 4px;
+  --radius-2: 6px;
+  --radius-3: 8px;
+  --radius-4: 10px;
+  --radius-5: 14px;
+  --radius-6: 18px;
+
+  /* Every workspace page: the gutter at its sides, and the width its content stops growing at. The inset is padding,
+     so the scrollbar stays at the window's edge. Its 100% is the main column. */
+  --page-gutter: clamp(var(--space-4), 4vw, 40px);
+  --page-max: 1280px;
+  --page-inset: max(var(--page-gutter), calc((100% - var(--page-max)) / 2));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --press-scale: 1;
+    --press-scale-icon: 1;
+    --enter-shift: 0px;
+    --stagger-step: 0ms;
+  }
+}
+
+/* ======================== Buttons ======================== */
+
+.rt-BaseButton.rt-BaseButton {
+  position: relative;
+  font-weight: 500;
+  transition:
+    background-color var(--motion-micro) var(--motion-ease),
+    color var(--motion-micro) var(--motion-ease),
+    box-shadow var(--motion-micro) var(--motion-ease),
+    opacity var(--motion-micro) var(--motion-ease),
+    scale var(--motion-control) var(--motion-ease-settle);
+}
+.rt-BaseButton.rt-r-size-1 { --base-button-height: var(--control-sm); border-radius: var(--radius-2); }
+.rt-BaseButton.rt-r-size-2 { --base-button-height: var(--control-md); border-radius: var(--radius-2); }
+.rt-BaseButton.rt-r-size-3 { --base-button-height: var(--control-lg); border-radius: var(--radius-3); }
+.rt-BaseButton.rt-BaseButton[data-radius='full'] { border-radius: 9999px; }
+
+.rt-Button.rt-r-size-1:not(.rt-variant-ghost) { padding-inline: var(--control-pad-sm); gap: 6px; }
+.rt-Button.rt-r-size-2:not(.rt-variant-ghost) { padding-inline: var(--control-pad-md); gap: 6px; }
+.rt-Button.rt-r-size-3:not(.rt-variant-ghost) { padding-inline: var(--control-pad-lg); gap: 8px; }
+/* 15px, not Radix's 16: a large button's label sits between body and heading. */
+.rt-Button.rt-r-size-3 { font-size: 15px; }
+
+/* Outline is the secondary button: a hairline and the page's text colour, not Radix's heavy gray-a8 ring. */
+.rt-BaseButton.rt-variant-outline[data-accent-color='gray']:not([data-disabled]) {
+  color: var(--text-primary);
+  background-color: var(--color-panel-solid);
+  box-shadow: inset 0 0 0 1px var(--gray-a6);
+}
+@media (hover: hover) and (pointer: fine) {
+  .rt-BaseButton.rt-variant-outline[data-accent-color='gray']:not([data-disabled]):hover {
+    background-color: var(--fill-muted);
+    box-shadow: inset 0 0 0 1px var(--gray-a7);
+  }
+}
+
+/* The last step of a delete. */
+.rt-BaseButton.rt-variant-solid[data-accent-color='red']:not([data-disabled]) { background-color: var(--danger-fill); color: #fff; }
+@media (hover: hover) and (pointer: fine) {
+  .rt-BaseButton.rt-variant-solid[data-accent-color='red']:not([data-disabled]):hover { background-color: var(--danger-fill-hover); }
+}
+
+/* Quiet buttons are boxes of the same height as the others, not text with a negative margin, so a row of mixed buttons
+   lines up and nothing needs `margin: 0`. */
+.rt-BaseButton.rt-variant-ghost[data-intent] {
+  box-sizing: border-box;
+  height: var(--base-button-height);
+  margin: 0;
+}
+.rt-Button.rt-variant-ghost[data-intent] { padding: 0 8px; gap: 6px; }
+.rt-IconButton.rt-variant-ghost[data-intent] { width: var(--base-button-height); padding: 0; }
+
+/* Cannot be pressed yet but keeps its focus (aria-disabled), such as Send with an empty box: the disabled look, and the
+   fill eases in once it can. */
+.rt-BaseButton.rt-BaseButton[aria-disabled='true']:not([data-disabled]) {
+  background-color: var(--gray-a3);
+  color: var(--gray-a11);
+  box-shadow: none;
+  cursor: default;
+}
+.rt-BaseButton.rt-BaseButton.rt-variant-ghost[aria-disabled='true']:not([data-disabled]) { background-color: transparent; }
+
+/* A press sinks at once and springs back. Not on a button whose menu is open: it would twitch as the menu closes. */
+.rt-BaseButton.rt-BaseButton:active:not([data-disabled], :disabled, [aria-disabled='true'], [data-state='open']) {
+  scale: var(--press-scale);
+  transition-duration: var(--motion-micro), var(--motion-micro), var(--motion-micro), var(--motion-micro), 60ms;
+}
+.rt-IconButton.rt-IconButton.rt-IconButton:active:not([data-disabled], :disabled, [aria-disabled='true'], [data-state='open']) {
+  scale: var(--press-scale-icon);
+}
+
+/* A finger's hit area, without changing what is drawn. */
+@media (pointer: coarse) {
+  .rt-BaseButton.rt-BaseButton::before {
+    content: '';
+    position: absolute;
+    inset: min(0px, calc((100% - var(--touch-target)) / 2));
+  }
+}
+
+/* ======================== Fields ======================== */
+
+.rt-TextFieldRoot.rt-r-size-1 { --text-field-height: var(--control-sm); --text-field-border-radius: var(--radius-2); }
+.rt-TextFieldRoot.rt-r-size-2 { --text-field-height: var(--control-md); --text-field-border-radius: var(--radius-2); }
+.rt-TextFieldRoot.rt-r-size-3 { --text-field-height: var(--control-lg); --text-field-border-radius: var(--radius-3); font-size: 15px; }
+.rt-TextAreaRoot.rt-TextAreaRoot { border-radius: var(--radius-2); }
+.rt-TextAreaRoot.rt-r-size-3 { border-radius: var(--radius-3); }
+
+.rt-SelectTrigger.rt-r-size-1 { --select-trigger-height: var(--control-sm); border-radius: var(--radius-2); }
+.rt-SelectTrigger.rt-r-size-2 { --select-trigger-height: var(--control-md); border-radius: var(--radius-2); }
+.rt-SelectTrigger.rt-r-size-3 { --select-trigger-height: var(--control-lg); border-radius: var(--radius-3); font-size: 15px; }
+
+.rt-TextFieldRoot.rt-TextFieldRoot,
+.rt-TextAreaRoot.rt-TextAreaRoot,
+.rt-SelectTrigger.rt-SelectTrigger {
+  transition:
+    box-shadow var(--motion-micro) var(--motion-ease),
+    background-color var(--motion-micro) var(--motion-ease);
+}
+@media (hover: hover) and (pointer: fine) {
+  .rt-TextFieldRoot.rt-variant-surface:hover:not(:focus-within, :has(:disabled, :read-only)),
+  .rt-TextAreaRoot.rt-variant-surface:hover:not(:focus-within, :has(:disabled, :read-only)) {
+    box-shadow: inset 0 0 0 1px var(--gray-a8);
+  }
+}
+/* iOS zooms the page into a field whose text is under 16px. */
+@media (pointer: coarse) {
+  .rt-TextFieldInput.rt-TextFieldInput,
+  .rt-TextAreaInput.rt-TextAreaInput { font-size: 16px; }
+  .rt-TextFieldRoot.rt-r-size-1,
+  .rt-TextFieldRoot.rt-r-size-2 { --text-field-height: var(--control-lg); }
+  .rt-SelectTrigger.rt-r-size-2 { --select-trigger-height: var(--control-lg); }
+}
+
+/* Switches, checkboxes and radios change on the same clock. */
+.rt-SwitchRoot.rt-SwitchRoot::before,
+.rt-BaseCheckboxRoot.rt-BaseCheckboxRoot::before,
+.rt-BaseRadioRoot.rt-BaseRadioRoot::before {
+  transition:
+    background-color var(--motion-control) var(--motion-ease),
+    box-shadow var(--motion-control) var(--motion-ease);
+}
+.rt-BaseCheckboxIndicator.rt-BaseCheckboxIndicator { animation: check-in var(--motion-control) var(--motion-ease-settle) backwards; }
+@keyframes check-in {
+  from { opacity: 0; scale: 0.6; }
+}
+
+/* ======================== Surfaces ======================== */
+
+.rt-Card.rt-r-size-1,
+.rt-Card.rt-r-size-2,
+.rt-Card.rt-r-size-3 { --card-border-radius: var(--radius-4); }
+
+/* A card, tile or row that opens something. `.interactive` goes on the element that is pressed (the Card kit's
+   `interactive` prop adds it). The edge darkens and it lifts one pixel; nothing else on the page moves. */
+.interactive {
+  cursor: pointer;
+  transition:
+    background-color var(--motion-micro) var(--motion-ease),
+    border-color var(--motion-micro) var(--motion-ease),
+    box-shadow var(--motion-control) var(--motion-ease),
+    translate var(--motion-control) var(--motion-ease-settle),
+    scale var(--motion-control) var(--motion-ease-settle);
+}
+@media (hover: hover) and (pointer: fine) {
+  .interactive.interactive:hover {
+    border-color: var(--gray-a7);
+    box-shadow: var(--shadow-3);
+    translate: 0 -1px;
+  }
+}
+.interactive:active:not(:has(button:active, a:active)) {
+  scale: 0.99;
+  translate: 0 0;
+}
+.interactive:focus-visible {
+  outline: 2px solid var(--focus-8);
+  outline-offset: 2px;
+}
+
+/* A plain row, chip or hand-made button that only needs its colours to ease. */
+.eased {
+  transition:
+    background-color var(--motion-micro) var(--motion-ease),
+    border-color var(--motion-micro) var(--motion-ease),
+    color var(--motion-micro) var(--motion-ease),
+    box-shadow var(--motion-micro) var(--motion-ease),
+    opacity var(--motion-micro) var(--motion-ease);
+}
+
+/* A hand-made row that fills under the pointer: an option, a tree row, a menu-like list. Its resting colour may be
+   inline. A picked (aria-selected) or disabled row keeps its own. */
+button.hover-fill { background: none; }
+.hover-fill { transition: background-color var(--motion-micro) var(--motion-ease); }
+@media (hover: hover) and (pointer: fine) {
+  .hover-fill:hover:not([aria-selected='true'], [aria-disabled='true'], :disabled) { background-color: var(--fill-muted) !important; }
+}
+
+/* A row of a list that opens something: a quiet fill under the pointer, and a focus ring inside its edge where the
+   list clips. */
+.hover-row {
+  cursor: pointer;
+  transition: background-color var(--motion-micro) var(--motion-ease);
+}
+button.hover-row { border: 0; background: none; }
+@media (hover: hover) and (pointer: fine) {
+  .hover-row:hover { background-color: var(--fill-muted); }
+}
+.hover-row:focus-visible {
+  outline: 2px solid var(--focus-8);
+  outline-offset: -2px;
+}
+
+/* On a card or row that is a `.hover-host`: what shows only under the pointer or with the focus inside, and what gives
+   its place to it. A touch screen has no hover, so leave these two off there. */
+.hover-show,
+.hover-hide { transition: opacity var(--motion-micro) var(--motion-ease); }
+.hover-show,
+.hover-host:is(:hover, :focus-within) .hover-hide { opacity: 0; }
+.hover-host:is(:hover, :focus-within) .hover-show { opacity: 1; }
+
+/* The title of a card or row that opens as a whole: plain text to the eye, the way in for the keyboard. */
+.title-link {
+  appearance: none;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-1);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+/* The chevron of a kit button that opens a section: globals.css turns it only as a direct child of the button. */
+[aria-expanded='true'] > .button-label > .disclosure-chevron { transform: rotate(90deg); }
+
+.title-link:focus-visible {
+  outline: 2px solid var(--focus-8);
+  outline-offset: 2px;
+}
+
+/* ======================== Arriving ======================== */
+
+/* Content that takes the place of a loader, and a page after a route change. `backwards` only: once in place no
+   transform is left behind, so fixed and sticky children keep their own reference. */
+.enter {
+  animation: enter var(--motion-surface) var(--motion-ease-settle) backwards;
+}
+.enter-fade {
+  animation: enter-fade var(--motion-control) var(--motion-ease) backwards;
+}
+@keyframes enter {
+  from { opacity: 0; translate: 0 var(--enter-shift); }
+}
+@keyframes enter-fade {
+  from { opacity: 0; }
+}
+
+/* A grid or list whose items follow one another in. Items after the tenth come with it, so a long list never waits.
+   Put it on the parent once the data is there, not on a list that reorders. */
+.stagger > * {
+  animation: enter var(--motion-surface) var(--motion-ease-settle) backwards;
+  animation-delay: calc(var(--stagger-step) * 9);
+}
+.stagger > :nth-child(1) { animation-delay: 0ms; }
+.stagger > :nth-child(2) { animation-delay: var(--stagger-step); }
+.stagger > :nth-child(3) { animation-delay: calc(var(--stagger-step) * 2); }
+.stagger > :nth-child(4) { animation-delay: calc(var(--stagger-step) * 3); }
+.stagger > :nth-child(5) { animation-delay: calc(var(--stagger-step) * 4); }
+.stagger > :nth-child(6) { animation-delay: calc(var(--stagger-step) * 5); }
+.stagger > :nth-child(7) { animation-delay: calc(var(--stagger-step) * 6); }
+.stagger > :nth-child(8) { animation-delay: calc(var(--stagger-step) * 7); }
+.stagger > :nth-child(9) { animation-delay: calc(var(--stagger-step) * 8); }
+
+/* The panel of the tab just chosen. */
+.rt-TabsContent.rt-TabsContent[data-state='active'] {
+  animation: enter-fade var(--motion-control) var(--motion-ease) backwards;
+}
+
+/* ======================== Changing in place ======================== */
+
+/* IconSwap: two icons in one cell trade places. */
+.icon-swap { display: inline-grid; place-items: center; }
+.icon-swap > span {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  transition:
+    opacity var(--motion-control) var(--motion-ease),
+    scale var(--motion-control) var(--motion-ease-settle),
+    filter var(--motion-control) var(--motion-ease);
+}
+.icon-swap[data-swapped='false'] > :last-child,
+.icon-swap[data-swapped='true'] > :first-child { opacity: 0; scale: 0.6; filter: blur(3px); }
+
+/* Button: the label stays in place, unseen, under the spinner or the tick, so the width never changes. */
+/* The label takes the button's own alignment, so `justifyContent: 'space-between'` on a wide button spreads its parts. */
+.button-label { display: inline-flex; flex: 1 1 auto; align-items: center; justify-content: inherit; gap: inherit; min-width: 0; }
+.button-label,
+.button-mark {
+  transition:
+    opacity var(--motion-control) var(--motion-ease),
+    scale var(--motion-control) var(--motion-ease-settle),
+    filter var(--motion-control) var(--motion-ease);
+}
+[data-busy='true'] > .button-label { opacity: 0; scale: 0.94; filter: blur(2px); }
+.button-mark { position: absolute; inset: 0; display: grid; place-items: center; }
+@starting-style {
+  .button-mark { opacity: 0; scale: 0.6; }
+}
+
+/* A small count or dot that has just appeared on a button or a menu entry. */
+.pop-in { animation: pop-in var(--motion-surface) var(--motion-ease-spring) backwards; }
+@keyframes pop-in {
+  from { opacity: 0; scale: 0.5; }
+}
+
+/* ======================== Kit pieces ======================== */
+
+/* Card (app/components/ui/card.tsx) */
+.card {
+  box-sizing: border-box;
+  min-width: 0;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-4);
+  background-color: var(--color-panel-solid);
+}
+.card[data-surface='subtle'] { background-color: var(--surface-subtle); border-color: var(--border-subtle); }
+.card[data-padding='sm'] { padding: var(--space-3); }
+.card[data-padding='md'] { padding: var(--space-4); }
+.card[data-padding='lg'] { padding: var(--space-5); }
+.card[data-selected] {
+  border-color: var(--accent-8);
+  box-shadow: 0 0 0 1px var(--accent-8);
+}
+.card[aria-disabled='true'] { opacity: 0.6; cursor: default; }
+
+/* Badge (badge.tsx) */
+.rt-Badge.rt-Badge { border-radius: var(--radius-1); font-weight: 500; }
+.badge-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
+
+/* Notice (notice.tsx) */
+.rt-CalloutRoot.rt-CalloutRoot { border-radius: var(--radius-3); }
+/* Notice (notice.tsx): the text takes the row, so the action stands at its end. Radix's own grid stops at the text. */
+.rt-CalloutRoot[data-tone] { display: flex; }
+.rt-CalloutRoot[data-tone] > .rt-CalloutIcon { flex: none; }
+
+/* SearchField (search-field.tsx): the spinner and the magnifier share one box, so nothing moves. */
+.search-mark { display: grid; place-items: center; width: 16px; height: 16px; }
+.search-clear.search-clear.search-clear { --base-button-height: 20px; border-radius: var(--radius-1); animation: enter-fade var(--motion-micro) var(--motion-ease) backwards; }
+
+/* AppDialog (app-dialog.tsx): the title and the buttons stay while the body scrolls. */
+.app-dialog.app-dialog {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  max-height: min(85dvh, 860px);
+  border-radius: var(--radius-5);
+}
+.app-dialog-header { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-5) var(--space-5) 0; }
+.app-dialog-header:not(:has(+ .app-dialog-body)) { padding-bottom: var(--space-4); }
+.app-dialog-title.app-dialog-title { color: var(--text-primary); text-wrap: balance; overflow-wrap: anywhere; }
+.app-dialog-description.app-dialog-description { color: var(--text-secondary); text-wrap: pretty; overflow-wrap: anywhere; }
+.app-dialog-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-4) var(--space-5) var(--space-5); }
+.app-dialog-body:first-child { padding-top: var(--space-5); }
+.app-dialog-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-5);
+  border-top: 1px solid var(--border-subtle);
+}
+/* A question is short: its buttons sit right under it. */
+[role='alertdialog'] > .app-dialog-footer { border-top: 0; padding-top: 0; padding-bottom: var(--space-5); }
+@media (max-width: 520px) {
+  .app-dialog-header { padding: var(--space-4) var(--space-4) 0; }
+  .app-dialog-body { padding: var(--space-3) var(--space-4) var(--space-4); }
+  .app-dialog-footer { padding: var(--space-3) var(--space-4); }
+  .app-dialog-footer > .rt-Button { flex: 1 1 auto; }
+}
+
+/* A usage meter: the full-width fill slides to its value, so its rounded end keeps its shape. */
+.meter { overflow: hidden; border-radius: 9999px; background: var(--fill-ghost-hover); }
+.meter > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  transition: transform var(--motion-surface) var(--motion-ease-settle);
+  animation: meter-fill var(--motion-page) var(--motion-ease-settle) backwards;
+}
+@keyframes meter-fill {
+  from { transform: translateX(-100%); }
+}
+
+/* Figures that sit in columns or change in place. */
+.figures { font-variant-numeric: tabular-nums; }
+
+/* IconTile (icon-tile.tsx) */
+.icon-tile {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-2);
+  background: var(--gray-a3);
+  color: var(--text-secondary);
+}
+.icon-tile[data-size='sm'] { width: 24px; height: 24px; border-radius: var(--radius-1); }
+.icon-tile[data-size='lg'] { width: 40px; height: 40px; border-radius: var(--radius-3); }
+.icon-tile[data-tone='accent'] { background: var(--accent-a3); color: var(--accent-11); }
+.icon-tile[data-tone='success'] { background: var(--green-a3); color: var(--green-11); }
+.icon-tile[data-tone='info'] { background: var(--blue-a3); color: var(--blue-11); }
+.icon-tile[data-tone='warning'] { background: var(--amber-a3); color: var(--amber-11); }
+.icon-tile[data-tone='danger'] { background: var(--red-a3); color: var(--red-11); }
+
+/* A secondary button that stands in a form as its field: full width, the value on the left, the chevron at the end. */
+.field-trigger.field-trigger { width: 100%; min-width: 0; justify-content: flex-start; }

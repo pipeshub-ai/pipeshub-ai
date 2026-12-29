@@ -17,7 +17,7 @@ import {
 import '@xyflow/react/dist/style.css';
 import { Box, Flex } from '@radix-ui/themes';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { IconButton } from '@/app/components/ui/icon-button';
 import type { FlowNodeData } from '../types';
 import type { NodeTemplate } from '../types';
 import type { Connector } from '@/app/(main)/workspace/connectors/types';
@@ -62,32 +62,17 @@ function CanvasControlsInner({ insetLeft }: { insetLeft: number }) {
       showInteractive={false}
       // Beside the floating palette, not under it; moves with the palette's slide.
       className="agent-builder-canvas-controls"
-      style={{ left: Math.max(0, insetLeft - 16) }}
+      style={{ left: Math.max(0, insetLeft - 16), gap: 2, padding: 3 }}
     >
-      <button
+      <IconButton size="md" icon="add" type="button" onClick={() => zoomIn()} aria-label={t('agentBuilder.zoomInAria')} />
+      <IconButton size="md" icon="remove" type="button" onClick={() => zoomOut()} aria-label={t('agentBuilder.zoomOutAria')} />
+      <IconButton
+        size="md"
+        icon="fit_screen"
         type="button"
-        className="react-flow__controls-button"
-        onClick={() => zoomIn()}
-        aria-label={t('agentBuilder.zoomInAria')}
-      >
-        <MaterialIcon name="add" size={20} color="currentColor" />
-      </button>
-      <button
-        type="button"
-        className="react-flow__controls-button"
-        onClick={() => zoomOut()}
-        aria-label={t('agentBuilder.zoomOutAria')}
-      >
-        <MaterialIcon name="remove" size={20} color="currentColor" />
-      </button>
-      <button
-        type="button"
-        className="react-flow__controls-button"
         onClick={() => fitView(fitOptions(isMobile, insetLeft))}
         aria-label={t('agentBuilder.fitViewAria')}
-      >
-        <MaterialIcon name="fit_screen" size={20} color="currentColor" />
-      </button>
+      />
     </Controls>
   );
 }

@@ -2,9 +2,11 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, Text, Button, Badge, IconButton } from '@radix-ui/themes';
-import { LoadingButton } from '@/app/components/ui/loading-button';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Flex, Text } from '@radix-ui/themes';
+import type { Tone } from '@/app/components/ui/design-config';
+import { IconTile } from '@/app/components/ui/icon-tile';
+import { Button } from '@/app/components/ui/button';
+import { Badge } from '@/app/components/ui/badge';
 import type { AuthCardState } from '../types';
 
 // ========================================
@@ -17,33 +19,16 @@ interface AuthCardProps {
   onAuthenticate: () => void;
   onRetry?: () => void;
   loading?: boolean;
-  /** When true, omit outer shell (use inside a parent olive card). */
-  embedded?: boolean;
 }
 
 // ========================================
 // State configuration
 // ========================================
 
-const stateConfig: Record<
-  AuthCardState,
-  { icon: string; iconBg: string; iconColor: string }
-> = {
-  empty: {
-    icon: 'shield',
-    iconBg: 'var(--olive-3)',
-    iconColor: 'var(--gray-11)',
-  },
-  success: {
-    icon: 'check',
-    iconBg: 'var(--green-3)',
-    iconColor: 'var(--green-11)',
-  },
-  failed: {
-    icon: 'error_outline',
-    iconBg: 'var(--red-3)',
-    iconColor: 'var(--red-11)',
-  },
+const STATE_TILE: Record<AuthCardState, { icon: string; tone: Tone }> = {
+  empty: { icon: 'shield', tone: 'neutral' },
+  success: { icon: 'check', tone: 'success' },
+  failed: { icon: 'error_outline', tone: 'danger' },
 };
 
 // ========================================
@@ -56,110 +41,49 @@ export function AuthCard({
   onAuthenticate,
   onRetry,
   loading = false,
-  embedded = false,
 }: AuthCardProps) {
   const { t } = useTranslation();
-  const config = stateConfig[state];
 
   return (
-    <Flex
-      direction="column"
-      gap="4"
-      style={{
-        width: '100%',
-        ...(embedded
-          ? {
-              padding: 0,
-              backgroundColor: 'transparent',
-              border: 'none',
-            }
-          : {
-              padding: 16,
-              backgroundColor: 'var(--olive-2)',
-              border: '1px solid var(--olive-3)',
-              borderRadius: 'var(--radius-2)',
-            }),
-      }}
-    >
-      {/* Icon + text */}
-      <Flex direction="column" gap="3">
-        {/* Icon badge */}
-        <Flex
-          align="center"
-          justify="center"
-          style={{
-            width: 24,
-            height: 24,
-            borderRadius: 'var(--radius-2)',
-            backgroundColor: config.iconBg,
-            flexShrink: 0,
-          }}
-        >
-          <MaterialIcon name={config.icon} size={16} color={config.iconColor} />
-        </Flex>
-
-        {/* Title + subtitle */}
-        <Flex direction="column" gap="1">
-          <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+    <Flex direction="column" gap="4" width="100%">
+      <Flex align="center" gap="3">
+        <IconTile {...STATE_TILE[state]} />
+        <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
+          <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
             {t('workspace.connectors.authCard.title', { name: connectorName })}
           </Text>
-          <Text size="1" style={{ color: 'var(--gray-11)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {t('workspace.connectors.authCard.description', { name: connectorName })}
           </Text>
         </Flex>
       </Flex>
 
-      {/* Action area — varies by state */}
       {state === 'empty' && (
-        <LoadingButton
-          variant="solid"
-          size="2"
+        <Button
           onClick={onAuthenticate}
           loading={loading}
           loadingLabel={t('workspace.connectors.authCard.loading')}
           style={{ width: '100%' }}
         >
           {t('workspace.connectors.authCard.title', { name: connectorName })}
-        </LoadingButton>
+        </Button>
       )}
 
       {state === 'success' && (
-        <Badge
-          size="2"
-          style={{
-            backgroundColor: 'var(--green-a3)',
-            color: 'var(--green-a11)',
-            width: 'fit-content',
-            padding: 'var(--space-1) var(--space-2)',
-          }}
-        >
+        <Badge tone="success" size="md" style={{ alignSelf: 'flex-start' }}>
           {t('workspace.connectors.authCard.successBadge', { name: connectorName })}
         </Badge>
       )}
 
       {state === 'failed' && (
         <Flex align="center" gap="2">
-          <Badge
-            size="2"
-            style={{
-              backgroundColor: 'var(--red-a3)',
-              color: 'var(--red-a11)',
-              padding: 'var(--space-1) var(--space-2)',
-            }}
-          >
+          <Badge tone="danger" size="md">
             {t('workspace.connectors.authCard.failureBadge', { name: connectorName })}
           </Badge>
           {onRetry && (
-            <IconButton
-              aria-label={t('action.tryAgain')}
-              variant="ghost"
-              color="gray"
-              size="1"
-              onClick={onRetry}
-              style={{ cursor: 'pointer' }}
-            >
-              <MaterialIcon name="replay" size={16} color="var(--gray-11)" />
-            </IconButton>
+            <Button intent="secondary" size="sm" icon="replay" onClick={onRetry}>
+              {t('action.tryAgain')}
+            </Button>
           )}
         </Flex>
       )}

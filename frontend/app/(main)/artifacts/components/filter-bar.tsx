@@ -1,10 +1,12 @@
 'use client';
 
+import { useRef } from 'react';
 import { Box, Flex, SegmentedControl } from '@radix-ui/themes';
 import { ShimmerBar } from '@/app/components/data-display/page-skeletons';
 import { FilterDropdown, DateRangePicker, type DateFilterType } from '@/app/components/ui';
 import { useTranslation } from 'react-i18next';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { scrollEdgeFade, useScrollEdges } from '@/lib/hooks/use-scroll-edges';
 import { ARTIFACTS_OWNERSHIP_TABS, GALLERY_ARTIFACT_TYPES, type ArtifactsOwnership } from '../types';
 import { useArtifactsStore } from '../store';
 
@@ -41,6 +43,8 @@ function isoToEpochEnd(iso: string): number {
 export function ArtifactsFilterBar() {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
+  const rowRef = useRef<HTMLDivElement>(null);
+  const edges = useScrollEdges(rowRef);
   const artifactTypes = useArtifactsStore((s) => s.artifactTypes);
   const dateFrom = useArtifactsStore((s) => s.dateFrom);
   const dateTo = useArtifactsStore((s) => s.dateTo);
@@ -79,19 +83,26 @@ export function ArtifactsFilterBar() {
 
   return (
     <Flex
+      ref={rowRef}
       align="center"
       gap="2"
-      wrap="wrap"
-      style={{ padding: 'var(--space-2) var(--space-4)', flexShrink: 0 }}
+      wrap={isMobile ? 'nowrap' : 'wrap'}
+      // Phones keep the one row and scroll it, as the Collections filters do.
+      className={isMobile ? 'kb-filter-bar-mobile no-scrollbar' : undefined}
+      style={{
+        padding: isMobile ? 'var(--space-2)' : 'var(--space-2) var(--space-4)',
+        borderBottom: '1px solid var(--border-subtle)',
+        flexShrink: 0,
+        ...(isMobile ? { overflowX: 'auto', ...scrollEdgeFade(edges) } : undefined),
+      }}
     >
       {/* Radix gives every segment the widest label's width, so phones get short labels. */}
-      <Box className="no-scrollbar" style={{ maxWidth: '100%', overflowX: 'auto' }}>
+      <Box>
         <SegmentedControl.Root
           value={ownership}
           onValueChange={(value) => setOwnership(value as ArtifactsOwnership)}
           size="1"
-          // Same 28px as the Type and Date filters beside it (size 1 alone is 24px).
-          style={{ height: 28 }}
+          style={{ height: 'var(--control-sm)' }}
         >
           {ARTIFACTS_OWNERSHIP_TABS.map((tab) => (
             <SegmentedControl.Item key={tab} value={tab}>
@@ -100,7 +111,7 @@ export function ArtifactsFilterBar() {
                 {countsPending ? (
                   <ShimmerBar width={18} height={10} radius="999px" />
                 ) : (
-                  <span style={{ color: 'var(--slate-11)' }}>({counts[tab]})</span>
+                  <span style={{ color: 'var(--text-secondary)' }}>({counts[tab]})</span>
                 )}
               </Flex>
             </SegmentedControl.Item>

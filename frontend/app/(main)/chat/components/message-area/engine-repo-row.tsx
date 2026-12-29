@@ -49,7 +49,7 @@ export function EngineRepoRow({ repo }: { repo: RepoActivity }) {
   const link = repo.action === 'prOpened' ? safeGithubUrl(repo.url) : null;
   return (
     <Flex align="center" gap="2" wrap="wrap" data-testid="engine-repo" data-action={repo.action} style={{ minWidth: 0, minHeight: 24 }}>
-      <Text size="1" style={{ color: failed ? 'var(--red-11)' : 'var(--slate-11)', overflowWrap: 'anywhere', minWidth: 0 }}>
+      <Text size="1" style={{ color: failed ? 'var(--red-11)' : 'var(--text-secondary)', overflowWrap: 'anywhere', minWidth: 0 }}>
         {repoActivityText(t, repo)}
       </Text>
       {link ? (

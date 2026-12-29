@@ -2,7 +2,8 @@
 
 import React, { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Flex, IconButton, Text, Tooltip } from '@radix-ui/themes';
+import { Box, Flex, Text, Tooltip } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import {
   ThemeableAssetIcon,
@@ -150,7 +151,7 @@ export function AgentBuilderWebSearchSection({
             as="p"
             size="1"
             style={{
-              color: 'var(--slate-11)',
+              color: 'var(--text-secondary)',
               padding: '4px 8px',
             }}
           >
@@ -291,7 +292,7 @@ function ProviderRow({
           <MaterialIcon
             name={meta.icon}
             size={18}
-            color="var(--slate-11)"
+            color="var(--text-secondary)"
             style={{ flexShrink: 0 }}
           />
         )}
@@ -301,7 +302,7 @@ function ProviderRow({
           style={{
             flex: 1,
             minWidth: 0,
-            color: 'var(--slate-12)',
+            color: 'var(--text-primary)',
             overflow: 'hidden',
             textOverflow: 'ellipsis',
             whiteSpace: 'nowrap',
@@ -366,9 +367,6 @@ function ProviderRow({
               <IconButton
                 aria-label={isConfigured ? t('action.edit') : t('agentBuilder.configureShort')}
                 type="button"
-                size="1"
-                variant="ghost"
-                color="gray"
                 onClick={(e) => {
                   e.stopPropagation();
                   onConfigure();
@@ -379,7 +377,7 @@ function ProviderRow({
                   name="settings"
                   size={16}
                   color={
-                    isConfigured ? 'var(--slate-11)' : 'var(--amber-11)'
+                    isConfigured ? 'var(--text-secondary)' : 'var(--amber-11)'
                   }
                 />
               </IconButton>

@@ -50,7 +50,7 @@ function OrgShareRow({ read, onChanged }: { read: SkillSharesRead; onChanged: ()
     <Flex align="center" justify="between" gap="3" style={{ padding: 'var(--space-2) 0' }}>
       <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
         <Text size="2" weight="medium">{t('workspace.skills.sharing.org')}</Text>
-        <Text size="1" style={{ color: 'var(--gray-11)' }}>{t('workspace.skills.sharing.orgDescription')}</Text>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>{t('workspace.skills.sharing.orgDescription')}</Text>
       </Flex>
       <Select.Root
         size="1"

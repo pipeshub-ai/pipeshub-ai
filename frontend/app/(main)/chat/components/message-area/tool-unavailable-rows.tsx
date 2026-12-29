@@ -2,7 +2,8 @@
 
 import React from 'react';
 import NextLink from 'next/link';
-import { Button, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { approvalAction } from '../../approval-preview';
 import type { MessagePart, UnavailableTool } from '../../types';
@@ -58,13 +59,13 @@ export function ToolUnavailableRows({ tools }: { tools: UnavailableTool[] }) {
         const connectable = hit.reason === CONNECTABLE_REASON;
         return (
           <Flex key={`${hit.toolset}:${hit.tool}`} align="center" gap="2" wrap="wrap" data-testid="tool-unavailable-row">
-            <Text size="1" style={{ color: 'var(--slate-11)', flex: '1 1 12rem', minWidth: 0, overflowWrap: 'anywhere' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)', flex: '1 1 12rem', minWidth: 0, overflowWrap: 'anywhere' }}>
               {connectable
                 ? t('agentActivity.unavailable.notConnected', { tool: name })
                 : t('agentActivity.unavailable.notAvailable', { tool: name })}
             </Text>
             {connectable ? (
-              <Button asChild size="1" variant="soft" style={{ minHeight: 32 }}>
+              <Button intent="accent" size="sm" asChild style={{ minHeight: 32 }}>
                 <NextLink href={connectHref(hit.toolset)} aria-label={t('agentActivity.unavailable.connectLabel', { tool: name })}>
                   {t('agentActivity.unavailable.connect')}
                 </NextLink>

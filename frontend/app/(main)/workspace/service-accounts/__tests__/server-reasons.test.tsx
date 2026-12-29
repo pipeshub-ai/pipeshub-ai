@@ -77,7 +77,7 @@ describe('Service account tokens', () => {
     renderInTheme(<ServiceAccountTokensPanel open onOpenChange={() => {}} account={ACCOUNT} />);
     fireEvent.click(await screen.findByRole('button', { name: new RegExp(text.tokens.newToken) }));
     fireEvent.change(screen.getByPlaceholderText(text.tokens.namePlaceholder), { target: { value: 'Digest job' } });
-    fireEvent.click(await screen.findByRole('checkbox'));
+    fireEvent.click(await screen.findByRole('checkbox', { name: /kb:read/ }));
     fireEvent.click(screen.getByRole('button', { name: text.tokens.mint }));
 
     await waitFor(() =>

@@ -2,12 +2,14 @@
 
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Box, Button, Flex, Heading, Text, TextField } from '@radix-ui/themes';
+import { Box, Flex, Heading, Text, TextField } from '@radix-ui/themes';
+import type { Tone } from '@/app/components/ui/design-config';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
 import { useToastStore } from '@/lib/store/toast-store';
 import { formatRelativeTime } from '@/lib/utils/formatters';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Spinner } from '@/app/components/ui/spinner';
-import { LoadingButton } from '@/app/components/ui/loading-button';
 import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
 import { usePaginatedList } from '@/app/(main)/workspace/hooks/use-paginated-list';
 import { ConnectorsApi } from '../../api';
@@ -22,13 +24,13 @@ import type {
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { Fold } from '@/app/components/ui/fold';
 
-const STATUS_COLOR: Record<UserAccessRosterStatus, React.ComponentProps<typeof Badge>['color']> = {
-  connected: 'jade',
-  needs_reconnect: 'red',
-  invited: 'blue',
-  not_invited: 'gray',
-  opted_out: 'amber',
-  no_account: 'gray',
+const STATUS_TONE: Record<UserAccessRosterStatus, Tone> = {
+  connected: 'success',
+  needs_reconnect: 'danger',
+  invited: 'info',
+  not_invited: 'neutral',
+  opted_out: 'warning',
+  no_account: 'neutral',
 };
 
 const PAGE_SIZE = 20;
@@ -221,19 +223,19 @@ export function ConnectedUsers({
               <Text size="2" weight="medium" style={{ overflowWrap: 'anywhere' }}>
                 {who}
               </Text>
-              <Badge color={STATUS_COLOR[p.status]} variant="soft" size="1">
+              <Badge tone={STATUS_TONE[p.status]} dot={p.status === 'connected'}>
                 {statusLabel(p.status)}
               </Badge>
             </Flex>
-            <Text size="1" color="gray" style={{ overflowWrap: 'anywhere' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)', overflowWrap: 'anywhere' }}>
               {[p.name ? p.email : null, line].filter(Boolean).join(' · ')}
             </Text>
           </Flex>
           {/* Opted out or no account: no action; the badge and line say why. */}
           {p.userId && p.status !== 'connected' && p.status !== 'opted_out' ? (
-            <LoadingButton
-              size="1"
-              variant="soft"
+            <Button
+              intent="accent"
+              size="sm"
               disabled={inviting !== null}
               loading={inviting === p.userId}
               onClick={() => void invite(p.userId as string, { userIds: [p.userId as string] })}
@@ -244,13 +246,12 @@ export function ConnectedUsers({
               }
             >
               {firstInvite ? t('workspace.connectors.userAccess.admin.invite') : t('workspace.connectors.userAccess.admin.remind')}
-            </LoadingButton>
+            </Button>
           ) : null}
           {p.userId && p.connection ? (
             <Button
-              size="1"
-              variant="soft"
-              color="red"
+              intent="dangerGhost"
+              size="sm"
               onClick={() => setRemoving(p)}
               aria-label={t('workspace.connectors.userAccess.admin.removeWho', { name: who })}
             >
@@ -272,10 +273,10 @@ export function ConnectedUsers({
       <section aria-labelledby={headingId}>
         <Flex direction="column" gap="3">
           <Flex direction="column" gap="1">
-            <Heading as="h3" id={headingId} size="3">
+            <Heading as="h3" id={headingId} size="3" weight="medium">
               {t('workspace.connectors.userAccess.admin.title')}
             </Heading>
-            <Text size="2" color="gray">
+            <Text size="2" style={{ color: 'var(--text-secondary)' }}>
               {t('workspace.connectors.userAccess.admin.description')}
             </Text>
           </Flex>
@@ -294,7 +295,7 @@ export function ConnectedUsers({
                 ? ` · ${t('workspace.connectors.userAccess.admin.needReconnect', { count: counts.needs_reconnect })}`
                 : ''}
             </Text>
-            <Text size="1" color="gray">
+            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
               {summary.membersUpdatedAt
                 ? t('workspace.connectors.userAccess.admin.membersUpdated', { time: formatRelativeTime(summary.membersUpdatedAt) })
                 : t('workspace.connectors.userAccess.admin.membersPending')}
@@ -318,7 +319,7 @@ export function ConnectedUsers({
               }}
             >
               <TextField.Slot>
-                <MaterialIcon name="person_search" size={16} color="var(--slate-11)" />
+                <MaterialIcon name="person_search" size={16} color="var(--text-secondary)" />
               </TextField.Slot>
             </TextField.Root>
             <Fold open={open}>
@@ -326,7 +327,7 @@ export function ConnectedUsers({
                 id={listId}
                 mt="1"
                 style={{
-                  border: '1px solid var(--olive-4)',
+                  border: '1px solid var(--border-subtle)',
                   borderRadius: 'var(--radius-3)',
                   background: 'var(--color-panel-solid)',
                   overflow: 'hidden',
@@ -337,26 +338,26 @@ export function ConnectedUsers({
                     align="center"
                     justify="between"
                     gap="3"
-                    style={{ padding: 'var(--space-2) var(--space-3)', borderBottom: '1px solid var(--olive-4)' }}
+                    style={{ padding: 'var(--space-2) var(--space-3)', borderBottom: '1px solid var(--border-subtle)' }}
                   >
-                    <Text size="2" color="gray">
+                    <Text size="2" style={{ color: 'var(--text-secondary)' }}>
                       {t('workspace.connectors.userAccess.admin.inviteEveryoneHint')}
                     </Text>
-                    <LoadingButton
-                      size="1"
+                    <Button
+                      size="sm"
                       disabled={canInviteAll === 0 || inviting !== null}
                       loading={inviting === 'all'}
                       onClick={() => void invite('all', { all: true })}
                     >
                       {t('workspace.connectors.userAccess.admin.inviteEveryone', { count: canInviteAll })}
-                    </LoadingButton>
+                    </Button>
                   </Flex>
                 ) : null}
                 <Box ref={listRef} onScroll={onScroll} style={{ maxHeight: 320, overflowY: 'auto' }}>
                   {people.isLoading && people.items.length === 0 ? (
                     <ListSkeleton variant="two-line" count={4} style={{ padding: 'var(--space-2) 0' }} />
                   ) : people.items.length === 0 ? (
-                    <Text as="p" size="2" color="gray" style={{ padding: 'var(--space-3)' }}>
+                    <Text as="p" size="2" style={{ color: 'var(--text-secondary)', padding: 'var(--space-3)' }}>
                       {search.trim()
                         ? t('workspace.connectors.userAccess.admin.noMatches', { q: search.trim() })
                         : t('workspace.connectors.userAccess.admin.nobody')}

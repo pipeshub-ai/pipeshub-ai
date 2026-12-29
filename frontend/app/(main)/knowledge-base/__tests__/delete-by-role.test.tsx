@@ -103,7 +103,7 @@ async function sidebarOffersDelete(item: KnowledgeHubNode) {
     />,
   );
   // A node with nothing to offer has no "…" button at all.
-  const trigger = screen.queryByRole('button', { name: 'More options' });
+  const trigger = screen.queryByRole('button', { name: `More options for ${item.name}` });
   return trigger ? hasDelete(await openMenu(trigger)) : false;
 }
 

@@ -2,9 +2,9 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Flex, Box, Text, TextField } from '@radix-ui/themes';
+import { Flex, Box, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { SearchField } from '@/app/components/ui/search-field';
 import { SecondaryPanel, SidebarBackHeader } from '@/app/components/sidebar';
 import { useChatStore } from '@/chat/store';
 import { useMobileSidebarStore } from '@/lib/store/mobile-sidebar-store';
@@ -12,6 +12,7 @@ import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { debugLog } from '@/chat/debug-logger';
 import { AgentsApi } from '@/app/(main)/agents/api';
 import { ChatSectionElement } from './chat-section-element';
+import { ListFailed } from './list-failed';
 import { chatSlots } from '@/config';
 import { AGENT_CONVERSATIONS_PAGE_SIZE } from '../constants';
 import { buildChatHref } from '@/chat/build-chat-url';
@@ -59,6 +60,9 @@ export const AgentMoreChatsSidebar = React.memo(function AgentMoreChatsSidebar({
     hasNextPage: boolean;
   } | null>(null);
 
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
   const visibleRows = chatSlots.useVisibleConversations(rows);
 
   const sentinelRef = useRef<HTMLDivElement>(null);
@@ -77,6 +81,7 @@ export const AgentMoreChatsSidebar = React.memo(function AgentMoreChatsSidebar({
   useEffect(() => {
     let cancelled = false;
     setIsLoading(true);
+    setFailed(false);
 
     (async () => {
       try {
@@ -93,6 +98,7 @@ export const AgentMoreChatsSidebar = React.memo(function AgentMoreChatsSidebar({
         });
       } catch {
         if (!cancelled) {
+          setFailed(true);
           setRows([]);
           setPagination(null);
         }
@@ -104,7 +110,7 @@ export const AgentMoreChatsSidebar = React.memo(function AgentMoreChatsSidebar({
     return () => {
       cancelled = true;
     };
-  }, [agentId, debouncedSearch]);
+  }, [agentId, debouncedSearch, attempt]);
 
   const handleSelect = (id: string) => {
     moveConversationToTop(id);
@@ -176,21 +182,13 @@ export const AgentMoreChatsSidebar = React.memo(function AgentMoreChatsSidebar({
       }
     >
       <Flex direction="column" gap="3">
-        <TextField.Root
-          size="2"
-          placeholder={t('form.searchPlaceholder')}
-          value={searchInput}
-          onChange={(e) => setSearchInput(e.target.value)}
-          style={{ width: '100%' }}
-        >
-          <TextField.Slot side="left">
-            <MaterialIcon name="search" size={18} color="var(--slate-11)" />
-          </TextField.Slot>
-        </TextField.Root>
+        <SearchField placeholder={t('form.searchPlaceholder')} value={searchInput} onChange={setSearchInput} />
 
         <Flex direction="column" gap="1" className="no-scrollbar" style={{ flex: 1, overflowY: 'auto' }}>
           {isLoading ? (
             <ListSkeleton variant="sidebar-row" count={8} statusLabel={t('nav.loadingChats')} />
+          ) : failed ? (
+            <ListFailed onRetry={() => setAttempt((n) => n + 1)} />
           ) : visibleRows.length > 0 ? (
             visibleRows.map((conv) => (
               <ChatSectionElement
@@ -203,7 +201,7 @@ export const AgentMoreChatsSidebar = React.memo(function AgentMoreChatsSidebar({
             ))
           ) : (
             <Flex align="center" justify="center" style={{ padding: 'var(--space-4) var(--space-3)' }}>
-              <Text size="2" style={{ color: 'var(--slate-11)' }}>
+              <Text size="2" style={{ color: 'var(--text-secondary)' }}>
                 {searching ? t('message.noResults') : t('chat.noChatsYet')}
               </Text>
             </Flex>

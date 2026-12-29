@@ -5,16 +5,16 @@ const MODEL_ROW_CARD_STATIC: CSSProperties = {
   minWidth: 0,
   minHeight: 88,
   padding: '16px 20px',
-  border: '1px solid var(--olive-3)',
+  border: '1px solid var(--border-subtle)',
   borderRadius: 'var(--radius-2)',
-  transition: 'background-color 150ms ease',
+  transition: 'background-color var(--motion-micro) var(--motion-ease)',
   boxSizing: 'border-box',
 };
 
 export function modelRowCardStyle(hover: boolean): CSSProperties {
   return {
     ...MODEL_ROW_CARD_STATIC,
-    backgroundColor: hover ? 'var(--olive-3)' : 'var(--olive-2)',
+    backgroundColor: hover ? 'var(--fill-muted)' : 'var(--surface-subtle)',
   };
 }
 

@@ -1,8 +1,9 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Box, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
+import { Card } from '@/app/components/ui/card';
 import { CollectionsTab } from '@/chat/components/chat-panel/expansion-panels/connectors-collections';
 import {
   EMPTY_SELECTION,
@@ -46,10 +47,10 @@ export function KnowledgeLimitChoice({ appName, value, onChange, idPrefix, forAp
   return (
     <Flex direction="column" gap="3">
       <Flex direction="column" gap="1">
-        <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+        <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
           {t('knowledgeLimit.title', { appName })}
         </Text>
-        <Text size="1" style={{ color: 'var(--slate-11)' }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
           {t(`${copy}.help`)}
         </Text>
       </Flex>
@@ -66,8 +67,8 @@ export function KnowledgeLimitChoice({ appName, value, onChange, idPrefix, forAp
           />
           <label htmlFor={`${idPrefix}-knowledge-limit-${option.key}`}>
             <Flex direction="column">
-              <Text size="2" style={{ color: 'var(--slate-12)' }}>{option.label}</Text>
-              <Text size="1" style={{ color: 'var(--slate-11)' }}>{option.hint}</Text>
+              <Text size="2" style={{ color: 'var(--text-primary)' }}>{option.label}</Text>
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>{option.hint}</Text>
             </Flex>
           </label>
         </Flex>
@@ -75,20 +76,12 @@ export function KnowledgeLimitChoice({ appName, value, onChange, idPrefix, forAp
 
       {value !== null && (
         <Flex direction="column" gap="2">
-          <Box
-            style={{
-              height: 320,
-              display: 'flex',
-              border: '1px solid var(--olive-4)',
-              borderRadius: 'var(--radius-2)',
-              padding: 'var(--space-2)',
-            }}
-          >
+          <Card padding="sm" className="enter-fade" style={{ height: 320, display: 'flex' }}>
             <CollectionsTab selection={value} onSelectionChange={onChange} />
-          </Box>
+          </Card>
           <Text
             size="1"
-            style={{ color: size === 0 || size > MAX_KNOWLEDGE_LIMIT_IDS ? 'var(--amber-11)' : 'var(--slate-11)' }}
+            style={{ color: size === 0 || size > MAX_KNOWLEDGE_LIMIT_IDS ? 'var(--amber-11)' : 'var(--text-secondary)' }}
           >
             {size === 0
               ? t('knowledgeLimit.pickOne')

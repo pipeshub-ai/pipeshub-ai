@@ -16,7 +16,7 @@ describe('TableFullscreenWrapper', () => {
         </TableFullscreenWrapper>
       </Theme>,
     );
-    fireEvent.click(screen.getByTitle('chat.expandTable'));
+    fireEvent.click(screen.getByRole('button', { name: 'chat.expandTable' }));
     const dialog = screen.getByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: 'chat.downloadCsv' }));
     expect(onDownloadCsv).toHaveBeenCalledTimes(1);

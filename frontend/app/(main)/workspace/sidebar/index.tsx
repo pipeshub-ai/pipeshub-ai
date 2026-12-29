@@ -4,7 +4,8 @@ import { GettingStartedCard } from '@/app/(main)/components/getting-started/gett
 import { useState, type MouseEvent } from 'react';
 import { usePathname } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
-import { Badge, Box, Flex, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
 import { SidebarBase } from '@/app/components/sidebar';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SidebarVersionLine } from '@/app/(main)/workspace/general/version/version-section';
@@ -96,7 +97,7 @@ const BUILT_IN_PERSONAL_ITEMS: NavItem[] = [
   { icon: 'key', labelKey: 'workspace.sidebar.nav.aiAccounts', route: '/workspace/ai-accounts', requiresFlag: 'engineRuns', beta: true },
   { icon: 'schedule', labelKey: 'workspace.sidebar.nav.schedules', route: '/workspace/schedules', requiresFlag: 'scheduledRuns', beta: true },
   { icon: 'memory', labelKey: 'workspace.sidebar.nav.memories', route: '/workspace/memories', requiresFlag: 'agentHarness', beta: true },
-  { icon: '', labelKey: 'workspace.sidebar.nav.yourConnectors', route: '/workspace/connectors/personal', customIcon: <YourConnectorsIcon size={ICON_SIZE_DEFAULT} color="var(--slate-11)" /> },
+  { icon: '', labelKey: 'workspace.sidebar.nav.yourConnectors', route: '/workspace/connectors/personal', customIcon: <YourConnectorsIcon size={ICON_SIZE_DEFAULT} color="var(--text-secondary)" /> },
   { icon: 'bolt', labelKey: 'workspace.sidebar.nav.yourActions', route: '/workspace/actions/personal', requiresFlag: 'actions' },
   { icon: 'device_hub', labelKey: 'workspace.sidebar.nav.yourMcpServers', route: '/workspace/mcp-servers/personal', requiresFlag: 'mcp' },
   { icon: 'psychology', labelKey: 'workspace.sidebar.nav.yourSkills', route: '/workspace/skills/personal', requiresFlag: 'skills' },
@@ -134,7 +135,7 @@ const PEOPLE_ROUTES = PEOPLE_SUB_ITEMS.map((item) => item.route);
 function EnterpriseNavTag() {
   const { t } = useTranslation();
   return (
-    <Badge aria-hidden="true" size="1" variant="soft" radius="full" style={{ flexShrink: 0 }}>
+    <Badge tone="accent" aria-hidden="true" style={{ flexShrink: 0 }}>
       {t('common.enterprise.short')}
     </Badge>
   );
@@ -242,7 +243,7 @@ export default function WorkspaceSidebar() {
       .map((item) => (
         <WorkspaceSidebarItem
           key={item.route}
-          icon={<MaterialIcon name={item.icon} size={ICON_SIZE_DEFAULT} color="var(--slate-11)" />}
+          icon={<MaterialIcon name={item.icon} size={ICON_SIZE_DEFAULT} color="var(--text-secondary)" />}
           label={t(item.labelKey)}
           href={`${item.route}/`}
           isActive={isActive(item.route)}
@@ -277,13 +278,13 @@ export default function WorkspaceSidebar() {
         {/* ── Back to app, then the other settings ── */}
         <Flex direction="column" gap="1">
           <WorkspaceSidebarItem
-            icon={<MaterialIcon name="arrow_back" size={ICON_SIZE_DEFAULT} color="var(--slate-11)" />}
+            icon={<MaterialIcon name="arrow_back" size={ICON_SIZE_DEFAULT} color="var(--text-secondary)" />}
             label={t('workspace.sidebar.backToApp')}
             href="/chat/"
           />
           {isAdmin && (
             <WorkspaceSidebarItem
-              icon={<MaterialIcon name={otherScope.icon} size={ICON_SIZE_DEFAULT} color="var(--slate-11)" />}
+              icon={<MaterialIcon name={otherScope.icon} size={ICON_SIZE_DEFAULT} color="var(--text-secondary)" />}
               label={t(otherScope.labelKey)}
               href={otherScope.href}
             />
@@ -297,7 +298,7 @@ export default function WorkspaceSidebar() {
             {visiblePersonalItems.map((item) => (
               <WorkspaceSidebarItem
                 key={item.route}
-                icon={item.customIcon ?? <MaterialIcon name={item.icon} size={ICON_SIZE_DEFAULT} color="var(--slate-11)" />}
+                icon={item.customIcon ?? <MaterialIcon name={item.icon} size={ICON_SIZE_DEFAULT} color="var(--text-secondary)" />}
                 label={t(item.labelKey)}
                 href={`${item.route}/`}
                 isActive={isActive(item.route)}
@@ -314,7 +315,7 @@ export default function WorkspaceSidebar() {
             {visibleOverviewItems.map((item) => (
               <WorkspaceSidebarItem
                 key={item.route}
-                icon={<MaterialIcon name={item.icon} size={ICON_SIZE_DEFAULT} color="var(--slate-11)" />}
+                icon={<MaterialIcon name={item.icon} size={ICON_SIZE_DEFAULT} color="var(--text-secondary)" />}
                 label={t(item.labelKey)}
                 href={`${item.route}/`}
                 isActive={isActive(item.route)}
@@ -356,7 +357,7 @@ export default function WorkspaceSidebar() {
                 {items.map((item) => (
                   <WorkspaceSidebarItem
                     key={item.route}
-                    icon={item.customIcon ?? <MaterialIcon name={item.icon} size={ICON_SIZE_DEFAULT} color="var(--slate-11)" />}
+                    icon={item.customIcon ?? <MaterialIcon name={item.icon} size={ICON_SIZE_DEFAULT} color="var(--text-secondary)" />}
                     label={t(item.labelKey)}
                     href={`${item.route}/`}
                     isActive={isActive(item.route)}
@@ -381,7 +382,7 @@ export default function WorkspaceSidebar() {
           {visibleDeveloperSettingsItems.map((item) => (
             <WorkspaceSidebarItem
               key={item.route}
-              icon={<MaterialIcon name={item.icon} size={ICON_SIZE_DEFAULT} color="var(--slate-11)" />}
+              icon={<MaterialIcon name={item.icon} size={ICON_SIZE_DEFAULT} color="var(--text-secondary)" />}
               label={t(item.labelKey)}
               href={`${item.route}/`}
               isActive={isActive(item.route)}
@@ -389,10 +390,10 @@ export default function WorkspaceSidebar() {
           ))}
           {/* The API reference is a page the backend serves, so it opens on the API host. */}
           <WorkspaceSidebarItem
-            icon={<MaterialIcon name="menu_book" size={ICON_SIZE_DEFAULT} color="var(--slate-11)" />}
+            icon={<MaterialIcon name="menu_book" size={ICON_SIZE_DEFAULT} color="var(--text-secondary)" />}
             label={t('workspace.sidebar.nav.apiDocumentation')}
             onClick={() => window.open(`${getApiBaseUrl().replace(/\/+$/, '')}/api/v1/docs`, '_blank', 'noopener,noreferrer')}
-            rightSlot={<MaterialIcon name="open_in_new" size={ICON_SIZE_DEFAULT} color="var(--slate-11)" />}
+            rightSlot={<MaterialIcon name="open_in_new" size={ICON_SIZE_DEFAULT} color="var(--text-secondary)" />}
           />
         </Flex>
 
@@ -401,12 +402,12 @@ export default function WorkspaceSidebar() {
         <Flex direction="column" gap="1">
           <SectionHeader title={t('workspace.sidebar.sections.help')} />
           <WorkspaceSidebarItem
-            icon={<MaterialIcon name="support_agent" size={ICON_SIZE_DEFAULT} color="var(--slate-11)" />}
+            icon={<MaterialIcon name="support_agent" size={ICON_SIZE_DEFAULT} color="var(--text-secondary)" />}
             label={t('support.menuLabel')}
             onClick={openSupport}
           />
           <WorkspaceSidebarItem
-            icon={<MaterialIcon name="feedback" size={ICON_SIZE_DEFAULT} color="var(--slate-11)" />}
+            icon={<MaterialIcon name="feedback" size={ICON_SIZE_DEFAULT} color="var(--text-secondary)" />}
             label={t('feedback.menuLabel')}
             onClick={openFeedback}
           />
@@ -423,7 +424,7 @@ export default function WorkspaceSidebar() {
 export function WorkspaceSidebarMobileHeader({ title }: { title: string }) {
   return (
     <Flex align="center" justify="between" gap="2" style={{ height: '100%', padding: '0 var(--space-4)' }}>
-      <Text size="3" weight="medium" style={{ color: 'var(--slate-12)' }}>
+      <Text size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
         {title}
       </Text>
       <SidebarHeaderActions />

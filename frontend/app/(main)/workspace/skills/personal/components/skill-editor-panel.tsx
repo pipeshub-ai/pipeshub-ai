@@ -3,11 +3,15 @@
 import { asRecord } from '@/lib/utils/safe';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Box, Button, Flex, Select, Switch, Tabs, Text, VisuallyHidden } from '@radix-ui/themes';
+import { Box, Flex, Select, Switch, Tabs, Text, VisuallyHidden } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Notice } from '@/app/components/ui/notice';
+import { LoadFailed } from '../../../components/load-failed';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { FormFieldsSkeleton } from '@/app/components/data-display/page-skeletons';
-import { LoadingButton } from '@/app/components/ui/loading-button';
 import {
   ConfirmationDialog,
   DestructiveTypedConfirmationDialog,
@@ -90,7 +94,7 @@ const fromTagItems = (items: TagItem[]): string[] => items.map((i) => i.value.tr
 
 /** Keep the tab chrome visible; Radix `Tabs.List` has `overflow: hidden`, so it otherwise flex-shrinks to 0 when a taller tab (Metadata) is selected. */
 const TAB_LIST_STYLE: CSSProperties = {
-  borderBottom: '1px solid var(--olive-3)',
+  borderBottom: '1px solid var(--border-subtle)',
   marginBottom: 'var(--space-3)',
   flexShrink: 0,
 };
@@ -404,7 +408,7 @@ export function SkillEditorPanel() {
     }
   }, [isValid, saving, isReadOnly, isEditMode, name, skill, staged, editingSkillName, editorPrefill, refreshCatalog, closeEditor, setEditorTab, applyLoaded, t]);
 
-  const headerIcon = <MaterialIcon name="psychology" size={20} color="var(--slate-12)" />;
+  const headerIcon = <MaterialIcon name="psychology" size={20} color="var(--text-primary)" />;
 
   // The files are sent (Uploading n%), then the server stores them (Creating...).
   const progressText = (step: number): string | null =>
@@ -443,22 +447,16 @@ export function SkillEditorPanel() {
       ) : (
         <Flex ref={formRef} direction="column" gap="4" style={{ height: '100%', minHeight: 0 }}>
           {isReadOnly && (
-            <Flex align="center" gap="2" style={{ padding: 'var(--space-2)', background: 'var(--gray-a2)', borderRadius: 'var(--radius-2)' }}>
-              <MaterialIcon name="info" size={16} color="var(--gray-11)" />
-              <Text size="1" style={{ color: 'var(--gray-11)' }}>
-                {t(isViewer ? 'workspace.skills.sharing.viewerReadOnly' : 'workspace.skills.builtinReadOnly', {
-                  author: skill.author || t('workspace.skills.sharing.formerMember'),
-                })}
-              </Text>
-            </Flex>
+            <Notice tone="neutral">
+              {t(isViewer ? 'workspace.skills.sharing.viewerReadOnly' : 'workspace.skills.builtinReadOnly', {
+                author: skill.author || t('workspace.skills.sharing.formerMember'),
+              })}
+            </Notice>
           )}
           {skill.role === 'editor' && (
-            <Flex align="center" gap="2" data-testid="skill-editor-shared-notice" style={{ padding: 'var(--space-2)', background: 'var(--gray-a2)', borderRadius: 'var(--radius-2)' }}>
-              <MaterialIcon name="group" size={16} color="var(--gray-11)" />
-              <Text size="1" style={{ color: 'var(--gray-11)' }}>
-                {t('workspace.skills.sharing.editorNotice', { author: skill.author || t('workspace.skills.sharing.formerMember') })}
-              </Text>
-            </Flex>
+            <Notice tone="neutral" icon="group" data-testid="skill-editor-shared-notice">
+              {t('workspace.skills.sharing.editorNotice', { author: skill.author || t('workspace.skills.sharing.formerMember') })}
+            </Notice>
           )}
 
           {/* Essential fields - always visible at top */}
@@ -532,7 +530,7 @@ export function SkillEditorPanel() {
               style={{ ...CONTENT_TAB_STYLE, display: editorTab === 'content' ? 'flex' : 'none' }}
             >
               <Flex direction="column" gap="1" style={{ flex: 1, minHeight: 0 }}>
-                <Text size="1" style={{ color: 'var(--gray-11)', marginBottom: 4, flexShrink: 0 }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)', marginBottom: 4, flexShrink: 0 }}>
                   {t('workspace.skills.editorPanel.bodyHint')}
                 </Text>
                 <MarkdownEditor
@@ -686,7 +684,7 @@ function MetadataTab({
   return (
     <Flex direction="column" gap="4">
       {/* Said once for the tab, not "(optional)" on each of its seven fields. */}
-      {!readOnly && <Text size="1" style={{ color: 'var(--gray-11)' }}>{t('workspace.skills.editorPanel.metadataHint')}</Text>}
+      {!readOnly && <Text size="1" style={{ color: 'var(--text-secondary)' }}>{t('workspace.skills.editorPanel.metadataHint')}</Text>}
       <Flex gap="3">
         <Box style={{ flex: 1, minWidth: 0 }}>
           <FormField label={t('workspace.skills.form.category')}>
@@ -765,10 +763,10 @@ function MetadataTab({
 
       {skill.status === 'deprecated' && (
         <Flex align="center" gap="2">
-          <Badge color="gray">{t('workspace.skills.status.deprecated')}</Badge>
-          {skill.deprecatedReason && <Text size="1" style={{ color: 'var(--gray-11)' }}>{skill.deprecatedReason}</Text>}
+          <Badge>{t('workspace.skills.status.deprecated')}</Badge>
+          {skill.deprecatedReason && <Text size="1" style={{ color: 'var(--text-secondary)' }}>{skill.deprecatedReason}</Text>}
           {skill.replacedBy && (
-            <Text size="1" style={{ color: 'var(--gray-11)' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
               {t('workspace.skills.form.replacedBy_withName', { name: skill.replacedBy })}
             </Text>
           )}
@@ -829,7 +827,7 @@ function AvailabilityRow({
   );
 
   return (
-    <Box style={{ marginTop: 16, paddingTop: 16, borderTop: '1px solid var(--olive-3)' }}>
+    <Box style={{ marginTop: 16, paddingTop: 16, borderTop: '1px solid var(--border-subtle)' }}>
       <SettingsRow
         label={t('workspace.skills.availability.label')}
         description={t(
@@ -946,15 +944,13 @@ export function DangerZone({
   const requiredByOthers = isRequiredByOtherSkills(usage);
 
   return (
-    <Flex direction="column" gap="2" style={{ marginTop: 24, paddingTop: 16, borderTop: '1px solid var(--olive-3)' }}>
-      <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>{t('workspace.skills.dangerZone.title')}</Text>
+    <Flex direction="column" gap="2" style={{ marginTop: 24, paddingTop: 16, borderTop: '1px solid var(--border-subtle)' }}>
+      <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>{t('workspace.skills.dangerZone.title')}</Text>
       <Flex gap="2">
-        <Button variant="outline" color="amber" size="2" onClick={() => setShowDeprecate(true)} style={{ cursor: 'pointer' }}>
-          <MaterialIcon name="archive" size={16} color="var(--amber-a11)" />
+        <Button intent="secondary" icon="archive" onClick={() => setShowDeprecate(true)}>
           {t('workspace.skills.dangerZone.deprecate')}
         </Button>
-        <Button variant="outline" color="red" size="2" onClick={openDelete} style={{ cursor: 'pointer' }}>
-          <MaterialIcon name="delete" size={16} color="var(--red-a11)" />
+        <Button intent="dangerQuiet" icon="delete" onClick={openDelete}>
           {t('workspace.skills.dangerZone.delete')}
         </Button>
       </Flex>
@@ -1013,7 +1009,7 @@ export function DangerZone({
           heading={t('workspace.skills.dangerZone.deleteTitle', { name: skillName })}
           body={
             <>
-              <Text size="2" style={{ color: 'var(--slate-12)', lineHeight: '20px' }}>
+              <Text size="2" style={{ color: 'var(--text-primary)', lineHeight: '20px' }}>
                 {t('workspace.skills.dangerZone.deleteBody')}
               </Text>
               {usage && isAssignedToAgents(usage) && (
@@ -1097,7 +1093,7 @@ function TextViewer({
           <ListSkeleton variant="text" count={6} statusLabel={t('workspace.skills.loading')} />
         ) : (
           <Flex direction="column" gap="2">
-            {cut && <Text size="1" style={{ color: 'var(--gray-11)' }}>{t('workspace.skills.resources.previewCut')}</Text>}
+            {cut && <Text size="1" style={{ color: 'var(--text-secondary)' }}>{t('workspace.skills.resources.previewCut')}</Text>}
             <pre
               data-testid="skill-text-viewer"
               style={{
@@ -1107,9 +1103,9 @@ function TextViewer({
                 whiteSpace: 'pre-wrap',
                 overflowWrap: 'anywhere',
                 fontFamily: 'monospace',
-                fontSize: 12,
+                fontSize: 'var(--font-size-1)',
                 padding: 'var(--space-2)',
-                background: 'var(--gray-a2)',
+                background: 'var(--surface-subtle)',
                 borderRadius: 'var(--radius-2)',
               }}
             >
@@ -1222,46 +1218,37 @@ export function ResourcesTab({
   return (
     <Flex direction="column" gap="3">
       {allPaths.length === 0 ? (
-        <Text size="2" style={{ color: 'var(--gray-11)' }}>{t('workspace.skills.resources.empty')}</Text>
+        <Text size="2" style={{ color: 'var(--text-secondary)' }}>{t('workspace.skills.resources.empty')}</Text>
       ) : (
         <Flex direction="column" gap="1">
           {allPaths.map((path) => (
-            <Flex key={path} align="center" justify="between" style={{ padding: '6px 10px', border: '1px solid var(--olive-3)', borderRadius: 'var(--radius-2)' }}>
+            <Flex key={path} className="card" data-padding="none" align="center" justify="between" gap="2" px="3" py="1">
               <Flex align="center" gap="2" style={{ minWidth: 0 }} wrap="wrap">
-                <MaterialIcon name="description" size={14} color="var(--gray-11)" />
+                <MaterialIcon name="description" size={14} color="var(--text-secondary)" />
                 {isBinaryResource(path) ? (
-                  <Text size="1" style={{ color: 'var(--slate-12)', fontFamily: 'monospace', overflowWrap: 'anywhere' }}>{path}</Text>
+                  <Text size="1" style={{ color: 'var(--text-primary)', fontFamily: 'monospace', overflowWrap: 'anywhere' }}>{path}</Text>
                 ) : (
-                  <Button
+                  <button
+                    type="button"
+                    className="title-link"
                     aria-label={t('workspace.skills.resources.view', { path })}
-                    variant="ghost"
-                    color="gray"
-                    size="1"
                     onClick={() => handleView(path)}
-                    style={{ cursor: 'pointer', fontFamily: 'monospace', color: 'var(--slate-12)', overflowWrap: 'anywhere', textAlign: 'left' }}
                   >
-                    {path}
-                  </Button>
+                    <Text size="1" style={{ color: 'var(--text-primary)', fontFamily: 'monospace', overflowWrap: 'anywhere' }}>{path}</Text>
+                  </button>
                 )}
                 {warningOf(path) && (
                   <Text size="1" style={{ color: 'var(--amber-a11)', overflowWrap: 'anywhere' }}>⚠ {warningOf(path)}</Text>
                 )}
               </Flex>
               <Flex align="center" gap="1">
-                <Button
+                <IconButton
+                  icon="download"
                   aria-label={t('workspace.skills.resources.download', { path })}
-                  variant="ghost"
-                  color="gray"
-                  size="1"
                   onClick={() => (warningOf(path) ? setWarnedDownload(path) : handleDownload(path))}
-                  style={{ cursor: 'pointer' }}
-                >
-                  <MaterialIcon name="download" size={14} color="var(--gray-11)" />
-                </Button>
+                />
                 {!readOnly && (
-                  <Button aria-label={t('workspace.skills.resources.remove', { path })} variant="ghost" color="red" size="1" onClick={() => setRemoving(path)} disabled={busy} style={{ cursor: 'pointer' }}>
-                    <MaterialIcon name="close" size={14} color="var(--red-a11)" />
-                  </Button>
+                  <IconButton icon="close" intent="dangerGhost" aria-label={t('workspace.skills.resources.remove', { path })} onClick={() => setRemoving(path)} disabled={busy} />
                 )}
               </Flex>
             </Flex>
@@ -1270,18 +1257,18 @@ export function ResourcesTab({
       )}
 
       {!readOnly && (
-        <Flex direction="column" gap="2" style={{ marginTop: 8, paddingTop: 12, borderTop: '1px solid var(--olive-3)' }}>
+        <Flex direction="column" gap="2" style={{ marginTop: 8, paddingTop: 12, borderTop: '1px solid var(--border-subtle)' }}>
           <SkillFileUpload skillName={skillName} existingPaths={allPaths} disabled={busy} onUploaded={onRefresh} />
-          <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', marginTop: 8 }}>{t('workspace.skills.resources.addNew')}</Text>
+          <Text size="2" weight="medium" style={{ color: 'var(--text-primary)', marginTop: 8 }}>{t('workspace.skills.resources.addNew')}</Text>
           <FormField label={t('workspace.skills.resources.path')}>
             <FormFieldTextField size="2" placeholder="references/notes.md" value={newPath} onChange={(e) => setNewPath(e.target.value)} />
           </FormField>
           <FormField label={t('workspace.skills.resources.content')}>
             <FormFieldTextArea size="2" rows={4} value={newContent} onChange={(e) => setNewContent(e.target.value)} />
           </FormField>
-          <LoadingButton variant="solid" size="2" onClick={handleAdd} disabled={!newPath.trim()} loading={busy} style={{ alignSelf: 'flex-start' }}>
+          <Button onClick={handleAdd} disabled={!newPath.trim()} loading={busy} style={{ alignSelf: 'flex-start' }}>
             {t('workspace.skills.resources.addNew')}
-          </LoadingButton>
+          </Button>
         </Flex>
       )}
 
@@ -1436,28 +1423,30 @@ export function StagedResourcesTab({
 
   return (
     <Flex direction="column" gap="3">
-      <Text size="1" style={{ color: 'var(--gray-11)' }}>{t('workspace.skills.resources.stagedHint')}</Text>
+      <Text size="1" style={{ color: 'var(--text-secondary)' }}>{t('workspace.skills.resources.stagedHint')}</Text>
       {staged.length === 0 ? (
-        <Text size="2" style={{ color: 'var(--gray-11)' }}>{t('workspace.skills.resources.empty')}</Text>
+        <Text size="2" style={{ color: 'var(--text-secondary)' }}>{t('workspace.skills.resources.empty')}</Text>
       ) : (
         <Flex direction="column" gap="1" role="list">
           {staged.map((f) => (
             <Flex
               key={f.path}
               role="listitem"
+              className="card"
+              data-padding="none"
               direction="column"
               gap="1"
-              style={{ padding: '6px 10px', border: `1px solid ${f.error ? 'var(--red-a7)' : 'var(--olive-3)'}`, borderRadius: 'var(--radius-2)' }}
+              px="3"
+              py="1"
+              style={f.error ? { borderColor: 'var(--red-a7)' } : undefined}
             >
               <Flex align="center" justify="between" gap="2">
                 <Flex align="center" gap="2" style={{ minWidth: 0 }}>
-                  <MaterialIcon name={f.file ? 'attach_file' : 'description'} size={14} color="var(--gray-11)" />
-                  <Text size="1" style={{ color: 'var(--slate-12)', fontFamily: 'monospace', overflowWrap: 'anywhere' }}>{f.path}</Text>
-                  <Text size="1" style={{ color: 'var(--gray-11)', flexShrink: 0 }}>{sizeLabel(f.size)}</Text>
+                  <MaterialIcon name={f.file ? 'attach_file' : 'description'} size={14} color="var(--text-secondary)" />
+                  <Text size="1" style={{ color: 'var(--text-primary)', fontFamily: 'monospace', overflowWrap: 'anywhere' }}>{f.path}</Text>
+                  <Text size="1" style={{ color: 'var(--text-secondary)', flexShrink: 0 }}>{sizeLabel(f.size)}</Text>
                 </Flex>
-                <Button aria-label={t('workspace.skills.resources.remove', { path: f.path })} variant="ghost" color="red" size="1" onClick={() => remove(f.path)} disabled={disabled} style={{ cursor: 'pointer' }}>
-                  <MaterialIcon name="close" size={14} color="var(--red-a11)" />
-                </Button>
+                <IconButton icon="close" intent="dangerGhost" aria-label={t('workspace.skills.resources.remove', { path: f.path })} onClick={() => remove(f.path)} disabled={disabled} />
               </Flex>
               {f.error && <Text size="1" role="alert" style={{ color: 'var(--red-a11)' }}>{f.error}</Text>}
             </Flex>
@@ -1467,7 +1456,7 @@ export function StagedResourcesTab({
 
       {problem && <Text size="1" role="alert" style={{ color: 'var(--red-a11)' }}>{problem}</Text>}
 
-      <Flex direction="column" gap="2" style={{ marginTop: 8, paddingTop: 12, borderTop: '1px solid var(--olive-3)' }}>
+      <Flex direction="column" gap="2" style={{ marginTop: 8, paddingTop: 12, borderTop: '1px solid var(--border-subtle)' }}>
         <SkillFileUpload
           skillName={skillName}
           existingPaths={paths}
@@ -1475,14 +1464,14 @@ export function StagedResourcesTab({
           onUploaded={async () => undefined}
           onStage={stageUploads}
         />
-        <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', marginTop: 8 }}>{t('workspace.skills.resources.addText')}</Text>
+        <Text size="2" weight="medium" style={{ color: 'var(--text-primary)', marginTop: 8 }}>{t('workspace.skills.resources.addText')}</Text>
         <FormField label={t('workspace.skills.resources.path')}>
           <FormFieldTextField size="2" placeholder="references/notes.md" value={newPath} onChange={(e) => setNewPath(e.target.value)} />
         </FormField>
         <FormField label={t('workspace.skills.resources.content')}>
           <FormFieldTextArea size="2" rows={4} value={newContent} onChange={(e) => setNewContent(e.target.value)} />
         </FormField>
-        <Button variant="solid" size="2" onClick={addText} disabled={disabled || !newPath.trim()} style={{ alignSelf: 'flex-start', cursor: 'pointer' }}>
+        <Button onClick={addText} disabled={disabled || !newPath.trim()} style={{ alignSelf: 'flex-start' }}>
           {t('workspace.skills.resources.addText')}
         </Button>
       </Flex>
@@ -1528,6 +1517,7 @@ function VersionsTab({
   const { t } = useTranslation();
   const [versions, setVersions] = useState<SkillVersionSummary[]>([]);
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
   const [rollbackTarget, setRollbackTarget] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // An earlier version's instructions, shown read-only (body null while it loads).
@@ -1544,13 +1534,16 @@ function VersionsTab({
     }
   }, [skillName, t]);
 
-  useEffect(() => {
+  const load = useCallback(() => {
     setLoading(true);
+    setFailed(false);
     SkillsApi.listVersions(skillName)
       .then(setVersions)
-      .catch(() => setVersions([]))
+      .catch(() => setFailed(true))
       .finally(() => setLoading(false));
   }, [skillName]);
+
+  useEffect(load, [load]);
 
   const handleRollback = useCallback(async () => {
     if (!rollbackTarget || busy) return;
@@ -1572,27 +1565,29 @@ function VersionsTab({
     return <ListSkeleton variant="two-line" count={3} statusLabel={t('workspace.skills.loading')} />;
   }
 
+  if (failed) return <LoadFailed onRetry={load} />;
+
   if (versions.length === 0) {
-    return <Text size="2" style={{ color: 'var(--gray-11)' }}>{t('workspace.skills.versions.empty')}</Text>;
+    return <Text size="2" style={{ color: 'var(--text-secondary)' }}>{t('workspace.skills.versions.empty')}</Text>;
   }
 
   return (
-    <Flex direction="column" gap="0">
+    <Flex className="enter-fade" direction="column" gap="0">
       {versions.map((v, idx) => (
         <Flex
           key={`${v.version}-${idx}`}
           align="center"
           justify="between"
           gap="2"
-          style={{ padding: '10px 0', borderBottom: idx < versions.length - 1 ? '1px solid var(--olive-3)' : 'none' }}
+          style={{ padding: '10px 0', borderBottom: idx < versions.length - 1 ? '1px solid var(--border-subtle)' : 'none' }}
         >
           <Flex direction="column" gap="0">
             <Flex align="center" gap="2">
-              <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>v{v.version}</Text>
-              {(v.current ?? idx === 0) && <Badge color="green" size="1">{t('workspace.skills.versions.current')}</Badge>}
+              <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>v{v.version}</Text>
+              {(v.current ?? idx === 0) && <Badge tone="success">{t('workspace.skills.versions.current')}</Badge>}
             </Flex>
-            {v.summary && <Text size="1" style={{ color: 'var(--gray-11)' }}>{v.summary}</Text>}
-            <Text size="1" style={{ color: 'var(--gray-11)' }}>
+            {v.summary && <Text size="1" style={{ color: 'var(--text-secondary)' }}>{v.summary}</Text>}
+            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
               {[v.updatedByName ? t('workspace.skills.versions.updatedBy', { who: v.updatedByName }) : '', versionWhen(v.createdAt)]
                 .filter(Boolean)
                 .join(' · ')}
@@ -1602,18 +1597,16 @@ function VersionsTab({
             {/* The current version is the skill open in the editor. */}
             {!(v.current ?? idx === 0) && (
               <Button
-                variant="ghost"
-                color="gray"
-                size="1"
+                intent="quiet"
+                size="sm"
                 aria-label={t('workspace.skills.versions.viewLabel', { version: v.version })}
                 onClick={() => handleView(v.version)}
-                style={{ cursor: 'pointer' }}
               >
                 {t('workspace.skills.versions.view')}
               </Button>
             )}
             {!readOnly && !(v.current ?? idx === 0) && (
-              <Button variant="outline" color="gray" size="1" onClick={() => setRollbackTarget(v.version)} style={{ cursor: 'pointer' }}>
+              <Button intent="secondary" size="sm" onClick={() => setRollbackTarget(v.version)}>
                 {t('workspace.skills.versions.rollback')}
               </Button>
             )}

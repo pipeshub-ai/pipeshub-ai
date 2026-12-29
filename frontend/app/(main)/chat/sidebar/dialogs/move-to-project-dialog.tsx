@@ -1,10 +1,12 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Dialog, Flex, RadioGroup, Text, VisuallyHidden } from '@radix-ui/themes';
+import { Flex, RadioGroup, Text } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Notice } from '@/app/components/ui/notice';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LoadingButton } from '@/app/components/ui/loading-button';
 import { ProjectApi } from '@/chat/project-api';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { useChatProjectAccess, type ChatProjectAccess } from '@/chat/hooks/use-chat-project-access';
@@ -12,6 +14,8 @@ import type { ProjectSummary } from '@/chat/project-types';
 import { useChatStore } from '@/chat/store';
 import { useFocusReturn } from '@/lib/hooks/use-focus-return';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
+
+const ROW_STYLE: React.CSSProperties = { padding: 'var(--space-2)', borderRadius: 'var(--radius-2)', cursor: 'pointer' };
 
 export interface MoveToProjectDialogProps {
   open: boolean;
@@ -89,88 +93,78 @@ export function MoveToProjectDialog({
   };
 
   return (
-    <Dialog.Root open={open} onOpenChange={(v) => !isMoving && onOpenChange(v)}>
-      <Dialog.Content {...focusReturn} style={{ maxWidth: 'min(26rem, calc(100vw - 2 * var(--space-4)))', width: '100%', padding: 'var(--space-5)' }}>
-        <VisuallyHidden>
-          <Dialog.Title>{t('chat.projects.moveDialog.title')}</Dialog.Title>
-        </VisuallyHidden>
-        <Flex direction="column" gap="4">
-          <Text size="4" weight="bold" style={{ color: 'var(--olive-12)' }}>
-            {t('chat.projects.moveDialog.title')}
-          </Text>
-
-          {isLoading ? (
-            <ListSkeleton variant="menu-row" count={4} glyphSize={16} glyphShape="circle" rowHeight={36} />
-          ) : (
-            <RadioGroup.Root value={selected ?? '__none__'} onValueChange={(v) => setSelected(v === '__none__' ? null : v)}>
-              <Flex direction="column" gap="2" style={{ maxHeight: 280, overflowY: 'auto' }}>
-                <Flex asChild align="center" gap="2" style={{ padding: 'var(--space-2)', cursor: 'pointer' }}>
+    <AppDialog
+      {...focusReturn}
+      open={open}
+      onOpenChange={onOpenChange}
+      width="sm"
+      title={t('chat.projects.moveDialog.title')}
+      busy={isMoving}
+      footer={
+        <>
+          <Button intent="secondary" type="button" onClick={() => onOpenChange(false)} disabled={isMoving}>
+            {t('action.cancel')}
+          </Button>
+          <Button
+            type="button"
+            onClick={() => void handleConfirm()}
+            loading={isMoving}
+            loadingLabel={t('chat.projects.moveDialog.moving')}
+            disabled={selected === (currentProjectId ?? null) || (target !== undefined && access === 'loading')}
+          >
+            {t('action.save')}
+          </Button>
+        </>
+      }
+    >
+      {isLoading ? (
+        <ListSkeleton variant="menu-row" count={4} glyphSize={16} glyphShape="circle" rowHeight={36} />
+      ) : (
+        <RadioGroup.Root value={selected ?? '__none__'} onValueChange={(v) => setSelected(v === '__none__' ? null : v)}>
+          <Flex direction="column" gap="1" className="enter-fade">
+            <Flex asChild align="center" gap="2" className="hover-fill" style={ROW_STYLE}>
+              <label>
+                <RadioGroup.Item value="__none__" />
+                <Text size="2">{t('chat.projects.moveDialog.removeOption')}</Text>
+              </label>
+            </Flex>
+            {projects.length === 0 ? (
+              <Text size="2" style={{ color: 'var(--text-secondary)', padding: 'var(--space-2)' }}>
+                {t('chat.projects.moveDialog.noProjects')}
+              </Text>
+            ) : (
+              projects.map((p) => (
+                <Flex
+                  asChild
+                  key={p._id}
+                  align="center"
+                  gap="2"
+                  className="hover-fill"
+                  style={ROW_STYLE}
+                >
                   <label>
-                    <RadioGroup.Item value="__none__" />
-                    <Text size="2">{t('chat.projects.moveDialog.removeOption')}</Text>
+                    <RadioGroup.Item value={p._id} />
+                    <MaterialIcon name="folder" size={16} color="var(--text-secondary)" />
+                    <Text size="2" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {p.name}
+                    </Text>
                   </label>
                 </Flex>
-                {projects.length === 0 ? (
-                  <Text size="2" style={{ color: 'var(--slate-11)', padding: 'var(--space-2)' }}>
-                    {t('chat.projects.moveDialog.noProjects')}
-                  </Text>
-                ) : (
-                  projects.map((p) => (
-                    <Flex
-                      asChild
-                      key={p._id}
-                      align="center"
-                      gap="2"
-                      style={{ padding: 'var(--space-2)', cursor: 'pointer' }}
-                    >
-                      <label>
-                        <RadioGroup.Item value={p._id} />
-                        <MaterialIcon name="folder" size={16} color="var(--slate-11)" />
-                        <Text size="2" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {p.name}
-                        </Text>
-                      </label>
-                    </Flex>
-                  ))
-                )}
-              </Flex>
-            </RadioGroup.Root>
-          )}
-
-          {target && (
-            <Text as="p" role="status" size="2" style={{ color: 'var(--slate-11)' }}>
-              {t(readersKey(access, target), { project: target.name })}
-            </Text>
-          )}
-
-          {error && (
-            <Text size="1" style={{ color: 'var(--red-11)' }}>{error}</Text>
-          )}
-          <Flex gap="2" justify="end">
-            <LoadingButton
-              type="button"
-              variant="outline"
-              color="gray"
-              size="2"
-              onClick={() => onOpenChange(false)}
-              disabled={isMoving}
-            >
-              {t('action.cancel')}
-            </LoadingButton>
-            <LoadingButton
-              type="button"
-              size="2"
-              color="jade"
-              onClick={() => void handleConfirm()}
-              loading={isMoving}
-              loadingLabel={t('chat.projects.moveDialog.moving')}
-              disabled={selected === (currentProjectId ?? null) || (target !== undefined && access === 'loading')}
-            >
-              {t('action.save')}
-            </LoadingButton>
+              ))
+            )}
           </Flex>
-        </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
+        </RadioGroup.Root>
+      )}
+      {target && (
+        <Text as="p" role="status" size="2" mt="3" style={{ color: 'var(--text-secondary)' }}>
+          {t(readersKey(access, target), { project: target.name })}
+        </Text>
+      )}
+      {error && (
+        <Notice tone="danger" role="alert" mt="3">
+          {error}
+        </Notice>
+      )}
+    </AppDialog>
   );
 }

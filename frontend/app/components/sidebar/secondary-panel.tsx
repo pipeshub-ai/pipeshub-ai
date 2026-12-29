@@ -32,15 +32,12 @@ export function SecondaryPanel({ header, children }: SecondaryPanelProps) {
       style={{
         width: isMobile ? '100%' : `${SIDEBAR_WIDTH}px`,
         height: '100%',
-        // Frosted, floating over the page (desktop); solid on mobile where it fills the screen
-        backgroundColor: isMobile ? 'var(--olive-1)' : 'var(--frost-bg-strong)',
+        backgroundColor: 'var(--surface-raised)',
         ...(isMobile
           ? {}
           : {
-              backdropFilter: 'var(--frost-filter)',
-              WebkitBackdropFilter: 'var(--frost-filter)',
-              borderRight: '1px solid var(--gray-a4)',
-              boxShadow: '8px 0 32px -8px rgba(0, 0, 0, 0.32)',
+              borderRight: '1px solid var(--border-subtle)',
+              boxShadow: 'var(--shadow-5)',
             }),
         flexShrink: 0,
         fontFamily: 'Manrope, sans-serif',
@@ -48,7 +45,6 @@ export function SecondaryPanel({ header, children }: SecondaryPanelProps) {
     >
       {/* Header — fixed height */}
       <Box
-        className={isMobile ? undefined : 'secondary-panel-header'}
         style={{
           height: `${HEADER_HEIGHT}px`,
           flexShrink: 0,

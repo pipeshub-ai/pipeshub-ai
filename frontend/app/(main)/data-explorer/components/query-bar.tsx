@@ -1,9 +1,11 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Button, DropdownMenu, Flex, IconButton, Select, Text, TextField } from '@radix-ui/themes';
+import { DropdownMenu, Flex, Select, Text, TextField } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { SearchField } from '@/app/components/ui/search-field';
 import type { FilterOp, GraphSchema, SearchFilter } from '../types';
 import { loadHistory, pushHistory, type HistoryEntry } from '../history';
 
@@ -70,10 +72,14 @@ export function QueryBar({ schema, collection, busy, compact, seenFields, onColl
         </Select.Content>
       </Select.Root>
       {compact ? (
-        <IconButton size="2" variant={showFilter ? 'solid' : 'soft'} color="gray" onClick={() => setShowFilter((v) => !v)}
-                    aria-label={t('dataExplorer.query.filterToggle')} aria-pressed={showFilter}>
-          <MaterialIcon name="tune" size={18} />
-        </IconButton>
+        <IconButton
+          intent="secondary"
+          size="md"
+          icon="tune"
+          active={showFilter}
+          onClick={() => setShowFilter((v) => !v)}
+          aria-label={t('dataExplorer.query.filterToggle')}
+        />
       ) : null}
       {filterShown ? (<>
       {custom ? (
@@ -88,10 +94,7 @@ export function QueryBar({ schema, collection, busy, compact, seenFields, onColl
           style={{ width: 160 }}
         >
           <TextField.Slot side="right">
-            <IconButton size="1" variant="ghost" color="gray" aria-label={t('dataExplorer.query.pickField')} title={t('dataExplorer.query.pickField')}
-                        onClick={() => { setCustom(false); if (!known) setField('id'); }}>
-              <MaterialIcon name="list" size={14} />
-            </IconButton>
+            <IconButton icon="list" tooltip aria-label={t('dataExplorer.query.pickField')} onClick={() => { setCustom(false); if (!known) setField('id'); }} />
           </TextField.Slot>
         </TextField.Root>
       ) : (
@@ -125,25 +128,19 @@ export function QueryBar({ schema, collection, busy, compact, seenFields, onColl
         </Select.Content>
       </Select.Root>
       </>) : null}
-      <TextField.Root
-        size="2"
+      <SearchField
         value={value}
-        onChange={(e) => setValue(e.target.value)}
+        onChange={setValue}
         onKeyDown={(e) => { if (e.key === 'Enter') run(); }}
         placeholder={t('dataExplorer.query.value')}
-        aria-label={t('dataExplorer.query.value')}
         style={{ flex: 1, minWidth: 160 }}
-      >
-        <TextField.Slot><MaterialIcon name="search" size={16} /></TextField.Slot>
-      </TextField.Root>
-      <Button size="2" onClick={run} disabled={!canRun} loading={busy}>
+      />
+      <Button onClick={run} disabled={!canRun} loading={busy}>
         {value.trim() ? t('dataExplorer.query.search') : t('dataExplorer.query.sample')}
       </Button>
       <DropdownMenu.Root>
         <DropdownMenu.Trigger>
-          <IconButton size="2" variant="soft" color="gray" aria-label={t('dataExplorer.query.history')} disabled={!history.length}>
-            <MaterialIcon name="history" size={18} />
-          </IconButton>
+          <IconButton intent="secondary" size="md" icon="history" aria-label={t('dataExplorer.query.history')} disabled={!history.length} />
         </DropdownMenu.Trigger>
         <DropdownMenu.Content align="end">
           {history.map((h, i) => (

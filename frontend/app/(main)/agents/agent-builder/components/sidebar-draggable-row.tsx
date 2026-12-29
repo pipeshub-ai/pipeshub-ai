@@ -2,7 +2,8 @@
 
 import React, { createContext, useContext } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, IconButton } from '@radix-ui/themes';
+import { Box } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { useCanHover } from '@/lib/hooks/use-can-hover';
@@ -41,10 +42,10 @@ function TapAddIconButton({ onTap }: { onTap: () => void }) {
   const revealOnHover = canHover && !isMobile;
   return (
     <IconButton
+      intent="accent"
+      icon="add"
       type="button"
-      size="1"
-      variant="soft"
-      className={revealOnHover ? 'touch-hit palette-add-hover' : 'touch-hit'}
+      className={revealOnHover ? 'palette-add-hover' : undefined}
       title={revealOnHover ? t('agentBuilder.addToCanvas') : undefined}
       aria-label={t('agentBuilder.addToCanvas')}
       onPointerDown={(e) => e.stopPropagation()}
@@ -52,10 +53,7 @@ function TapAddIconButton({ onTap }: { onTap: () => void }) {
         e.stopPropagation();
         onTap();
       }}
-      style={{ flexShrink: 0 }}
-    >
-      <MaterialIcon name="add" size={18} />
-    </IconButton>
+    />
   );
 }
 
@@ -166,13 +164,13 @@ export function SidebarToolDragRow({
       mb={mb}
       attrs={attrs}
     >
-      <MaterialIcon name="build" size={ICON_SIZE_DEFAULT} color="var(--slate-11)" style={{ flexShrink: 0, lineHeight: 0 }} />
+      <MaterialIcon name="build" size={ICON_SIZE_DEFAULT} color="var(--text-secondary)" style={{ flexShrink: 0, lineHeight: 0 }} />
       <span
         style={{
           flex: 1,
           minWidth: 0,
-          fontSize: 14,
-          color: 'var(--slate-11)',
+          fontSize: 'var(--font-size-2)',
+          color: 'var(--text-secondary)',
           whiteSpace: 'normal',
           overflowWrap: 'anywhere',
           wordBreak: 'break-word',

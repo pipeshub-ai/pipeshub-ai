@@ -3,6 +3,7 @@
 import React, { useId, useRef, useState } from 'react';
 import { Flex, RadioGroup, Text, TextField } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
+import { Fold } from '@/app/components/ui/fold';
 import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
 import { SecretTextField } from '@/app/components/ui/secret-text-field';
 import {
@@ -17,19 +18,18 @@ import {
 import type { AzureAuth, GcsAuth, S3CredentialChoice, SavedStorage, StorageFormData, StorageProviderType } from './types';
 
 const selectStyle: React.CSSProperties = {
-  backgroundColor: 'var(--gray-2)',
-  color: 'var(--gray-12)',
-  border: '1px solid var(--gray-5)',
+  backgroundColor: 'var(--color-surface)',
+  color: 'var(--text-primary)',
+  border: '1px solid var(--gray-a7)',
   borderRadius: 'var(--radius-2)',
-  padding: '0 8px',
-  // 44px: the smallest touch target the frontend guide allows. The browser's focus ring stays.
-  height: '44px',
-  fontSize: '14px',
+  padding: '0 var(--space-2)',
+  height: 'var(--control-md)',
+  fontSize: 'var(--font-size-2)',
   width: '100%',
   appearance: 'auto',
 };
 
-const labelStyle: React.CSSProperties = { color: 'var(--gray-12)' };
+const labelStyle: React.CSSProperties = { color: 'var(--text-primary)' };
 
 const S3_REGIONS: ReadonlyArray<[string, string]> = [
   ['us-east-1', 'US East (N. Virginia)'],
@@ -218,7 +218,7 @@ export function StorageConfigFields({ form, onChange, saved, providers, disabled
               </RadioGroup.Root>
             </Flex>
           )}
-          {showS3Keys && (
+          <Fold open={showS3Keys}>
             <Flex gap="3" direction={{ initial: 'column', sm: 'row' }}>
               <Flex direction="column" gap="1" style={{ flex: 1 }}>
                 <Text as="label" htmlFor={field('s3-access-key')} size="2" weight="medium" style={labelStyle}>
@@ -251,12 +251,12 @@ export function StorageConfigFields({ form, onChange, saved, providers, disabled
                 </SecretTextField>
               </Flex>
             </Flex>
-          )}
+          </Fold>
           {s3Hint && (
             <Text
               size="1"
               role={s3Mode === 'partial' || keepRefused ? 'alert' : undefined}
-              style={{ color: s3Mode === 'partial' || keepRefused ? 'var(--red-11)' : 'var(--gray-11)', marginTop: '-12px' }}
+              style={{ color: s3Mode === 'partial' || keepRefused ? 'var(--red-11)' : 'var(--text-secondary)', marginTop: '-12px' }}
             >
               {s3Hint}
             </Text>
@@ -281,8 +281,6 @@ export function StorageConfigFields({ form, onChange, saved, providers, disabled
             <TextField.Root
               id={field('s3-region')}
               list={field('s3-regions')}
-              size="3"
-              style={{ minHeight: 44 }}
               placeholder={t('onboarding.stepStorage.regionPlaceholder')}
               value={form.s3Region ?? ''}
               onChange={(e) => onChange('s3Region', e.target.value)}
@@ -302,7 +300,7 @@ export function StorageConfigFields({ form, onChange, saved, providers, disabled
 
       {form.providerType === 'azureBlob' && (
         <>
-          <Text size="1" style={{ color: 'var(--gray-11)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {t('onboarding.stepStorage.azureUploadNote')}
           </Text>
           <Flex direction="column" gap="1">
@@ -329,7 +327,7 @@ export function StorageConfigFields({ form, onChange, saved, providers, disabled
             disabled={disabled}
           />
           {azureAuth === 'identity' && (
-            <Text size="1" style={{ color: 'var(--gray-11)', marginTop: '-12px' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)', marginTop: '-12px' }}>
               {t('onboarding.stepStorage.azureIdentityHint')}
             </Text>
           )}
@@ -397,7 +395,7 @@ export function StorageConfigFields({ form, onChange, saved, providers, disabled
             disabled={disabled}
           />
           {gcsAuth === 'applicationDefault' ? (
-            <Text size="1" style={{ color: 'var(--gray-11)', marginTop: '-12px' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)', marginTop: '-12px' }}>
               {t('onboarding.stepStorage.gcsIdentityHint')}
             </Text>
           ) : (
@@ -429,7 +427,7 @@ export function StorageConfigFields({ form, onChange, saved, providers, disabled
                 </Text>
               )}
               {gcsKeyKept && !form.gcsServiceAccountKey && !form.gcsKeyFile && (
-                <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                   {t('onboarding.stepStorage.gcsKeyStored')}
                 </Text>
               )}

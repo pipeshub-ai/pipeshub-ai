@@ -2,14 +2,18 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Button, Flex, Grid, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
+import { Card } from '@/app/components/ui/card';
+import { IconTile } from '@/app/components/ui/icon-tile';
 import { toast } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { BetaBadge } from '@/app/components/ui/beta-badge';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { useFeatureFlagsStore, selectApiToolsetsEnabled } from '@/lib/store/feature-flags-store';
 import { ConfirmationDialog } from '../../components';
+import { CatalogGrid } from '../../components/catalog-card';
 import { ApiToolsetsApi } from '../api';
 import { useApiToolsetsStore } from '../store';
 import { matchesSearch, type ApiActionFilter } from '../toolset-form';
@@ -86,27 +90,26 @@ export function ApiActionsSection({ manage, searchQuery, filter }: ApiActionsSec
       <Flex align="end" justify="between" gap="3" wrap="wrap">
         <Flex direction="column" gap="1" style={{ flex: 1, minWidth: 240 }}>
           <Flex align="center" gap="2">
-            <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
+            <Text size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
               {t('workspace.apiToolsets.sectionTitle')}
             </Text>
-            <Badge size="1" variant="soft" color="gray" radius="full">
+            <Badge>
               {visible.length}
             </Badge>
             <BetaBadge />
           </Flex>
-          <Text size="2" style={{ color: 'var(--gray-11)' }}>
+          <Text size="2" style={{ color: 'var(--text-secondary)' }}>
             {t(canManage ? 'workspace.apiToolsets.subtitleAdmin' : 'workspace.apiToolsets.subtitle')}
           </Text>
         </Flex>
         {canManage ? (
-          <Button size="2" variant="soft" onClick={store.openCreate} style={{ cursor: 'pointer' }}>
-            <MaterialIcon name="add" size={16} />
+          <Button intent="accent" icon="add" onClick={store.openCreate}>
             {t('workspace.apiToolsets.cta.add')}
           </Button>
         ) : null}
       </Flex>
 
-      <Grid columns={{ initial: '1', sm: '2', md: '3' }} gap="4" style={{ width: '100%' }}>
+      <CatalogGrid>
         {visible.map((toolset) => (
           <ApiActionCard
             key={toolset.id}
@@ -118,7 +121,7 @@ export function ApiActionsSection({ manage, searchQuery, filter }: ApiActionsSec
           />
         ))}
         {visible.length === 0 ? <AddApiActionCard onAdd={store.openCreate} /> : null}
-      </Grid>
+      </CatalogGrid>
 
       {canManage ? (
         <ApiToolsetEditorPanel
@@ -162,38 +165,19 @@ export function ApiActionsSection({ manage, searchQuery, filter }: ApiActionsSec
 /** The admin's first step when the org has no API actions yet. */
 function AddApiActionCard({ onAdd }: { onAdd: () => void }) {
   const { t } = useTranslation();
-  const [isHovered, setIsHovered] = useState(false);
   return (
-    <button
-      type="button"
-      onClick={onAdd}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      style={{
-        appearance: 'none',
-        margin: 0,
-        font: 'inherit',
-        textAlign: 'left',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 8,
-        padding: 16,
-        minHeight: 160,
-        justifyContent: 'center',
-        border: '1px dashed var(--accent-7)',
-        borderRadius: 'var(--radius-1)',
-        background: isHovered ? 'var(--accent-a3)' : 'var(--accent-a2)',
-        cursor: 'pointer',
-        transition: 'background-color 150ms ease',
-      }}
-    >
-      <MaterialIcon name="add_link" size={24} color="var(--accent-11)" />
-      <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
-        {t('workspace.apiToolsets.emptyTitle')}
-      </Text>
-      <Text size="2" style={{ color: 'var(--gray-11)' }}>
-        {t('workspace.apiToolsets.emptyAdmin')}
-      </Text>
-    </button>
+    <Card onPress={onAdd} style={{ borderStyle: 'dashed', borderColor: 'var(--accent-8)' }}>
+      <Flex align="start" gap="3">
+        <IconTile icon="add_link" tone="accent" />
+        <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
+          <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
+            {t('workspace.apiToolsets.emptyTitle')}
+          </Text>
+          <Text size="2" style={{ color: 'var(--text-secondary)' }}>
+            {t('workspace.apiToolsets.emptyAdmin')}
+          </Text>
+        </Flex>
+      </Flex>
+    </Card>
   );
 }

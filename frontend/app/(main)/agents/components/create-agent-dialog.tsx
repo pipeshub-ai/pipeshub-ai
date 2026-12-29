@@ -2,21 +2,14 @@
 
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import {
-  Box,
-  Button,
-  Callout,
-  Dialog,
-  Flex,
-  RadioGroup,
-  Text,
-  TextField,
-  VisuallyHidden,
-} from '@radix-ui/themes';
+import { Flex, RadioGroup, Text } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Notice } from '@/app/components/ui/notice';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LoadingButton } from '@/app/components/ui/loading-button';
 import { AgentsApi } from '@/app/(main)/agents/api';
+import { AgentTypeOption } from '@/app/(main)/agents/components/agent-type-option';
+import { FormField, LabeledTextField } from '@/workspace/components/form-field';
 import { fieldErrorsOf, getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { AGENT_NAME_MAX_LENGTH } from '@/app/(main)/agents/agent-name-rules';
 import { ServiceAccountConfirmDialog } from '@/app/(main)/agents/agent-builder/components/service-account-confirm-dialog';
@@ -166,211 +159,83 @@ export function CreateAgentDialog({ open, onOpenChange }: CreateAgentDialogProps
 
   return (
     <>
-      <Dialog.Root open={mainDialogOpen} onOpenChange={handleOpenChange}>
-        <Dialog.Content
-          style={{
-            maxWidth: '28rem',
-            width: '100%',
-            padding: 'var(--space-5)',
-          }}
-          onInteractOutside={(e) => e.preventDefault()}
-          onEscapeKeyDown={(e) => e.preventDefault()}
-        >
-          <VisuallyHidden>
-            <Dialog.Title>{t('agentBuilder.createAgent')}</Dialog.Title>
-          </VisuallyHidden>
+      <AppDialog
+        open={mainDialogOpen}
+        onOpenChange={handleOpenChange}
+        title={t('agentBuilder.createAgent')}
+        description={t('agentBuilder.createAgentSubtitle')}
+        onInteractOutside={(e) => e.preventDefault()}
+        onEscapeKeyDown={(e) => e.preventDefault()}
+        footer={
+          <>
+            <Button intent="secondary" type="button" onClick={() => onOpenChange(false)} disabled={creating}>
+              {t('action.cancel')}
+            </Button>
+            <Button
+              type="button"
+              onClick={() => void handleCreate()}
+              loading={creating}
+              loadingLabel={t('action.creating')}
+            >
+              {agentType === 'service' ? t('common.continue') : t('agentBuilder.createAgent')}
+            </Button>
+          </>
+        }
+      >
+        <Flex direction="column" gap="4">
+          <FormField label={t('agentBuilder.agentName')} required error={nameError ?? undefined}>
+            <LabeledTextField
+              placeholder={t('agentBuilder.agentNamePlaceholder')}
+              value={agentName}
+              onChange={(e) => {
+                setAgentName(e.target.value);
+                if (nameError) setNameError(null);
+                if (error) setError(null);
+              }}
+              disabled={creating}
+              autoFocus
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void handleCreate();
+              }}
+            />
+          </FormField>
 
-          <Flex direction="column" gap="4">
-            {/* Header */}
-            <Flex align="center" gap="3">
-              <Box
-                style={{
-                  width: 36,
-                  height: 36,
-                  borderRadius: 'var(--radius-2)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  background: 'var(--accent-3)',
-                  border: '1px solid var(--accent-6)',
-                  flexShrink: 0,
-                }}
-              >
-                <MaterialIcon name="smart_toy" size={20} style={{ color: 'var(--accent-11)' }} />
-              </Box>
-              <Box>
-                <Text
-                  size="4"
-                  weight="bold"
-                  style={{ color: 'var(--olive-12)', lineHeight: 1.3, display: 'block' }}
-                >
-                  {t('agentBuilder.createAgent')}
-                </Text>
-                <Text size="2" style={{ color: 'var(--olive-11)', lineHeight: 1.4, display: 'block' }}>
-                  {t('agentBuilder.createAgentSubtitle')}
-                </Text>
-              </Box>
-            </Flex>
-
-            {/* Agent name field */}
-            <Flex direction="column" gap="1">
-              <Text as="label" htmlFor="create-agent-name" size="2" weight="medium" style={{ color: 'var(--olive-12)' }}>
-                {t('agentBuilder.agentName')}
-              </Text>
-              <TextField.Root
-                placeholder={t('agentBuilder.agentNamePlaceholder')}
-                value={agentName}
-                onChange={(e) => {
-                  setAgentName(e.target.value);
-                  if (nameError) setNameError(null);
-                  if (error) setError(null);
-                }}
-                disabled={creating}
-                autoFocus
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') void handleCreate();
-                }}
-                id="create-agent-name"
-                aria-required="true"
-                aria-invalid={nameError ? true : undefined}
-                aria-describedby={nameError ? 'create-agent-name-error' : undefined}
-                color={nameError ? 'red' : undefined}
-              />
-              {nameError && (
-                <Text id="create-agent-name-error" role="alert" size="1" style={{ color: 'var(--red-11)' }}>
-                  {nameError}
-                </Text>
-              )}
-            </Flex>
-
-            {/* Agent type radio group */}
-            <Flex direction="column" gap="2">
-              <Text size="2" weight="medium" style={{ color: 'var(--olive-12)' }}>
-                {t('agentBuilder.agentType')}
-              </Text>
-              <RadioGroup.Root
-                value={agentType}
-                onValueChange={(v) => setAgentType(v as AgentType)}
-                disabled={creating}
-              >
-                <Flex direction="column" gap="3">
-                  <Box
-                    style={{
-                      display: 'flex',
-                      alignItems: 'flex-start',
-                      gap: 10,
-                      cursor: creating ? 'not-allowed' : 'pointer',
-                      padding: 'var(--space-3)',
-                      borderRadius: 'var(--radius-2)',
-                      border: `1px solid ${agentType === 'user' ? 'var(--accent-7)' : 'var(--olive-4)'}`,
-                      background: agentType === 'user' ? 'var(--accent-2)' : 'var(--olive-2)',
-                      transition: 'border-color 0.15s, background 0.15s',
-                    }}
-                    onClick={() => !creating && setAgentType('user')}
-                  >
-                    <RadioGroup.Item value="user" style={{ marginTop: 2, flexShrink: 0 }} />
-                    <Box
-                      style={{
-                        width: 32,
-                        height: 32,
-                        borderRadius: 'var(--radius-2)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        background: agentType === 'user' ? 'var(--accent-4)' : 'var(--olive-4)',
-                        flexShrink: 0,
-                      }}
-                    >
-                      <MaterialIcon name="person" size={18} style={{ color: agentType === 'user' ? 'var(--accent-11)' : 'var(--olive-11)' }} />
-                    </Box>
-                    <Flex direction="column" gap="1">
-                      <Text size="2" weight="medium" style={{ color: 'var(--olive-12)', lineHeight: 1.35 }}>
-                        {t('agentBuilder.userAgent')}
-                      </Text>
-                      <Text size="1" style={{ color: 'var(--olive-11)', lineHeight: 1.45 }}>
-                        {t('agentBuilder.userAgentDesc')}
-                      </Text>
-                    </Flex>
-                  </Box>
-
-                  <Box
-                    style={{
-                      display: 'flex',
-                      alignItems: 'flex-start',
-                      gap: 10,
-                      cursor: creating ? 'not-allowed' : 'pointer',
-                      padding: 'var(--space-3)',
-                      borderRadius: 'var(--radius-2)',
-                      border: `1px solid ${agentType === 'service' ? 'var(--accent-7)' : 'var(--olive-4)'}`,
-                      background: agentType === 'service' ? 'var(--accent-2)' : 'var(--olive-2)',
-                      transition: 'border-color 0.15s, background 0.15s',
-                    }}
-                    onClick={() => !creating && setAgentType('service')}
-                  >
-                    <RadioGroup.Item value="service" style={{ marginTop: 2, flexShrink: 0 }} />
-                    <Box
-                      style={{
-                        width: 32,
-                        height: 32,
-                        borderRadius: 'var(--radius-2)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        background: agentType === 'service' ? 'var(--accent-4)' : 'var(--olive-4)',
-                        flexShrink: 0,
-                      }}
-                    >
-                      <MaterialIcon name="admin_panel_settings" size={18} style={{ color: agentType === 'service' ? 'var(--accent-11)' : 'var(--olive-11)' }} />
-                    </Box>
-                    <Flex direction="column" gap="1">
-                      <Text size="2" weight="medium" style={{ color: 'var(--olive-12)', lineHeight: 1.35 }}>
-                        {t('agentBuilder.serviceAgent')}
-                      </Text>
-                      <Text size="1" style={{ color: 'var(--olive-11)', lineHeight: 1.45 }}>
-                        {t('agentBuilder.serviceAgentDesc')}
-                      </Text>
-                    </Flex>
-                  </Box>
-                </Flex>
-              </RadioGroup.Root>
-            </Flex>
-
-            {/* Error callout */}
-            {error && (
-              <Callout.Root color="red" variant="soft" size="2">
-                <Callout.Icon>
-                  <MaterialIcon name="error" size={16} />
-                </Callout.Icon>
-                <Callout.Text size="2">{error}</Callout.Text>
-              </Callout.Root>
-            )}
-
-            {/* Action buttons */}
-            <Flex gap="2" justify="end">
-              <Button
-                type="button"
-                variant="outline"
-                color="gray"
-                size="2"
-                onClick={() => onOpenChange(false)}
-                disabled={creating}
-              >
-                {t('action.cancel')}
-              </Button>
-              <LoadingButton
-                type="button"
-                size="2"
-                color="jade"
-                onClick={() => void handleCreate()}
-                loading={creating}
-                loadingLabel={t('action.creating')}
-              >
-                {agentType === 'service' ? t('common.continue') : t('agentBuilder.createAgent')}
-              </LoadingButton>
-            </Flex>
+          <Flex direction="column" gap="2">
+            <Text id="create-agent-type" size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
+              {t('agentBuilder.agentType')}
+            </Text>
+            <RadioGroup.Root
+              aria-labelledby="create-agent-type"
+              value={agentType}
+              onValueChange={(v) => setAgentType(v as AgentType)}
+              disabled={creating}
+            >
+              <Flex direction="column" gap="2">
+                <AgentTypeOption
+                  value="user"
+                  selected={agentType === 'user'}
+                  icon="person"
+                  title={t('agentBuilder.userAgent')}
+                  description={t('agentBuilder.userAgentDesc')}
+                />
+                <AgentTypeOption
+                  value="service"
+                  selected={agentType === 'service'}
+                  icon="admin_panel_settings"
+                  title={t('agentBuilder.serviceAgent')}
+                  description={t('agentBuilder.serviceAgentDesc')}
+                />
+              </Flex>
+            </RadioGroup.Root>
           </Flex>
-        </Dialog.Content>
-      </Dialog.Root>
+
+          {error && (
+            <Notice tone="danger" role="alert">
+              {error}
+            </Notice>
+          )}
+        </Flex>
+      </AppDialog>
 
       <ServiceAccountConfirmDialog
         open={showServiceConfirm}

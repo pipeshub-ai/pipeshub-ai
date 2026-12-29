@@ -1,9 +1,10 @@
 'use client';
 
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import { Box, Button, Callout, Flex, HoverCard, Text } from '@radix-ui/themes';
+import { Box, Flex, HoverCard, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Notice } from '@/app/components/ui/notice';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useToastStore } from '@/lib/store/toast-store';
 import {
   WorkspaceRightPanel,
@@ -51,7 +52,7 @@ const MAX_IMPORT_EMAILS = 1000;
 const SAMPLE_CELL_STYLE: React.CSSProperties = {
   padding: '4px var(--space-2)',
   textAlign: 'left',
-  borderBottom: '1px solid var(--olive-4)',
+  borderBottom: '1px solid var(--border-default)',
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
@@ -712,14 +713,11 @@ export function InviteUsersSidebar({
             <HoverCard.Root>
               <HoverCard.Trigger>
                 <Button
-                  variant="outline"
-                  color="gray"
-                  size="2"
+                  intent="secondary"
+                  icon="upload"
                   disabled={isImporting}
                   onClick={() => fileInputRef.current?.click()}
-                  style={{ cursor: isImporting ? 'default' : 'pointer' }}
                 >
-                  <MaterialIcon name="upload" size={16} />
                   {t('workspace.users.invite.import', 'Import')}
                 </Button>
               </HoverCard.Trigger>
@@ -733,7 +731,7 @@ export function InviteUsersSidebar({
                   </Text>
                   <Box
                     style={{
-                      border: '1px solid var(--olive-5)',
+                      border: '1px solid var(--border-strong)',
                       borderRadius: 'var(--radius-2)',
                       overflow: 'hidden',
                     }}
@@ -746,7 +744,7 @@ export function InviteUsersSidebar({
                       }}
                     >
                       <thead>
-                        <tr style={{ backgroundColor: 'var(--olive-3)' }}>
+                        <tr style={{ backgroundColor: 'var(--fill-muted)' }}>
                           <th style={SAMPLE_CELL_STYLE}>
                             <Text size="1" weight="medium">
                               email
@@ -797,8 +795,8 @@ export function InviteUsersSidebar({
       {/* Form card */}
       <Box
         style={{
-          backgroundColor: 'var(--olive-2)',
-          border: '1px solid var(--olive-3)',
+          backgroundColor: 'var(--surface-subtle)',
+          border: '1px solid var(--border-subtle)',
           borderRadius: 'var(--radius-2)',
           padding: 'var(--space-4)',
           display: 'flex',
@@ -844,19 +842,12 @@ export function InviteUsersSidebar({
             )}
           />
           {isGrantingAdmin ? (
-            <Box mt="2">
-              <Callout.Root color="amber" variant="soft" size="1" role="alert">
-                <Callout.Icon>
-                  <MaterialIcon name="warning" size={16} />
-                </Callout.Icon>
-                <Callout.Text size="1" style={{ lineHeight: 1.45 }}>
-                  {t('workspace.users.invite.adminGroupWarning', {
-                    defaultValue:
-                      'Everyone invited here becomes a full org admin — including every address imported from a file. Admins can manage users, groups and org settings.',
-                  })}
-                </Callout.Text>
-              </Callout.Root>
-            </Box>
+            <Notice tone="warning" role="alert" mt="2">
+              {t('workspace.users.invite.adminGroupWarning', {
+                defaultValue:
+                  'Everyone invited here becomes a full org admin — including every address imported from a file. Admins can manage users, groups and org settings.',
+              })}
+            </Notice>
           ) : null}
         </FormField>
 

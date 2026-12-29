@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Box, Dialog, Flex, VisuallyHidden } from '@radix-ui/themes';
+import { Flex } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Card } from '@/app/components/ui/card';
 import { useTranslation } from 'react-i18next';
 import {
   ModelSelectorPanel,
@@ -14,7 +16,7 @@ import {
   getModelDefaultReasoningEffort,
 } from '@/chat/store';
 import type { ModelOverride } from '@/chat/types';
-import { PanelCard, PanelHeader, PanelRow } from './panel-section';
+import { PanelHeader, PanelRow } from './panel-section';
 
 export function ChatDefaultsCard() {
   const { t } = useTranslation();
@@ -41,34 +43,32 @@ export function ChatDefaultsCard() {
   };
 
   return (
-    <PanelCard>
+    <Card padding="none" surface="subtle" style={{ overflow: 'hidden' }}>
       <PanelHeader title={t('chat.projects.workspace.chatDefaultsTitle', { defaultValue: 'Chat defaults' })} />
-      <Box style={{ padding: '0 var(--space-4)' }}>
+      <PanelRow
+        label={t('chat.projects.workspace.modelLabel', { defaultValue: 'Model' })}
+        value={displayModelLabel}
+        onClick={() => setIsDialogOpen(true)}
+        isFirst
+      />
+      {reasoningEffortLabel && (
         <PanelRow
-          label={t('chat.projects.workspace.modelLabel', { defaultValue: 'Model' })}
-          value={displayModelLabel}
+          label={t('chat.reasoningEffort.label', { defaultValue: 'Reasoning effort' })}
+          value={reasoningEffortLabel}
           onClick={() => setIsDialogOpen(true)}
-          isFirst
         />
-        {reasoningEffortLabel && (
-          <PanelRow
-            label={t('chat.reasoningEffort.label', { defaultValue: 'Reasoning effort' })}
-            value={reasoningEffortLabel}
-            onClick={() => setIsDialogOpen(true)}
-          />
-        )}
-      </Box>
+      )}
 
-      <Dialog.Root open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-        <Dialog.Content style={{ maxWidth: '26rem', width: '100%', padding: 'var(--space-5)' }}>
-          <VisuallyHidden>
-            <Dialog.Title>{t('chat.aiModelsTooltip', { defaultValue: 'AI model' })}</Dialog.Title>
-          </VisuallyHidden>
-          <Flex direction="column" style={{ height: '60vh' }}>
-            <ModelSelectorPanel selectedModel={displayModel} onModelSelect={handleModelSelect} allowExtraOptions={false} />
-          </Flex>
-        </Dialog.Content>
-      </Dialog.Root>
-    </PanelCard>
+      <AppDialog
+        open={isDialogOpen}
+        onOpenChange={setIsDialogOpen}
+        title={t('chat.aiModelsTooltip', { defaultValue: 'AI model' })}
+        hideTitle
+      >
+        <Flex direction="column" style={{ height: '60vh' }}>
+          <ModelSelectorPanel selectedModel={displayModel} onModelSelect={handleModelSelect} allowExtraOptions={false} />
+        </Flex>
+      </AppDialog>
+    </Card>
   );
 }

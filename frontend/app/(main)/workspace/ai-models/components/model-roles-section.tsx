@@ -2,7 +2,11 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import useSWR from 'swr';
-import { Badge, Box, Flex, Select, Text } from '@radix-ui/themes';
+import { Flex, Select, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Card } from '@/app/components/ui/card';
+import { IconTile } from '@/app/components/ui/icon-tile';
+import { SettingsItem, SettingsSection } from '@/app/(main)/workspace/components/settings-section';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Spinner } from '@/app/components/ui/spinner';
@@ -127,7 +131,7 @@ export function ModelRolesSection({
         </Text>
       </Flex>
     ) : imageReader.modelKey !== indexingModelForImages?.modelKey ? (
-      <Text size="1" data-testid="image-reader-other" style={{ color: 'var(--gray-11)', lineHeight: '1.5' }}>
+      <Text size="1" data-testid="image-reader-other" style={{ color: 'var(--text-secondary)', lineHeight: '1.5' }}>
         {t('workspace.aiModels.roles.imageReaderOther', { model: modelLabel(imageReader) })}
       </Text>
     ) : null;
@@ -201,14 +205,13 @@ export function ModelRolesSection({
   // ── Onboarding variant ─────────────────────────────────────────────────────
   if (variant === 'onboarding') {
     return (
-      <Box
+      <Card
+        padding="none"
         className={highlighted ? 'roles-attention' : undefined}
         style={{
-          border: highlighted ? '1.5px solid var(--amber-7)' : '1px solid var(--gray-4)',
-          borderRadius: 'var(--radius-3)',
-          background: 'var(--color-panel-solid)',
+          borderColor: highlighted ? 'var(--amber-7)' : undefined,
           overflow: 'hidden',
-          transition: 'border-color 0.2s',
+          transition: 'border-color var(--motion-control) var(--motion-ease)',
         }}
       >
         {/* Header */}
@@ -217,13 +220,13 @@ export function ModelRolesSection({
           gap="2"
           style={{
             padding: '10px 16px',
-            borderBottom: highlighted ? '1px solid var(--amber-5)' : '1px solid var(--gray-4)',
-            background: highlighted ? 'var(--amber-2)' : 'var(--gray-2)',
-            transition: 'background 0.2s',
+            borderBottom: highlighted ? '1px solid var(--amber-5)' : '1px solid var(--border-default)',
+            background: highlighted ? 'var(--amber-2)' : 'var(--surface-subtle)',
+            transition: 'background var(--motion-control) var(--motion-ease)',
           }}
         >
-          <MaterialIcon name="tune" size={15} style={{ color: 'var(--gray-11)' }} />
-          <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+          <MaterialIcon name="tune" size={15} style={{ color: 'var(--text-secondary)' }} />
+          <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
             {t('workspace.aiModels.roles.onboardingTitle')}
           </Text>
         </Flex>
@@ -241,29 +244,17 @@ export function ModelRolesSection({
             style={{
               flex: 1,
               padding: '16px',
-              borderRight: '1px solid var(--gray-4)',
-              borderBottom: '1px solid var(--gray-4)',
+              borderRight: isMobile ? undefined : '1px solid var(--border-default)',
+              borderBottom: '1px solid var(--border-default)',
             }}
           >
             <Flex align="center" gap="2">
-              <Flex
-                align="center"
-                justify="center"
-                style={{
-                  width: 30,
-                  height: 30,
-                  borderRadius: 'var(--radius-2)',
-                  background: 'var(--accent-3)',
-                  flexShrink: 0,
-                }}
-              >
-                <MaterialIcon name="chat" size={15} style={{ color: 'var(--accent-11)' }} />
-              </Flex>
+              <IconTile icon="chat" tone="accent" />
               <Flex direction="column" gap="0">
-                <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+                <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
                   {t('workspace.aiModels.roles.queryRole')}
                 </Text>
-                <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                   {t('workspace.aiModels.roles.queryRoleSubtitle')}
                 </Text>
               </Flex>
@@ -276,20 +267,20 @@ export function ModelRolesSection({
               style={{
                 padding: '8px 10px',
                 borderRadius: 'var(--radius-2)',
-                background: 'var(--gray-2)',
-                border: '1px solid var(--gray-4)',
+                background: 'var(--surface-subtle)',
+                border: '1px solid var(--border-default)',
               }}
             >
               <MaterialIcon name="check_circle" size={14} style={{ color: 'var(--green-11)' }} />
-              <Text size="2" style={{ color: 'var(--gray-12)', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <Text size="2" style={{ color: 'var(--text-primary)', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {defaultLlm ? modelLabel(defaultLlm) : t('workspace.aiModels.roles.queryRoleDefault')}
               </Text>
-              <Badge size="1" color="green" variant="soft">
+              <Badge tone="success">
                 {t('workspace.aiModels.roles.defaultBadge')}
               </Badge>
             </Flex>
 
-            <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: '1.5' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)', lineHeight: '1.5' }}>
               {t('workspace.aiModels.roles.queryRoleDescription')}
             </Text>
           </Flex>
@@ -301,28 +292,16 @@ export function ModelRolesSection({
             style={{
               flex: 1,
               padding: '16px',
-              borderBottom: '1px solid var(--gray-4)',
+              borderBottom: '1px solid var(--border-default)',
             }}
           >
             <Flex align="center" gap="2">
-              <Flex
-                align="center"
-                justify="center"
-                style={{
-                  width: 30,
-                  height: 30,
-                  borderRadius: 'var(--radius-2)',
-                  background: 'var(--gray-3)',
-                  flexShrink: 0,
-                }}
-              >
-                <MaterialIcon name="psychology" size={15} style={{ color: 'var(--gray-11)' }} />
-              </Flex>
+              <IconTile icon="psychology" />
               <Flex direction="column" gap="0">
-                <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+                <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
                   {t('workspace.aiModels.roles.indexingRole')}
                 </Text>
-                <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                   {t('workspace.aiModels.roles.indexingRoleSubtitle')}
                 </Text>
               </Flex>
@@ -343,7 +322,7 @@ export function ModelRolesSection({
             )}
 
             {acknowledged && (
-              <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: '1.5' }}>
+              <Text size="1" style={{ color: 'var(--text-secondary)', lineHeight: '1.5' }}>
                 {assignedIndexingModel
                   ? t('workspace.aiModels.roles.indexingRoleAssigned', { model: modelLabel(assignedIndexingModel) })
                   : t('workspace.aiModels.roles.indexingRoleFallback')}
@@ -360,101 +339,40 @@ export function ModelRolesSection({
           gap="2"
           style={{
             padding: '8px 16px',
-            background: highlighted ? 'var(--amber-3)' : 'var(--gray-2)',
-            borderTop: highlighted ? '1px solid var(--amber-6)' : '1px solid var(--gray-4)',
-            transition: 'background 0.2s',
+            background: highlighted ? 'var(--amber-3)' : 'var(--surface-subtle)',
+            borderTop: highlighted ? '1px solid var(--amber-6)' : '1px solid var(--border-default)',
+            transition: 'background var(--motion-control) var(--motion-ease)',
           }}
         >
           <MaterialIcon
             name="lightbulb"
             size={13}
-            style={{ color: highlighted ? 'var(--amber-11)' : 'var(--gray-11)' }}
+            style={{ color: highlighted ? 'var(--amber-11)' : 'var(--text-secondary)' }}
           />
-          <Text size="1" style={{ color: highlighted ? 'var(--amber-11)' : 'var(--gray-11)', lineHeight: '1.5' }}>
+          <Text size="1" style={{ color: highlighted ? 'var(--amber-11)' : 'var(--text-secondary)', lineHeight: '1.5' }}>
             {t('workspace.aiModels.roles.onboardingTip')}
           </Text>
         </Flex>
-      </Box>
+      </Card>
     );
   }
 
   // ── Settings variant (default) ─────────────────────────────────────────────
   return (
-    <Box
-      style={{
-        border: '1px solid var(--gray-4)',
-        borderRadius: 'var(--radius-3)',
-        background: 'var(--color-panel-solid)',
-        overflow: 'hidden',
-      }}
+    <SettingsSection
+      gap="2"
+      title={t('workspace.aiModels.roles.sectionTitle')}
+      description={t('workspace.aiModels.roles.sectionDescription')}
     >
-      <Flex
-        align="center"
-        gap="2"
-        wrap="wrap"
-        style={{
-          padding: '12px 20px',
-          borderBottom: '1px solid var(--gray-4)',
-          background: 'var(--gray-2)',
-        }}
+      <SettingsItem
+        icon={<IconTile icon="psychology" />}
+        title={t('workspace.aiModels.roles.indexingRole')}
+        description={t('workspace.aiModels.roles.indexingRoleDescription')}
       >
-        <MaterialIcon name="tune" size={16} style={{ color: 'var(--gray-11)' }} />
-        <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
-          {t('workspace.aiModels.roles.sectionTitle')}
-        </Text>
-        <Text size="1" style={{ color: 'var(--gray-11)', marginLeft: 4 }}>
-          {t('workspace.aiModels.roles.sectionDescription')}
-        </Text>
-      </Flex>
-
-      <Box style={{ padding: '0 20px' }}>
-        <Flex
-          direction={{ initial: 'column', sm: 'row' }}
-          align={{ initial: 'stretch', sm: 'center' }}
-          justify="between"
-          gap={{ initial: '3', sm: '6' }}
-          style={{ padding: '14px 0', minHeight: 60 }}
-        >
-          <Flex align="center" gap="3" style={{ flex: 1, minWidth: 0 }}>
-            <Flex
-              align="center"
-              justify="center"
-              style={{
-                width: 32,
-                height: 32,
-                borderRadius: 'var(--radius-2)',
-                background: 'var(--gray-3)',
-                flexShrink: 0,
-              }}
-            >
-              <MaterialIcon name="psychology" size={16} style={{ color: 'var(--gray-11)' }} />
-            </Flex>
-            <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
-              <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
-                {t('workspace.aiModels.roles.indexingRole')}
-              </Text>
-              <Text
-                size="1"
-                style={{
-                  color: 'var(--gray-11)',
-                  lineHeight: '1.5',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: isMobile ? 'normal' : 'nowrap',
-                }}
-              >
-                {t('workspace.aiModels.roles.indexingRoleDescription')}
-              </Text>
-            </Flex>
-          </Flex>
-
-          <Flex align="center" gap="2" style={{ flexShrink: 0, minWidth: 0 }}>
-            {saving && <Spinner size={14} />}
-            {loading ? <ShimmerBar width={isMobile ? '100%' : 190} height={32} radius="var(--radius-2)" /> : indexingSelect}
-          </Flex>
-        </Flex>
-        {imageNotice && <Box style={{ paddingBottom: 14 }}>{imageNotice}</Box>}
-      </Box>
-    </Box>
+        {saving && <Spinner size={14} />}
+        {loading ? <ShimmerBar width={190} height={32} radius="var(--radius-2)" /> : indexingSelect}
+      </SettingsItem>
+      {imageNotice}
+    </SettingsSection>
   );
 }

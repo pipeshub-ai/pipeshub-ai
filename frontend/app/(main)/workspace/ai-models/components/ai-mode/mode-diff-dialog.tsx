@@ -1,9 +1,12 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Badge, Box, Button, Callout, Dialog, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Notice } from '@/app/components/ui/notice';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Spinner } from '@/app/components/ui/spinner';
 import { AiModeApi, AiModeRefusalError } from '../../api';
 import {
@@ -265,202 +268,191 @@ export function ModeDiffDialog({
   const diff = preview?.diff;
 
   return (
-    <Dialog.Root
+    <AppDialog
       open={open}
       onOpenChange={(next) => {
-        // The job runs to its end once the save has started; the dialog stays until it reports.
-        if (!next && phase !== 'applying') close();
+        if (!next) close();
       }}
-    >
-      <Dialog.Content style={{ maxWidth: 600 }} aria-describedby={undefined}>
-        <Dialog.Title>{t('workspace.aiModels.aiMode.dialog.title', { mode: aiModeName(t, mode) })}</Dialog.Title>
-
-        <Flex direction="column" gap="3">
-          {notice ? (
-            <Callout.Root color="amber" size="1" role="status">
-              <Callout.Icon><MaterialIcon name="sync_problem" size={16} /></Callout.Icon>
-              <Callout.Text>{notice}</Callout.Text>
-            </Callout.Root>
-          ) : null}
-
-          {phase === 'previewing' ? (
-            <ListSkeleton variant="two-line" count={3} statusLabel={t('workspace.aiModels.aiMode.dialog.loading')} />
-          ) : null}
-
-          {(phase === 'previewFailed' || phase === 'failed') && (refusalTerm || notSavedMode) ? (
-            <Callout.Root color="red" size="1" role="alert">
-              <Callout.Icon><MaterialIcon name="error_outline" size={16} /></Callout.Icon>
-              <Flex direction="column" gap="1">
-                <Callout.Text>
-                  {notSavedMode
-                    ? t('workspace.aiModels.aiMode.dialog.notSaved', { mode: aiModeName(t, notSavedMode) })
-                    : refusalTerm.text}
-                </Callout.Text>
-                {refusal && refusal.code === 'unavailable' && refusal.message && !notSavedMode ? (
-                  <Text size="1">{refusal.message}</Text>
-                ) : null}
-                {refusalTerm && !notSavedMode ? <AiModeRawId term={refusalTerm} /> : null}
-              </Flex>
-            </Callout.Root>
-          ) : null}
-
-          {phase === 'unknown' ? (
-            <Callout.Root color="amber" size="1" role="status">
-              <Callout.Icon><MaterialIcon name="help_outline" size={16} /></Callout.Icon>
-              <Callout.Text>{t('workspace.aiModels.aiMode.dialog.interrupted')}</Callout.Text>
-            </Callout.Root>
-          ) : null}
-
-          {diff && (phase === 'ready' || phase === 'applying') ? (
-            <Flex direction="column" gap="3" data-testid="ai-mode-diff">
-              {diff.roles.length > 0 ? (
-                <DiffSection title={t('workspace.aiModels.aiMode.dialog.roles')}>
-                  {diff.roles.map((row) => (
-                    <li key={`role-${row.role}`}>
-                      <Text size="2">
-                        {t('workspace.aiModels.aiMode.dialog.change', { name: row.role, from: nameOf(row.from), to: nameOf(row.to) })}
-                      </Text>
-                    </li>
-                  ))}
-                </DiffSection>
-              ) : null}
-              {diff.defaults.length > 0 ? (
-                <DiffSection title={t('workspace.aiModels.aiMode.dialog.defaults')}>
-                  {diff.defaults.map((row) => (
-                    <li key={`default-${row.modelType}`}>
-                      <Text size="2">
-                        {t('workspace.aiModels.aiMode.dialog.change', { name: row.modelType, from: nameOf(row.from), to: nameOf(row.to) })}
-                      </Text>
-                    </li>
-                  ))}
-                </DiffSection>
-              ) : null}
-              {diff.blocked.length > 0 ? (
-                <DiffSection title={t('workspace.aiModels.aiMode.dialog.blocked')}>
-                  {diff.blocked.map((row) => (
-                    <li key={`blocked-${row.modelType}-${row.modelKey}`}>
-                      <Text size="2">{row.name || nameOf(row.modelKey)}</Text>
-                    </li>
-                  ))}
-                </DiffSection>
-              ) : null}
-              {diff.policy.length > 0 ? (
-                <DiffSection title={t('workspace.aiModels.aiMode.dialog.policy')}>
-                  {diff.policy.map((row) => {
-                    const label = aiModeSettingLabel(t, row.key);
-                    const from = aiModeValueTerm(t, row.key, row.from);
-                    const to = aiModeValueTerm(t, row.key, row.to);
-                    const liveness = aiModeLivenessTerm(t, row.liveness, row.rawLiveness);
-                    return (
-                      <li key={`policy-${row.key}`}>
-                        <Flex align="center" gap="2" wrap="wrap">
-                          <Text size="2">
-                            {t('workspace.aiModels.aiMode.dialog.change', { name: label.text, from: from.text, to: to.text })}
-                          </Text>
-                          <AiModeRawId term={label} />
-                          <AiModeRawId term={from} />
-                          <AiModeRawId term={to} />
-                          <Badge size="1" color="gray" variant="soft">{liveness.text}</Badge>
-                          <AiModeRawId term={liveness} />
-                        </Flex>
-                      </li>
-                    );
-                  })}
-                </DiffSection>
-              ) : null}
-              {/* A role falls back to the default chat model; a type's default with nothing local has no fallback. */}
-              {(
-                [
-                  ['unresolved', diff.unresolved.filter((row) => row.role !== null)],
-                  ['unresolvedDefaults', diff.unresolved.filter((row) => row.role === null)],
-                ] as const
-              ).map(([key, rows]) =>
-                rows.length > 0 ? (
-                  <DiffSection key={key} title={t(`workspace.aiModels.aiMode.dialog.${key}`)}>
-                    {rows.map((row) => (
-                      <li key={`${key}-${row.modelType}-${row.role ?? ''}`}>
-                        <Text size="2">
-                          {t('workspace.aiModels.aiMode.dialog.unresolvedRow', { name: row.role ?? row.modelType, model: nameOf(row.modelKey) })}
-                        </Text>
-                      </li>
-                    ))}
-                  </DiffSection>
-                ) : null,
-              )}
-              {isAiModeDiffEmpty(diff) ? (
-                <Text size="2" color="gray">{t('workspace.aiModels.aiMode.dialog.noChanges')}</Text>
-              ) : null}
-              <Text size="1" color="gray">{t('workspace.aiModels.aiMode.propagation')}</Text>
-            </Flex>
-          ) : null}
-
-          {phase === 'applying' ? (
-            <Flex align="center" gap="2" role="status" aria-live="polite">
-              <Spinner size={16} />
-              <Text size="2" color="gray">{stepTerm ? stepTerm.text : t('workspace.aiModels.aiMode.dialog.applying')}</Text>
-              {stepTerm ? <AiModeRawId term={stepTerm} /> : null}
-            </Flex>
-          ) : null}
-
-          {phase === 'checking' ? (
-            <Flex align="center" gap="2" role="status" aria-live="polite">
-              <Spinner size={16} />
-              <Text size="2" color="gray">{t('workspace.aiModels.aiMode.dialog.checking')}</Text>
-            </Flex>
-          ) : null}
-
-          {phase === 'done' && result ? (
-            <Callout.Root color="green" size="1" role="status">
-              <Callout.Icon><MaterialIcon name="check_circle" size={16} /></Callout.Icon>
-              <Callout.Text>
-                {result.changed
-                  ? t('workspace.aiModels.aiMode.dialog.done', { mode: aiModeName(t, result.mode ?? mode) })
-                  : t('workspace.aiModels.aiMode.dialog.doneUnchanged')}{' '}
-                {t('workspace.aiModels.aiMode.propagation')}
-              </Callout.Text>
-            </Callout.Root>
-          ) : null}
-        </Flex>
-
-        <Box mt="4">
-          <Flex justify="end" gap="2" wrap="wrap">
-            {phase === 'done' || phase === 'failed' || phase === 'checking' || phase === 'unknown' ? (
-              <>
-                <Button type="button" variant="soft" color="gray" onClick={close}>
-                  {t('workspace.aiModels.aiMode.dialog.close')}
-                </Button>
-                {phase === 'unknown' ? (
-                  <Button type="button" onClick={() => void settle(confirmed)}>
-                    {t('workspace.aiModels.aiMode.dialog.checkAgain')}
-                  </Button>
-                ) : null}
-                {/* Saved, but the services were not told: the same request again tells them and changes nothing. */}
-                {phase === 'failed' && refusal?.code === 'AI_MODE_PUBLISH_FAILED' && preview ? (
-                  <Button type="button" onClick={() => void confirm()}>
-                    {t('workspace.aiModels.aiMode.dialog.confirm')}
-                  </Button>
-                ) : null}
-              </>
+      // The job runs to its end once the save has started; the dialog stays until it reports.
+      busy={phase === 'applying'}
+      title={t('workspace.aiModels.aiMode.dialog.title', { mode: aiModeName(t, mode) })}
+      width="lg"
+      footer={
+        phase === 'done' || phase === 'failed' || phase === 'checking' || phase === 'unknown' ? (
+          <>
+            <Button intent="secondary" type="button" onClick={close}>
+              {t('workspace.aiModels.aiMode.dialog.close')}
+            </Button>
+            {phase === 'unknown' ? (
+              <Button type="button" onClick={() => void settle(confirmed)}>
+                {t('workspace.aiModels.aiMode.dialog.checkAgain')}
+              </Button>
+            ) : null}
+            {/* Saved, but the services were not told: the same request again tells them and changes nothing. */}
+            {phase === 'failed' && refusal?.code === 'AI_MODE_PUBLISH_FAILED' && preview ? (
+              <Button type="button" onClick={() => void confirm()}>
+                {t('workspace.aiModels.aiMode.dialog.confirm')}
+              </Button>
+            ) : null}
+          </>
+        ) : (
+          <>
+            <Button intent="secondary" type="button" disabled={phase === 'applying'} onClick={onClose}>
+              {t('workspace.aiModels.aiMode.dialog.cancel')}
+            </Button>
+            {phase === 'previewFailed' ? (
+              <Button type="button" onClick={() => void runPreview()}>
+                {t('workspace.aiModels.aiMode.retry')}
+              </Button>
             ) : (
-              <>
-                <Button type="button" variant="outline" color="gray" disabled={phase === 'applying'} onClick={onClose}>
-                  {t('workspace.aiModels.aiMode.dialog.cancel')}
-                </Button>
-                {phase === 'previewFailed' ? (
-                  <Button type="button" onClick={() => void runPreview()}>
-                    {t('workspace.aiModels.aiMode.retry')}
-                  </Button>
-                ) : (
-                  <Button type="button" disabled={busy || !preview} onClick={() => void confirm()}>
-                    {phase === 'applying' ? <Spinner size={14} /> : null}
-                    {t('workspace.aiModels.aiMode.dialog.confirm')}
-                  </Button>
-                )}
-              </>
+              <Button type="button" loading={phase === 'applying'} disabled={busy || !preview} onClick={() => void confirm()}>
+                {t('workspace.aiModels.aiMode.dialog.confirm')}
+              </Button>
             )}
+          </>
+        )
+      }
+    >
+      <Flex direction="column" gap="3">
+        {notice ? (
+          <Notice tone="warning" icon="sync_problem" role="status">
+            {notice}
+          </Notice>
+        ) : null}
+
+        {phase === 'previewing' ? (
+          <ListSkeleton variant="two-line" count={3} statusLabel={t('workspace.aiModels.aiMode.dialog.loading')} />
+        ) : null}
+
+        {(phase === 'previewFailed' || phase === 'failed') && (refusalTerm || notSavedMode) ? (
+          <Notice tone="danger" role="alert">
+            <Flex direction="column" gap="1" align="start">
+              <span>
+                {notSavedMode
+                  ? t('workspace.aiModels.aiMode.dialog.notSaved', { mode: aiModeName(t, notSavedMode) })
+                  : refusalTerm?.text}
+              </span>
+              {refusal && refusal.code === 'unavailable' && refusal.message && !notSavedMode ? (
+                <Text size="1">{refusal.message}</Text>
+              ) : null}
+              {refusalTerm && !notSavedMode ? <AiModeRawId term={refusalTerm} /> : null}
+            </Flex>
+          </Notice>
+        ) : null}
+
+        {phase === 'unknown' ? (
+          <Notice tone="warning" icon="help_outline" role="status">
+            {t('workspace.aiModels.aiMode.dialog.interrupted')}
+          </Notice>
+        ) : null}
+
+        {diff && (phase === 'ready' || phase === 'applying') ? (
+          <Flex direction="column" gap="3" data-testid="ai-mode-diff">
+            {diff.roles.length > 0 ? (
+              <DiffSection title={t('workspace.aiModels.aiMode.dialog.roles')}>
+                {diff.roles.map((row) => (
+                  <li key={`role-${row.role}`}>
+                    <Text size="2">
+                      {t('workspace.aiModels.aiMode.dialog.change', { name: row.role, from: nameOf(row.from), to: nameOf(row.to) })}
+                    </Text>
+                  </li>
+                ))}
+              </DiffSection>
+            ) : null}
+            {diff.defaults.length > 0 ? (
+              <DiffSection title={t('workspace.aiModels.aiMode.dialog.defaults')}>
+                {diff.defaults.map((row) => (
+                  <li key={`default-${row.modelType}`}>
+                    <Text size="2">
+                      {t('workspace.aiModels.aiMode.dialog.change', { name: row.modelType, from: nameOf(row.from), to: nameOf(row.to) })}
+                    </Text>
+                  </li>
+                ))}
+              </DiffSection>
+            ) : null}
+            {diff.blocked.length > 0 ? (
+              <DiffSection title={t('workspace.aiModels.aiMode.dialog.blocked')}>
+                {diff.blocked.map((row) => (
+                  <li key={`blocked-${row.modelType}-${row.modelKey}`}>
+                    <Text size="2">{row.name || nameOf(row.modelKey)}</Text>
+                  </li>
+                ))}
+              </DiffSection>
+            ) : null}
+            {diff.policy.length > 0 ? (
+              <DiffSection title={t('workspace.aiModels.aiMode.dialog.policy')}>
+                {diff.policy.map((row) => {
+                  const label = aiModeSettingLabel(t, row.key);
+                  const from = aiModeValueTerm(t, row.key, row.from);
+                  const to = aiModeValueTerm(t, row.key, row.to);
+                  const liveness = aiModeLivenessTerm(t, row.liveness, row.rawLiveness);
+                  return (
+                    <li key={`policy-${row.key}`}>
+                      <Flex align="center" gap="2" wrap="wrap">
+                        <Text size="2">
+                          {t('workspace.aiModels.aiMode.dialog.change', { name: label.text, from: from.text, to: to.text })}
+                        </Text>
+                        <AiModeRawId term={label} />
+                        <AiModeRawId term={from} />
+                        <AiModeRawId term={to} />
+                        <Badge>{liveness.text}</Badge>
+                        <AiModeRawId term={liveness} />
+                      </Flex>
+                    </li>
+                  );
+                })}
+              </DiffSection>
+            ) : null}
+            {/* A role falls back to the default chat model; a type's default with nothing local has no fallback. */}
+            {(
+              [
+                ['unresolved', diff.unresolved.filter((row) => row.role !== null)],
+                ['unresolvedDefaults', diff.unresolved.filter((row) => row.role === null)],
+              ] as const
+            ).map(([key, rows]) =>
+              rows.length > 0 ? (
+                <DiffSection key={key} title={t(`workspace.aiModels.aiMode.dialog.${key}`)}>
+                  {rows.map((row) => (
+                    <li key={`${key}-${row.modelType}-${row.role ?? ''}`}>
+                      <Text size="2">
+                        {t('workspace.aiModels.aiMode.dialog.unresolvedRow', { name: row.role ?? row.modelType, model: nameOf(row.modelKey) })}
+                      </Text>
+                    </li>
+                  ))}
+                </DiffSection>
+              ) : null,
+            )}
+            {isAiModeDiffEmpty(diff) ? (
+              <Text size="2" color="gray">{t('workspace.aiModels.aiMode.dialog.noChanges')}</Text>
+            ) : null}
+            <Text size="1" color="gray">{t('workspace.aiModels.aiMode.propagation')}</Text>
           </Flex>
-        </Box>
-      </Dialog.Content>
-    </Dialog.Root>
+        ) : null}
+
+        {phase === 'applying' ? (
+          <Flex align="center" gap="2" role="status" aria-live="polite">
+            <Spinner size={16} />
+            <Text size="2" color="gray">{stepTerm ? stepTerm.text : t('workspace.aiModels.aiMode.dialog.applying')}</Text>
+            {stepTerm ? <AiModeRawId term={stepTerm} /> : null}
+          </Flex>
+        ) : null}
+
+        {phase === 'checking' ? (
+          <Flex align="center" gap="2" role="status" aria-live="polite">
+            <Spinner size={16} />
+            <Text size="2" color="gray">{t('workspace.aiModels.aiMode.dialog.checking')}</Text>
+          </Flex>
+        ) : null}
+
+        {phase === 'done' && result ? (
+          <Notice tone="success" role="status">
+            {result.changed
+              ? t('workspace.aiModels.aiMode.dialog.done', { mode: aiModeName(t, result.mode ?? mode) })
+              : t('workspace.aiModels.aiMode.dialog.doneUnchanged')}{' '}
+            {t('workspace.aiModels.aiMode.propagation')}
+          </Notice>
+        ) : null}
+      </Flex>
+    </AppDialog>
   );
 }

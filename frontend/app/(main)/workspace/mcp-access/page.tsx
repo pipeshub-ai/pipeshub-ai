@@ -4,11 +4,13 @@ import { McpAccessSkeleton } from '@/app/(main)/workspace/components/settings-sk
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
-import { Badge, Box, Button, Flex, Heading, Switch, Text, TextField } from '@radix-ui/themes';
-import { SettingsSaveBar, SettingsSection } from '../components';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { SearchField } from '@/app/components/ui/search-field';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
+import { SettingsPageHeader, SettingsSaveBar, SettingsSection, SwitchRow } from '../components';
 import { LoadFailed } from '@/app/(main)/workspace/components/load-failed';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useToastStore } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
@@ -37,46 +39,6 @@ const samePolicy = (a: McpAccessPolicy, b: McpAccessPolicy): boolean =>
   a.allowWriteTools === b.allowWriteTools &&
   a.disabledTools.length === b.disabledTools.length &&
   a.disabledTools.every((name) => b.disabledTools.includes(name));
-
-function SwitchRow({
-  label,
-  description,
-  checked,
-  disabled,
-  onCheckedChange,
-}: {
-  label: string;
-  description?: string;
-  checked: boolean;
-  disabled?: boolean;
-  onCheckedChange: (value: boolean) => void;
-}) {
-  return (
-    <Flex align="center" justify="between" style={{ width: '100%', gap: 'var(--space-4)', minHeight: 44 }}>
-      <Box style={{ flex: 1, minWidth: 0 }}>
-        <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-          {label}
-        </Text>
-        {description && (
-          <Text
-            size="1"
-            style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, lineHeight: '16px', fontWeight: 300, wordBreak: 'break-word' }}
-          >
-            {description}
-          </Text>
-        )}
-      </Box>
-      <Switch
-        size="1"
-        checked={checked}
-        disabled={disabled}
-        onCheckedChange={onCheckedChange}
-        aria-label={label}
-        style={{ flexShrink: 0, cursor: disabled ? 'default' : 'pointer' }}
-      />
-    </Flex>
-  );
-}
 
 /** The text of `key` when this build has one; tools come from the server, so a newer one may not. */
 function useOptionalText(): (key: string) => string | undefined {
@@ -217,31 +179,24 @@ export default function McpAccessPage() {
   return (
     <Box style={{ height: '100%', overflowY: 'auto' }}>
       <SettingsPageContainer>
-        <Flex justify="between" align="start" gap="3" wrap="wrap" style={{ marginBottom: 'var(--space-6)' }}>
-          <Box style={{ minWidth: 0 }}>
-            <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
-              {t('workspace.mcpAccess.title')}
-            </Heading>
-            <Text size="2" style={{ color: 'var(--slate-11)', marginTop: 'var(--space-1)', display: 'block' }}>
-              {t('workspace.mcpAccess.subtitle')}
-            </Text>
-          </Box>
-          {form && (
-            <Badge size="2" color={form.enabled ? 'jade' : 'gray'} variant="soft">
-              <span aria-hidden="true" style={{ display: 'inline-flex' }}>
-                <MaterialIcon name={form.enabled ? 'check_circle' : 'block'} size={14} />
-              </span>
-              {form.enabled
-                ? t('workspace.mcpAccess.status.on', { offered: offeredCount, total: allTools.length })
-                : t('workspace.mcpAccess.status.off')}
-            </Badge>
-          )}
-        </Flex>
+        <SettingsPageHeader
+          title={t('workspace.mcpAccess.title')}
+          subtitle={t('workspace.mcpAccess.subtitle')}
+          badge={
+            form && (
+              <Badge size="md" tone={form.enabled ? 'success' : 'neutral'} icon={form.enabled ? 'check_circle' : 'block'}>
+                {form.enabled
+                  ? t('workspace.mcpAccess.status.on', { offered: offeredCount, total: allTools.length })
+                  : t('workspace.mcpAccess.status.off')}
+              </Badge>
+            )
+          }
+        />
 
         {loadFailed || !form ? (
           <LoadFailed title={t('workspace.mcpAccess.loadError')} onRetry={() => setAttempt((n) => n + 1)} />
         ) : (
-          <Flex direction="column" gap="5" style={{ paddingBottom: 'var(--space-9)' }}>
+          <Flex className="enter-fade" direction="column" gap="5" pb="9">
             <McpConnectCard url={endpoint} />
 
             <SettingsSection>
@@ -249,14 +204,14 @@ export default function McpAccessPage() {
                 label={t('workspace.mcpAccess.enabled.label')}
                 description={t('workspace.mcpAccess.enabled.description')}
                 checked={form.enabled}
-                onCheckedChange={(enabled) => setForm({ ...form, enabled })}
+                onChange={(enabled) => setForm({ ...form, enabled })}
               />
               <SwitchRow
                 label={t('workspace.mcpAccess.writeTools.label')}
                 description={t('workspace.mcpAccess.writeTools.description')}
                 checked={form.allowWriteTools}
                 disabled={!form.enabled}
-                onCheckedChange={(allowWriteTools) => setForm({ ...form, allowWriteTools })}
+                onChange={(allowWriteTools) => setForm({ ...form, allowWriteTools })}
               />
             </SettingsSection>
 
@@ -264,21 +219,19 @@ export default function McpAccessPage() {
               <Flex direction="column" gap="3">
                 <Flex justify="between" align="end" gap="3" wrap="wrap">
                   <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
-                    <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
+                    <Text size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
                       {t('workspace.mcpAccess.tools.title')}
-                      <Text weight="regular" style={{ color: 'var(--slate-11)' }}>
+                      <Text weight="regular" style={{ color: 'var(--text-secondary)' }}>
                         {' · '}
                         {t('workspace.mcpAccess.tools.count', { offered: offeredCount, total: allTools.length })}
                       </Text>
                     </Text>
-                    <Text size="1" style={{ color: 'var(--slate-11)', fontWeight: 300, lineHeight: '16px' }}>
+                    <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                       {t('workspace.mcpAccess.tools.subtitle')}
                     </Text>
                   </Flex>
                   <Button
-                    size="2"
-                    variant="soft"
-                    color="gray"
+                    intent="secondary"
                     onClick={() => {
                       setOpenTools(allOpen ? new Set() : new Set(allTools.map((tool) => tool.name)));
                       setOpenGroups(allOpen ? new Set() : new Set(TOOL_GROUPS));
@@ -289,33 +242,23 @@ export default function McpAccessPage() {
                 </Flex>
 
                 <Flex gap="2" align="center" wrap="wrap">
-                  <TextField.Root
-                    size="2"
-                    type="search"
+                  <SearchField
                     value={query}
-                    onChange={(event) => {
-                      setQuery(event.target.value);
-                      setOpenGroups(openWhileSearching(event.target.value, filter));
+                    onChange={(value) => {
+                      setQuery(value);
+                      setOpenGroups(openWhileSearching(value, filter));
                     }}
                     placeholder={t('workspace.mcpAccess.tools.searchPlaceholder')}
                     aria-label={t('workspace.mcpAccess.tools.searchLabel')}
                     style={{ flex: '1 1 260px', minWidth: 0 }}
-                  >
-                    <TextField.Slot>
-                      <span aria-hidden="true" style={{ display: 'inline-flex' }}>
-                        <MaterialIcon name="search" size={16} color="var(--gray-11)" />
-                      </span>
-                    </TextField.Slot>
-                  </TextField.Root>
+                  />
                   {/* Buttons, not a segmented control: they wrap at phone width. */}
                   <Flex gap="2" wrap="wrap" role="group" aria-label={t('workspace.mcpAccess.tools.filterLabel')}>
                     {FILTERS.map((id) => (
                       <Button
                         key={id}
-                        size="2"
-                        radius="full"
-                        variant={filter === id ? 'soft' : 'outline'}
-                        color={filter === id ? undefined : 'gray'}
+                        intent="secondary"
+                        active={filter === id}
                         aria-pressed={filter === id}
                         onClick={() => {
                           setFilter(id);
@@ -331,7 +274,7 @@ export default function McpAccessPage() {
                 {/* Always mounted: a live region added together with its text is often not announced. */}
                 <Box role="status">
                   {shownGroups.length === 0 && (
-                    <Text as="p" size="2" style={{ color: 'var(--slate-11)', padding: 'var(--space-4)', textAlign: 'center' }}>
+                    <Text as="p" size="2" align="center" my="4" style={{ color: 'var(--text-secondary)' }}>
                       {t('workspace.mcpAccess.tools.noMatch')}
                     </Text>
                   )}
@@ -385,7 +328,7 @@ export default function McpAccessPage() {
               </Flex>
             )}
 
-            <Text size="1" style={{ color: 'var(--slate-11)' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
               {t('workspace.mcpAccess.appliesNote')}
             </Text>
           </Flex>

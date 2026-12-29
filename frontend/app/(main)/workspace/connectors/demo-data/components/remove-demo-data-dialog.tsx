@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { AlertDialog, Button, Checkbox, Flex, Text } from '@radix-ui/themes';
+import { Checkbox, Flex, Text } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { useToastStore } from '@/lib/store/toast-store';
 import { useUserStore, selectUserEmail } from '@/lib/store/user-store';
@@ -84,48 +86,44 @@ export function RemoveDemoDataDialog({ open, onOpenChange, connectorIds }: Remov
   const accountNames = (accounts ?? []).map((a) => a.name || a.email).join(', ');
 
   return (
-    <AlertDialog.Root
+    <AppDialog
+      role="alertdialog"
       open={open}
-      onOpenChange={(next) => {
-        if (!next && busy) return;
-        onOpenChange(next);
-      }}
-    >
-      <AlertDialog.Content style={{ maxWidth: 480 }}>
-        <AlertDialog.Title>{t('demoData.removeDialog.title')}</AlertDialog.Title>
-        <AlertDialog.Description size="2">{t('demoData.removeDialog.description')}</AlertDialog.Description>
-
-        {accounts && accounts.length > 0 && (
-          <Flex direction="column" gap="1" mt="4">
-            <Text as="label" size="2">
-              <Flex gap="2" align="start">
-                <Checkbox
-                  id="remove-demo-data-accounts"
-                  checked={deleteAccounts}
-                  disabled={busy}
-                  onCheckedChange={(v) => setDeleteAccounts(v === true)}
-                  style={{ marginTop: 2 }}
-                />
-                {t('demoData.removeDialog.deleteAccounts', { names: accountNames })}
-              </Flex>
-            </Text>
-            <Text size="1" color="gray" style={{ paddingLeft: 'var(--space-5)' }}>
-              {t('demoData.removeDialog.deleteAccountsHint')}
-            </Text>
-          </Flex>
-        )}
-
-        <Flex gap="3" justify="end" mt="5">
-          <AlertDialog.Cancel>
-            <Button variant="outline" color="gray" disabled={busy}>
-              {t('demoData.removeDialog.cancel')}
-            </Button>
-          </AlertDialog.Cancel>
-          <Button color="red" loading={busy} disabled={accounts === null} onClick={() => void handleConfirm()}>
+      onOpenChange={onOpenChange}
+      busy={busy}
+      width="sm"
+      title={t('demoData.removeDialog.title')}
+      description={t('demoData.removeDialog.description')}
+      footer={
+        <>
+          <Button intent="secondary" disabled={busy} onClick={() => onOpenChange(false)}>
+            {t('demoData.removeDialog.cancel')}
+          </Button>
+          <Button intent="danger" loading={busy} disabled={accounts === null} onClick={() => void handleConfirm()}>
             {t('demoData.removeDialog.confirm')}
           </Button>
+        </>
+      }
+    >
+      {accounts && accounts.length > 0 && (
+        <Flex direction="column" gap="1">
+          <Text as="label" size="2">
+            <Flex gap="2" align="start">
+              <Checkbox
+                id="remove-demo-data-accounts"
+                checked={deleteAccounts}
+                disabled={busy}
+                onCheckedChange={(v) => setDeleteAccounts(v === true)}
+                style={{ marginTop: 2 }}
+              />
+              {t('demoData.removeDialog.deleteAccounts', { names: accountNames })}
+            </Flex>
+          </Text>
+          <Text size="1" style={{ color: 'var(--text-secondary)', paddingLeft: 'var(--space-5)' }}>
+            {t('demoData.removeDialog.deleteAccountsHint')}
+          </Text>
         </Flex>
-      </AlertDialog.Content>
-    </AlertDialog.Root>
+      )}
+    </AppDialog>
   );
 }

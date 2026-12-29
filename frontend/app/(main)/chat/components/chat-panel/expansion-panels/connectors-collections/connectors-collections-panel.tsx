@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { Flex, Text, IconButton } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
 import { FilterPanelFooterExtras, useFilterPanelExtraTab } from '@/config';
@@ -64,9 +65,6 @@ export function ConnectorsCollectionsPanel({
           </Text>
         )}
         <IconButton
-          variant="ghost"
-          color="gray"
-          size="1"
           onClick={onToggleView}
           aria-label={
             viewMode === 'overlay'
@@ -74,10 +72,6 @@ export function ConnectorsCollectionsPanel({
               : t('chat.expandPanel', { defaultValue: 'Expand panel' })
           }
           style={{
-            cursor: onToggleView ? 'pointer' : 'default',
-            flexShrink: 0,
-            // Radix pulls ghost buttons out by their padding; the header has its own.
-            margin: 0,
             padding: 0,
             width: 32,
             height: 32,
@@ -86,7 +80,7 @@ export function ConnectorsCollectionsPanel({
           <MaterialIcon
             name={viewMode === 'overlay' ? 'close_fullscreen' : 'open_in_full'}
             size={16}
-            color="var(--slate-11)"
+            color="var(--text-secondary)"
           />
         </IconButton>
       </Flex>

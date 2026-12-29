@@ -411,15 +411,14 @@ describe('ChatInput — typing and sending', () => {
     expect(sendButton().getAttribute('aria-disabled')).toBe('true');
   });
 
-  it('paints Send soft gray while empty and the brand solid once there is something to send', () => {
+  it('paints Send in quiet gray while empty and the brand solid once there is something to send', () => {
     renderInput();
-    expect(sendButton().className).toContain('rt-variant-soft');
-    expect(sendButton().getAttribute('data-accent-color')).toBe('gray');
-    // The soft variant's focus outline reads --accent-8: it is pointed at the product focus ring.
-    expect(sendButton().style.getPropertyValue('--accent-8')).toBe('var(--focus-ring)');
+    // design-system.css draws a kit button in the disabled gray while aria-disabled, and eases to the solid after.
+    expect(sendButton().getAttribute('aria-disabled')).toBe('true');
     expect(sendButton().style.backgroundColor).toBe('');
 
     type('Ready to go');
+    expect(sendButton().getAttribute('aria-disabled')).toBe('false');
     expect(sendButton().className).toContain('rt-variant-solid');
     expect(sendButton().getAttribute('data-accent-color')).not.toBe('gray');
     expect(sendButton().style.backgroundColor).toBe('');
@@ -620,35 +619,15 @@ describe('ChatInput — typing and sending', () => {
     expect(glyph?.querySelector('path')?.getAttribute('d')).toBe('M6.66667 1.33333V6.66667H1.33333V1.33333H6.66667ZM8 0H0V8H8V0Z');
   });
 
-  it('Stop is the same 32px touch-size button as Send, 44px on a touch phone only', () => {
+  it('Stop is the same 32px button as Send, and both grow to a finger on a touch screen', () => {
+    const shape = (button: HTMLElement) => button.className.split(' ').filter((c) => /^(rt-r-size-|touch-size$)/.test(c));
+    renderInput();
+    const send = shape(sendButton());
+    expect([...send].sort()).toEqual(['rt-r-size-2', 'touch-size']);
+    cleanup();
     startStreamingSlot();
     renderInput();
-    let stop = screen.getByRole('button', { name: 'Stop generating' });
-    expect(stop.className).toContain('touch-size');
-    expect(stop.style.width).toBe('32px');
-    cleanup();
-    // A phone-width window driven by a mouse keeps the 32px button.
-    device.isMobile = true;
-    startStreamingSlot();
-    renderInput();
-    stop = screen.getByRole('button', { name: 'Stop generating' });
-    expect(stop.style.minWidth).toBe('32px');
-    cleanup();
-    // A touch screen gets the 44px target.
-    vi.stubGlobal('matchMedia', (query: string) => ({
-      matches: query === '(pointer: coarse)',
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    }));
-    try {
-      startStreamingSlot();
-      renderInput();
-      stop = screen.getByRole('button', { name: 'Stop generating' });
-      expect(stop.style.minWidth).toBe('44px');
-      expect(stop.style.minHeight).toBe('44px');
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    expect(shape(screen.getByRole('button', { name: 'Stop generating' })).sort()).toEqual([...send].sort());
   });
 
   it('keeps keyboard focus on the button when the stream ends and Stop becomes Send', () => {

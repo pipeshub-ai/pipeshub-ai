@@ -5,6 +5,7 @@ import { Box, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/store/toast-store';
 import { useOnboardingStore } from '../store';
+import { StepCard } from './step-card';
 import { ProviderGrid, ModelRolesSection } from '@/app/(main)/workspace/ai-models/components';
 import { useAiModelsManager } from '@/app/(main)/workspace/ai-models/hooks/use-ai-models-manager';
 
@@ -70,75 +71,43 @@ export function StepAiModel({ nextGateRef }: StepAiModelProps) {
 
   return (
     <>
-      <Box
-        style={{
-          backgroundColor: 'var(--gray-2)',
-          border: '1px solid var(--gray-4)',
-          borderRadius: 'var(--radius-3)',
-          width: 'min(1100px, 100%)',
-          maxHeight: '100%',
-          display: 'flex',
-          flexDirection: 'column',
-          overflow: 'hidden',
-        }}
-      >
-        <Box
-          style={{
-            flexShrink: 0,
-            padding: '12px 16px 12px',
-            borderBottom: '1px solid var(--gray-4)',
-          }}
-        >
-          <Text
-            as="div"
-            size="1"
-            style={{ color: 'var(--gray-11)', marginBottom: '4px', letterSpacing: '0.02em' }}
-          >
-            {t('onboarding.systemConfig')}
+      <StepCard title={t('onboarding.stepHeading', { name: t('onboarding.stepAiModel.stepName') })}>
+        {!manager.isLoading && llmCount === 0 && (
+          <Text size="2" style={{ color: 'var(--text-secondary)', marginBottom: '12px', display: 'block' }}>
+            {t('onboarding.stepAiModel.addLlmHint')}
           </Text>
-          <Text as="div" size="4" weight="bold" style={{ color: 'var(--gray-12)' }}>
-            {t('onboarding.stepHeading', { name: t('onboarding.stepAiModel.stepName') })}
-          </Text>
-        </Box>
+        )}
+        <ProviderGrid
+          layout="embedded"
+          hideCapabilityBadges
+          providers={manager.providers}
+          configuredModels={manager.configuredModels}
+          searchQuery={manager.searchQuery}
+          onSearchChange={manager.setSearchQuery}
+          mainSection={manager.mainSection}
+          onMainSectionChange={manager.setMainSection}
+          capabilitySection={manager.capabilitySection}
+          onCapabilitySectionChange={manager.setCapabilitySection}
+          onAdd={manager.openAdd}
+          onEdit={manager.openEdit}
+          onSetDefault={manager.handleSetDefault}
+          onDelete={manager.openDelete}
+          onRotate={manager.openRotate}
+          isLoading={manager.isLoading}
+          onRefresh={refresh}
+        />
 
-        <Box style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '16px 20px 20px' }}>
-          {!manager.isLoading && llmCount === 0 && (
-            <Text size="2" style={{ color: 'var(--gray-11)', marginBottom: '12px', display: 'block' }}>
-              {t('onboarding.stepAiModel.addLlmHint')}
-            </Text>
-          )}
-          <ProviderGrid
-            layout="embedded"
-            hideCapabilityBadges
-            providers={manager.providers}
-            configuredModels={manager.configuredModels}
-            searchQuery={manager.searchQuery}
-            onSearchChange={manager.setSearchQuery}
-            mainSection={manager.mainSection}
-            onMainSectionChange={manager.setMainSection}
-            capabilitySection={manager.capabilitySection}
-            onCapabilitySectionChange={manager.setCapabilitySection}
-            onAdd={manager.openAdd}
-            onEdit={manager.openEdit}
-            onSetDefault={manager.handleSetDefault}
-            onDelete={manager.openDelete}
-            onRotate={manager.openRotate}
-            isLoading={manager.isLoading}
-            onRefresh={refresh}
-          />
-
-          {llmCount > 0 && (
-            <Box ref={rolesSectionRef} style={{ marginTop: '16px' }}>
-              <ModelRolesSection
-                configuredModels={manager.configuredModels}
-                variant="onboarding"
-                highlighted={rolesHighlighted}
-                onAcknowledgedChange={(v) => setRolesAcknowledged(v)}
-              />
-            </Box>
-          )}
-        </Box>
-      </Box>
+        {llmCount > 0 && (
+          <Box ref={rolesSectionRef} style={{ marginTop: '16px' }}>
+            <ModelRolesSection
+              configuredModels={manager.configuredModels}
+              variant="onboarding"
+              highlighted={rolesHighlighted}
+              onAcknowledgedChange={(v) => setRolesAcknowledged(v)}
+            />
+          </Box>
+        )}
+      </StepCard>
       {manager.dialogs}
     </>
   );

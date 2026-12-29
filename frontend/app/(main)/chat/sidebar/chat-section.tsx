@@ -12,6 +12,8 @@ import { StartChatButton, GeneratingTitleItem } from './chat-section-element';
 import { ChatListRow, useRowSelect } from './chat-list-row';
 import { SidebarItem } from './sidebar-item';
 import { TimeGroup } from './time-group';
+import { ListFailed } from './list-failed';
+import { useChatStore } from '@/chat/store';
 import type { Conversation } from '@/chat/types';
 import type { PendingConversation } from '@/chat/store';
 import type { SidebarGroupKey } from './time-group';
@@ -139,10 +141,8 @@ export function ChatSection({
       )}
 
       {!isCollapsed && hasError ? (
-        <Flex direction="column" gap="2" style={{ padding: 'var(--space-2) var(--space-3)' }}>
-          <Text size="1" style={{ color: 'var(--red-11)' }}>
-            {t('chat.failedToLoad')}
-          </Text>
+        <Flex direction="column" gap="2">
+          <ListFailed onRetry={() => useChatStore.getState().bumpConversationsVersion()} />
           <StartChatButton onClick={onNewChat} />
         </Flex>
       ) : !isCollapsed ? (
@@ -238,7 +238,7 @@ function MoreButton({ onClick, mark }: { onClick?: () => void; mark?: React.Reac
   const { t } = useTranslation();
   return (
     <SidebarItem
-      icon={<MaterialIcon name="more_horiz" size={ICON_SIZE_DEFAULT} color="var(--slate-11)" />}
+      icon={<MaterialIcon name="more_horiz" size={ICON_SIZE_DEFAULT} color="var(--text-secondary)" />}
       label={t('common.more')}
       onClick={onClick}
       rightSlot={mark ?? undefined}

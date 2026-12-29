@@ -22,7 +22,7 @@ const CLAUDE_ORANGE = '#D97757';
 export function AgentMark({ agent, size = 16 }: { agent: SandboxAgent; size?: number }) {
   if (agent === 'Codex' || agent === 'ChatGPT agent') {
     return (
-      <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" data-agent-mark="openai" style={{ color: 'var(--gray-12)' }}>
+      <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" data-agent-mark="openai" style={{ color: 'var(--text-primary)' }}>
         <path fill="currentColor" d={OPENAI} />
       </svg>
     );
@@ -34,7 +34,7 @@ export function AgentMark({ agent, size = 16 }: { agent: SandboxAgent; size?: nu
       </svg>
     );
   }
-  if (agent === 'Background agent') return <MaterialIcon name="smart_toy" size={size} color="var(--gray-11)" />;
+  if (agent === 'Background agent') return <MaterialIcon name="smart_toy" size={size} color="var(--text-secondary)" />;
   return (
     <span
       aria-hidden="true"
@@ -48,7 +48,7 @@ export function AgentMark({ agent, size = 16 }: { agent: SandboxAgent; size?: nu
         fontSize: Math.round(size * 0.75),
         fontWeight: 700,
         lineHeight: 1,
-        color: 'var(--gray-11)',
+        color: 'var(--text-secondary)',
       }}
     >
       {agent.charAt(0)}

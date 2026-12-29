@@ -1,9 +1,11 @@
 'use client';
 
 import React from 'react';
-import { Badge, Box, Button, Callout, Flex, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Badge } from '@/app/components/ui/badge';
+import { Notice } from '@/app/components/ui/notice';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { modelLabelDisplayName, type ConfiguredModel, type ImportResult, type Rebind, type RebindKind } from '../config-transfer';
 
 /** The kinds the builder's palette sets: "Choose" opens it. Models are chosen on the agent itself. */
@@ -63,18 +65,18 @@ export function ImportNeedsChoice({
     >
       <Flex align="start" justify="between" gap="3">
         <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
-          <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+          <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
             {result.rebind.length > 0
               ? t('agentTransfer.needsChoice.title', { count: result.rebind.length })
               : t('agentTransfer.needsChoice.ready', { name: result.name })}
           </Text>
           {matched.length > 0 ? (
-            <Text size="1" style={{ color: 'var(--slate-11)' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
               {t('agentTransfer.needsChoice.matched', { names: matched.join(', ') })}
             </Text>
           ) : null}
         </Flex>
-        <Button type="button" variant="ghost" color="gray" size="1" onClick={onClose} style={{ minHeight: 32, flexShrink: 0 }}>
+        <Button intent="quiet" size="sm" type="button" onClick={onClose}>
           {t('agentTransfer.needsChoice.close')}
         </Button>
       </Flex>
@@ -88,21 +90,21 @@ export function ImportNeedsChoice({
               align={{ initial: 'start', sm: 'center' }}
               direction={{ initial: 'column', sm: 'row' }}
               gap="2"
-              style={{ padding: 'var(--space-2) 0', borderTop: '1px solid var(--gray-4)' }}
+              style={{ padding: 'var(--space-2) 0', borderTop: '1px solid var(--border-default)' }}
             >
               <Flex align="center" gap="2" style={{ flexShrink: 0 }}>
-                <Badge color="amber" variant="soft">
+                <Badge tone="warning">
                   {t(`agentTransfer.kind.${item.kind}`)}
                 </Badge>
-                <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+                <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
                   {nameOf(item.kind, item.name)}
                 </Text>
               </Flex>
-              <Text size="1" style={{ color: 'var(--slate-11)', flexGrow: 1, minWidth: 0 }}>
+              <Text size="1" style={{ color: 'var(--text-secondary)', flexGrow: 1, minWidth: 0 }}>
                 {reasonText(t, item, nameOf(item.kind, item.name))}
               </Text>
               {IN_PALETTE.has(item.kind) ? (
-                <Button type="button" size="1" variant="soft" onClick={onChoose} style={{ minHeight: 32, flexShrink: 0 }}>
+                <Button intent="accent" size="sm" type="button" onClick={onChoose}>
                   {t('agentTransfer.needsChoice.choose')}
                 </Button>
               ) : null}
@@ -112,25 +114,19 @@ export function ImportNeedsChoice({
       ) : null}
 
       {notImported.length > 0 ? (
-        <Callout.Root color="gray" variant="surface" size="1" mt="2" data-testid="import-not-imported">
-          <Callout.Icon>
-            <MaterialIcon name="info" size={16} />
-          </Callout.Icon>
-          <Flex direction="column" gap="1">
-            {notImported.map((line) => (
-              <Callout.Text key={line}>{line}</Callout.Text>
-            ))}
-          </Flex>
-        </Callout.Root>
+        <Notice tone="neutral" mt="2" data-testid="import-not-imported">
+          {notImported.map((line) => (
+            <Text key={line} as="div">
+              {line}
+            </Text>
+          ))}
+        </Notice>
       ) : null}
 
       {excluded.length > 0 ? (
-        <Callout.Root color="gray" variant="surface" size="1" mt="2">
-          <Callout.Icon>
-            <MaterialIcon name="info" size={16} />
-          </Callout.Icon>
-          <Callout.Text>{t('agentTransfer.needsChoice.setAgain', { items: excluded.join(', ') })}</Callout.Text>
-        </Callout.Root>
+        <Notice tone="neutral" mt="2">
+          {t('agentTransfer.needsChoice.setAgain', { items: excluded.join(', ') })}
+        </Notice>
       ) : null}
     </Box>
   );

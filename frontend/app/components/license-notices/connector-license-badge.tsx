@@ -1,9 +1,9 @@
 'use client';
 
 import type { ReactNode } from 'react';
-import { Badge, Tooltip } from '@radix-ui/themes';
+import { Tooltip } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Badge } from '@/app/components/ui/badge';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { formatDay, useLicenseNotice } from './use-license-notice';
 
@@ -39,17 +39,16 @@ export function ConnectorLicenseBadge({
           start: day(grace.keyDate),
           date,
         });
-  const [label, tooltip, color, icon] =
+  const [label, tooltip, tone, icon] =
     item.state === 'affected'
-      ? [t('licenseNotices.connector.affected'), affectedTooltip, 'amber', 'schedule']
+      ? [t('licenseNotices.connector.affected'), affectedTooltip, 'warning', 'schedule'] as const
       : item.state === 'restoring'
-        ? [t('licenseNotices.connector.restoring'), t('licenseNotices.connector.restoringTooltip'), 'blue', 'sync']
-        : [t('licenseNotices.connector.limited'), t('licenseNotices.connector.limitedTooltip'), 'gray', 'lock'];
+        ? [t('licenseNotices.connector.restoring'), t('licenseNotices.connector.restoringTooltip'), 'info', 'sync'] as const
+        : [t('licenseNotices.connector.limited'), t('licenseNotices.connector.limitedTooltip'), 'neutral', 'lock'] as const;
 
   return (
     <Tooltip content={tooltip}>
-      <Badge color={color as 'amber' | 'blue' | 'gray'} variant="soft" size="1" style={{ flexShrink: 0, minHeight: 24 }}>
-        <MaterialIcon name={icon} size={14} />
+      <Badge tone={tone} size="md" icon={icon}>
         {label}
       </Badge>
     </Tooltip>

@@ -5,19 +5,13 @@ import { useTranslation } from 'react-i18next';
 import { StoredSettingsBanner } from '@/app/components/stored-settings-banner';
 import { claimStoredSettingsError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
 import { useRouter } from 'next/navigation';
-import {
-  AlertDialog,
-  Badge,
-  Button,
-  Callout,
-  Flex,
-  IconButton,
-  Select,
-  Separator,
-  Text,
-  TextField,
-} from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Flex, Select, Separator, Text } from '@radix-ui/themes';
+import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
+import { CopyField } from '@/app/(main)/workspace/components/copy-field';
+import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
+import { Notice } from '@/app/components/ui/notice';
+import { Button } from '@/app/components/ui/button';
+import { Badge } from '@/app/components/ui/badge';
 import { FootNote } from '@/app/components/ui/foot-note';
 import { ShowStoredValuesButton } from '@/app/components/ui/show-stored-values-button';
 import { useRevealScope, useSecretRevealAvailable } from '@/lib/hooks/use-secret-reveal-available';
@@ -494,16 +488,6 @@ export function AdminManageActionPanel({
     initialNonOauthSnapshot,
   ]);
 
-  const copyRedirect = useCallback(async () => {
-    if (!redirectUri) return;
-    try {
-      await navigator.clipboard.writeText(redirectUri);
-      onNotify?.(t('workspace.actions.redirectUriCopied'));
-    } catch {
-      setError(t('workspace.actions.manage.copyFailed'));
-    }
-  }, [onNotify, redirectUri, t]);
-
   const runManageValidation = useCallback((): boolean => {
     setFieldErrors({});
     setInstanceNameError(null);
@@ -743,27 +727,13 @@ export function AdminManageActionPanel({
     <Flex direction="column" gap="4" style={{ width: '100%' }}>
       {oauth ? (
         <>
-          <Flex direction="column" gap="2">
-            <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
-              {t('workspace.actions.redirectUri')}
-            </Text>
-            <Flex align="center" gap="2">
-              <TextField.Root
-                readOnly
-                value={redirectUri}
-                style={{ flex: 1 }}
-                onClick={() => void copyRedirect()}
-              />
-              <IconButton aria-label={t('workspace.actions.copyRedirectUri')} type="button" variant="soft" color="gray" onClick={() => void copyRedirect()}>
-                <MaterialIcon name="content_copy" size={16} color="var(--gray-11)" />
-              </IconButton>
-            </Flex>
-            <Text size="1" color="gray">
-              {t('workspace.actions.redirectUriHint')}
-            </Text>
-          </Flex>
-
-          <Separator size="4" />
+          <SettingsSection title={t('workspace.actions.redirectUri')} description={t('workspace.actions.redirectUriHint')}>
+            <CopyField
+              value={redirectUri}
+              aria-label={t('workspace.actions.redirectUri')}
+              copyLabel={t('workspace.actions.copyRedirectUri')}
+            />
+          </SettingsSection>
 
           <FormField label={t('workspace.actions.manage.oauthAppHeading')}>
             {oauthConfigsLoading ? (
@@ -869,7 +839,7 @@ export function AdminManageActionPanel({
       ) : nonOauthConfigureFields.length > 0 ? (
         <Flex direction="column" gap="3" mt="1">
           <Flex align="center" justify="between" gap="3">
-            <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+            <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
               {t('workspace.actions.configurationHeading')}
             </Text>
             {canRevealInline ? (
@@ -897,52 +867,45 @@ export function AdminManageActionPanel({
           ))}
         </Flex>
       ) : !isNoneAuthType(authType) && !schemaFailed ? (
-        <Callout.Root color="blue">
-          <Callout.Icon>
-            <MaterialIcon name="info" size={16} />
-          </Callout.Icon>
-          <Callout.Text>{t('workspace.actions.manage.nonOAuthHint')}</Callout.Text>
-        </Callout.Root>
+        <Notice>
+          {t('workspace.actions.manage.nonOAuthHint')}
+        </Notice>
       ) : null}
 
       {oauth && !credentialsSectionLoading && showOauthImpactCallout ? (
-        <Callout.Root color="amber">
-          <Callout.Icon>
-            <MaterialIcon name="warning" size={16} />
-          </Callout.Icon>
-          <Callout.Text>{t('workspace.actions.manage.oauthImpact')}</Callout.Text>
-        </Callout.Root>
+        <Notice tone="warning">
+          {t('workspace.actions.manage.oauthImpact')}
+        </Notice>
       ) : null}
 
       {setupFieldsMissing ? (
-        <Text size="2" color="red" role="alert">
+        <Notice tone="danger" role="alert">
           {t('workspace.actions.errors.schemaLoadFailed', {
             name: instance.displayName || toolsetType,
           })}
-        </Text>
+        </Notice>
       ) : null}
       {savedSettingsMissing ? (
-        <Text size="2" color="red" role="alert">
+        <Notice tone="danger" role="alert">
           {t('workspace.actions.errors.savedSettingsLoadFailed')}
-        </Text>
+        </Notice>
       ) : null}
 
       {toolNames.length > 0 ? (
         <Flex direction="column" gap="2">
           <Flex align="center" justify="between" gap="3" wrap="wrap">
-            <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+            <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
               {t('workspace.actions.availableActions')} ({toolNames.length})
             </Text>
             {instanceId ? (
-              <Button type="button" size="1" variant="soft" color="gray" onClick={() => setToolRulesOpen(true)}>
-                <MaterialIcon name="rule" size={16} color="var(--gray-11)" />
+              <Button intent="secondary" size="sm" icon="rule" type="button" onClick={() => setToolRulesOpen(true)}>
                 {t('workspace.actions.toolRules.open')}
               </Button>
             ) : null}
           </Flex>
           <Flex gap="2" wrap="wrap">
             {toolNames.map((n) => (
-              <Badge key={n} size="1" variant="soft" color="gray">
+              <Badge key={n}>
                 {n}
               </Badge>
             ))}
@@ -951,71 +914,52 @@ export function AdminManageActionPanel({
       ) : null}
 
       {showPersonalActionsCta ? (
-        <Callout.Root color="blue" variant="surface" size="1">
-          <Callout.Text>
-            {t('workspace.actions.manage.personalActionsHint', {
-              defaultValue: 'User credentials are managed in My Actions.',
-            })}
-            <Button
-              type="button"
-              size="1"
-              variant="soft"
-              color="blue"
-              ml="2"
-              onClick={goToPersonalActions}
-            >
+        <Notice
+          action={
+            <Button intent="secondary" size="sm" type="button" onClick={goToPersonalActions}>
               {t('workspace.actions.manage.openPersonalActionsCta', {
                 defaultValue: 'Open My Actions',
               })}
             </Button>
-          </Callout.Text>
-        </Callout.Root>
+          }
+        >
+          {t('workspace.actions.manage.personalActionsHint', {
+            defaultValue: 'User credentials are managed in My Actions.',
+          })}
+        </Notice>
       ) : null}
 
       <Separator size="4" />
 
-      <Flex
-        direction="column"
-        gap="2"
-        p="3"
-        style={{
-          borderRadius: 'var(--radius-3)',
-          border: '1px solid var(--red-a6)',
-          backgroundColor: 'var(--red-a2)',
-        }}
-      >
-        <Text size="2" weight="bold" color="red">
-          {t('workspace.actions.manage.dangerZone')}
-        </Text>
+      <SettingsSection title={t('workspace.actions.manage.dangerZone')}>
         <Flex align="center" justify="between" gap="3" wrap="wrap">
           <Text size="2" color="gray" style={{ maxWidth: 420 }}>
             {t('workspace.actions.manage.deleteDescription', {
               name: instance.displayName || instance.toolsetType || '',
             })}
           </Text>
-          <Button color="red" variant="soft" onClick={() => setDeleteOpen(true)}>
+          <Button intent="dangerQuiet" onClick={() => setDeleteOpen(true)}>
             {t('workspace.actions.manage.deleteInstance')}
           </Button>
         </Flex>
-      </Flex>
+      </SettingsSection>
 
       <StoredSettingsBanner kind={storedSettingsError} />
 
       {error && !storedSettingsError ? (
-        <Callout.Root color="red">
-          <Callout.Text>{error}</Callout.Text>
-        </Callout.Root>
+        <Notice tone="danger" role="alert">
+          {error}
+        </Notice>
       ) : null}
 
-      <Flex justify="end" gap="2" pt="2" style={{ borderTop: '1px solid var(--gray-a4)' }}>
-        <Button type="button" variant="outline" color="gray" onClick={onClose}>
+      <Flex justify="end" gap="2" pt="2" style={{ borderTop: '1px solid var(--border-subtle)' }}>
+        <Button intent="secondary" type="button" onClick={onClose}>
           {t('action.cancel')}
         </Button>
         {oauth ? (
           <Button
+            intent="secondary"
             type="button"
-            variant="soft"
-            color="gray"
             loading={authenticating}
             onClick={() => void handleAuthenticate()}
           >
@@ -1024,7 +968,6 @@ export function AdminManageActionPanel({
         ) : null}
         <Button
           type="button"
-          color="jade"
           loading={saving}
           disabled={
             !hasChanges ||
@@ -1040,24 +983,17 @@ export function AdminManageActionPanel({
       </Flex>
 
       {nestedModalHost ? (
-        <AlertDialog.Root open={deleteOpen} onOpenChange={setDeleteOpen}>
-          <AlertDialog.Content container={nestedModalHost} style={{ maxWidth: 440 }}>
-            <AlertDialog.Title>{t('workspace.actions.manage.deleteConfirmTitle')}</AlertDialog.Title>
-            <AlertDialog.Description size="2">
-              {t('workspace.actions.manage.deleteConfirmBody')}
-            </AlertDialog.Description>
-            <Flex gap="3" justify="end" mt="4">
-              <AlertDialog.Cancel>
-                <Button variant="outline" color="gray">
-                  {t('action.cancel')}
-                </Button>
-              </AlertDialog.Cancel>
-              <Button color="red" loading={deleting} onClick={() => void handleDelete()}>
-                {t('workspace.actions.manage.deleteInstance')}
-              </Button>
-            </Flex>
-          </AlertDialog.Content>
-        </AlertDialog.Root>
+        <ConfirmationDialog
+          open={deleteOpen}
+          onOpenChange={setDeleteOpen}
+          container={nestedModalHost}
+          title={t('workspace.actions.manage.deleteConfirmTitle')}
+          message={t('workspace.actions.manage.deleteConfirmBody')}
+          confirmLabel={t('workspace.actions.manage.deleteInstance')}
+          cancelLabel={t('action.cancel')}
+          isLoading={deleting}
+          onConfirm={() => void handleDelete()}
+        />
       ) : null}
 
       {instanceId ? (

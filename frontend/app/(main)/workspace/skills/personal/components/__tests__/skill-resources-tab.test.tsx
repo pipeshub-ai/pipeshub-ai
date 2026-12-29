@@ -10,11 +10,6 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
-vi.mock('@/app/components/ui/loading-button', () => ({
-  LoadingButton: ({ children, onClick, disabled }: { children: React.ReactNode; onClick?: (e: React.MouseEvent) => void; disabled?: boolean }) => (
-    <button onClick={onClick} disabled={disabled}>{children}</button>
-  ),
-}));
 vi.mock('@/lib/store/toast-store', () => ({ toast: mocks.toast }));
 vi.mock('../../api', () => ({ SkillsApi: mocks.api, isSkillConflictError: () => false }));
 

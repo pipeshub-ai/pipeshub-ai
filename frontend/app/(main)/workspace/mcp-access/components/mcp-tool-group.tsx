@@ -2,7 +2,9 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Flex, Switch, Text } from '@radix-ui/themes';
+import { Box, Flex, Switch, Text } from '@radix-ui/themes';
+import { Card } from '@/app/components/ui/card';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Fold } from '@/app/components/ui/fold';
 import type { ToolGroup } from '../tool-groups';
@@ -39,36 +41,25 @@ export function McpToolGroup({
   const bodyId = `mcp-tool-group-${group}`;
 
   return (
-    <Box
-      style={{
-        border: '1px solid var(--olive-3)',
-        borderRadius: 'var(--radius-1)',
-        background: 'var(--olive-2)',
-        padding: '0 var(--space-4)',
-      }}
-    >
-      <Flex align="center" gap="3" style={{ minHeight: 56, padding: 'var(--space-2) 0' }}>
+    <Card surface="subtle" padding="none">
+      <Flex align="center" gap="3" px="4" py="2">
         <Button
-          variant="ghost"
-          color="gray"
-          size="2"
+          intent="quiet"
           aria-expanded={open}
           aria-controls={bodyId}
           onClick={() => onOpenChange(!open)}
-          style={{ flex: 1, minWidth: 0, justifyContent: 'flex-start', height: 'auto', padding: 'var(--space-2)', margin: 0, textAlign: 'left' }}
+          style={{ flex: 1, minWidth: 0, justifyContent: 'flex-start', height: 'auto', padding: 'var(--space-2)', marginLeft: 'calc(-1 * var(--space-2))', textAlign: 'left' }}
         >
-          <span aria-hidden="true" style={{ display: 'inline-flex' }}>
-            <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={18} color="var(--gray-11)" />
-          </span>
+          <MaterialIcon name="chevron_right" size={18} color="var(--text-secondary)" className="disclosure-chevron" />
           <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
-            <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+            <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
               {label}
-              <Text weight="regular" style={{ color: 'var(--slate-11)' }}>
+              <Text weight="regular" style={{ color: 'var(--text-secondary)' }}>
                 {' · '}
                 {t('workspace.mcpAccess.tools.groupCount', { offered, total })}
               </Text>
             </Text>
-            <Text size="1" weight="regular" style={{ color: 'var(--slate-11)', lineHeight: '16px', whiteSpace: 'normal' }}>
+            <Text size="1" weight="regular" style={{ color: 'var(--text-secondary)', whiteSpace: 'normal' }}>
               {t(`workspace.mcpAccess.tools.groups.${group}.description`)}
             </Text>
           </Flex>
@@ -83,8 +74,10 @@ export function McpToolGroup({
         />
       </Flex>
       <Fold open={open}>
-        <Box id={bodyId}>{children}</Box>
+        <Box id={bodyId} px="4">
+          {children}
+        </Box>
       </Fold>
-    </Box>
+    </Card>
   );
 }

@@ -3,15 +3,17 @@
 import { asArray } from '@/lib/utils/safe';
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Box, Button, Flex, Text, TextField } from '@radix-ui/themes';
+import { Flex, Text, TextField } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Notice } from '@/app/components/ui/notice';
+import { StatusPage } from '@/app/components/feedback/status-page';
 import { useTranslation } from 'react-i18next';
 
 import { apiClient } from '@/lib/api';
 import { oauthErrorMessage } from '@/lib/api/caught-api-error';
 import { useAuthStore } from '@/config';
 import { LoadingScreen } from '@/app/components/ui/auth-guard';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { DecisionPage, ScopeList } from '../../components/decision-page';
 
 const AGENT_CLAIM_PATH = '/agent/claim';
 const VERIFY_API = '/api/v1/agent/identity/claim/verify';
@@ -82,79 +84,54 @@ export function AgentClaimView() {
 
   if (!isHydrated || !isAuthenticated) return <LoadingScreen />;
 
-  const page = (children: React.ReactNode) => (
-    <Flex
-      align="center"
-      justify="center"
-      direction="column"
-      gap="3"
-      style={{ minHeight: '100vh', padding: 'var(--space-5)' }}
-    >
-      <Box style={{ width: '100%', maxWidth: 480 }}>{children}</Box>
-    </Flex>
-  );
-
   if (done) {
-    return page(
-      <>
-        <Text size="5" weight="bold">
-          {done === 'approve' ? t('agentClaim.doneTitle') : t('agentClaim.deniedTitle')}
-        </Text>
-        <Text as="p" size="2" color="gray" mt="2">
-          {done === 'approve' ? t('agentClaim.doneLine') : t('agentClaim.deniedLine')}
-        </Text>
-      </>,
+    const approved = done === 'approve';
+    return (
+      <StatusPage
+        icon={approved ? 'check' : 'block'}
+        tone={approved ? 'success' : 'neutral'}
+        title={t(approved ? 'agentClaim.doneTitle' : 'agentClaim.deniedTitle')}
+      >
+        {t(approved ? 'agentClaim.doneLine' : 'agentClaim.deniedLine')}
+      </StatusPage>
     );
   }
 
-  if (loading) {
-    return page(
-      <Flex align="center" direction="column" gap="3">
-        <LottieLoader variant="loader" size={64} />
-        <Text size="2" color="gray">
-          {t('agentClaim.loading')}
-        </Text>
-      </Flex>,
-    );
-  }
+  if (loading) return <StatusPage loading title={t('agentClaim.loading')} />;
 
   if (!context) {
-    return page(
-      <>
-        <Text size="5" weight="bold">
-          {t('agentClaim.title')}
-        </Text>
-        <Text as="p" size="2" color="red" mt="2">
-          {error}
-        </Text>
-      </>,
+    return (
+      <StatusPage icon="link_off" tone="danger" title={t('agentClaim.title')}>
+        {error}
+      </StatusPage>
     );
   }
 
-  return page(
-    <>
-      <Text size="5" weight="bold">
-        {t('agentClaim.title')}
-      </Text>
-      <Text as="p" size="2" color="gray" mt="2">
+  return (
+    <DecisionPage
+      title={t('agentClaim.title')}
+      actions={
+        <>
+          <Button size="lg" intent="secondary" disabled={submitting} onClick={() => decide('deny')}>
+            {t('oauthConsent.deny')}
+          </Button>
+          <Button size="lg" loading={submitting} disabled={userCode.length !== 6} onClick={() => decide('approve')}>
+            {t('agentClaim.approve')}
+          </Button>
+        </>
+      }
+    >
+      <Text as="p" size="2" style={{ color: 'var(--text-secondary)', overflowWrap: 'anywhere' }}>
         {t('oauthConsent.signedInAs', { display: context.user.email })}
       </Text>
-      <Text as="p" size="2" color="amber" mt="2">
-        {t('agentClaim.intro')}
-      </Text>
-      <Text as="p" size="2" color="gray" mt="3">
-        {t('agentClaim.scopesHeading')}
-      </Text>
-      <Box mt="2">
-        {asArray(context.scopes).map((scope) => (
-          <Text as="p" size="2" key={scope.name}>
-            {scope.name}
-            {scope.description ? ` — ${scope.description}` : ''}
-          </Text>
-        ))}
-      </Box>
+      <Notice tone="warning">{t('agentClaim.intro')}</Notice>
+      <Flex direction="column" gap="2">
+        <Text as="p" size="2" weight="medium">
+          {t('agentClaim.scopesHeading')}
+        </Text>
+        <ScopeList scopes={asArray(context.scopes)} />
+      </Flex>
       <TextField.Root
-        mt="4"
         size="3"
         inputMode="numeric"
         maxLength={6}
@@ -162,24 +139,9 @@ export function AgentClaimView() {
         value={userCode}
         onChange={(e) => setUserCode(e.target.value.replace(/\D/g, ''))}
         aria-label={t('agentClaim.codeLabel')}
+        style={{ letterSpacing: '0.2em', fontVariantNumeric: 'tabular-nums' }}
       />
-      {error ? (
-        <Text as="p" size="2" color="red" mt="2">
-          {error}
-        </Text>
-      ) : null}
-      <Flex gap="3" mt="4">
-        <Button variant="soft" color="gray" disabled={submitting} onClick={() => decide('deny')}>
-          {t('oauthConsent.deny')}
-        </Button>
-        <LoadingButton
-          loading={submitting}
-          disabled={userCode.length !== 6}
-          onClick={() => decide('approve')}
-        >
-          {t('agentClaim.approve')}
-        </LoadingButton>
-      </Flex>
-    </>,
+      {error && <Notice tone="danger" role="alert">{error}</Notice>}
+    </DecisionPage>
   );
 }

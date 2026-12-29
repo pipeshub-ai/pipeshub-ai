@@ -4,17 +4,9 @@ import { AuthenticationSkeleton } from '@/app/(main)/workspace/components/settin
 import React, { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { useTranslation, Trans } from 'react-i18next';
-import {
-  Box,
-  Callout,
-  Flex,
-  Text,
-  Heading,
-  Button,
-  IconButton,
-  Link as RadixLink,
-} from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Box, Flex, Text, Link as RadixLink } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Notice } from '@/app/components/ui/notice';
 import { EnterpriseFeatureNotice } from '@/config';
 import { planOf } from '@/app/(main)/workspace/enterprise/enterprise-overview';
 import { useLicenseNotice } from '@/app/components/license-notices/use-license-notice';
@@ -41,6 +33,10 @@ import {
   type SignInRemovalStatus,
 } from './types';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
+import { SettingsPageHeader } from '@/app/(main)/workspace/components/settings-page-header';
+import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
+import { WorkspaceDocsButton } from '@/app/(main)/workspace/components/workspace-docs-button';
+import { LoadFailed } from '@/app/(main)/workspace/components/load-failed';
 
 // ============================================================
 // Page
@@ -280,14 +276,15 @@ export default function AuthenticationPage() {
 
   if (loadFailed) {
     return (
-      <Flex direction="column" align="center" justify="center" gap="3" style={{ height: '100%', width: '100%' }}>
-        <Text size="2" role="alert" style={{ color: 'var(--slate-11)' }}>
-          {t('workspace.authentication.loadError')}
-        </Text>
-        <Button variant="soft" color="gray" onClick={() => void loadData()}>
-          {t('action.tryAgain')}
-        </Button>
-      </Flex>
+      <Box style={{ height: '100%', overflowY: 'auto' }}>
+        <SettingsPageContainer>
+          <SettingsPageHeader
+            title={t('workspace.authentication.title')}
+            subtitle={t('workspace.authentication.subtitle')}
+          />
+          <LoadFailed title={t('workspace.authentication.loadError')} onRetry={() => void loadData()} />
+        </SettingsPageContainer>
+      </Box>
     );
   }
 
@@ -295,172 +292,86 @@ export default function AuthenticationPage() {
   return (
     <Box style={{ height: '100%', overflowY: 'auto', position: 'relative' }}>
       <SettingsPageContainer>
-        {/* ── Page header ── */}
-        <Flex align="start" justify="between" wrap="wrap" gap="3" style={{ marginBottom: 'var(--space-6)' }}>
-          <Box style={{ flex: '1 1 240px', minWidth: 0 }}>
-            <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
-              {t('workspace.authentication.title')}
-            </Heading>
-            <Text size="2" style={{ color: 'var(--slate-11)', marginTop: 'var(--space-1)', display: 'block' }}>
-              {t('workspace.authentication.subtitle')}
-            </Text>
-          </Box>
-
-          <Button
-            variant="outline"
-            color="gray"
-            size="2"
-            onClick={() =>
-              window.open(
-                'https://docs.pipeshub.com/auth',
-                '_blank',
-              )
-            }
-            style={{ cursor: 'pointer', flexShrink: 0, gap: 6 }}
-          >
-            <span className="material-icons-outlined" style={{ fontSize: 15 }}>
-              open_in_new
-            </span>
-            {t('workspaceMenu.documentation')}
-          </Button>
-        </Flex>
-
-        <SignInRemovalNotice
-          status={signInRemoval}
-          enabledMethods={savedMethods.filter((m) => m.enabled).map((m) => m.type)}
+        <SettingsPageHeader
+          title={t('workspace.authentication.title')}
+          subtitle={t('workspace.authentication.subtitle')}
+          actions={<WorkspaceDocsButton href="https://docs.pipeshub.com/auth" label={t('workspaceMenu.documentation')} />}
         />
 
-        {/* ── Authentication Methods section ── */}
-        <Flex
-          direction="column"
-          style={{
-            border: '1px solid var(--olive-3)',
-            borderRadius: 'var(--radius-1)',
-            backgroundColor: 'var(--olive-2)',
-            backdropFilter: 'blur(6px)',
-            marginBottom: 'var(--space-5)',
-            gap: 'var(--space-4)',
-          }}
-        >
-          {/* Section header */}
-          <Flex
-            align="center"
-            justify="between"
-            style={{ padding: '14px 16px'}}
+        <Flex direction="column" gap="5">
+          <SignInRemovalNotice
+            status={signInRemoval}
+            enabledMethods={savedMethods.filter((m) => m.enabled).map((m) => m.type)}
+          />
+
+          <SettingsSection
+            title={t('workspace.authentication.methodsHeading')}
+            description={t('workspace.authentication.methodsSubtitle')}
+            gap="2"
+            rightAction={
+              !isEditing &&
+              !hasMoreSteps && (
+                <Button intent="secondary" icon="edit" onClick={() => setIsEditing(true)} disabled={isLoading}>
+                  {t('workspace.aiModels.actionEdit')}
+                </Button>
+              )
+            }
           >
-            <Box>
-              <Text size="3" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
-                {t('workspace.authentication.methodsHeading')}
-              </Text>
-              <Text
-                size="1"
-                style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, fontWeight: 300 }}
-              >
-                {t('workspace.authentication.methodsSubtitle')}
-              </Text>
-            </Box>
-
-            {!isEditing && !hasMoreSteps && (
-              <Button
-                variant="outline"
-                color="gray"
-                size="2"
-                onClick={() => setIsEditing(true)}
-                disabled={isLoading}
-                style={{ cursor: 'pointer', gap: 6 }}
-              >
-                <span className="material-icons-outlined" style={{ fontSize: 15 }}>
-                  edit
-                </span>
-                {t('workspace.aiModels.actionEdit')}
-              </Button>
+            {hasMoreSteps && (
+              <Notice tone="warning">
+                {t('workspace.authentication.multiStepNotice')}
+              </Notice>
             )}
-          </Flex>
+            {AUTH_METHOD_META.filter((meta) => !unavailableMethods.includes(meta.type)).map((meta) => {
+              const state = methods.find((m) => m.type === meta.type) ?? {
+                type: meta.type,
+                enabled: false,
+              };
 
-          <Box px="4">
-            <Box style={{ height: 1, background: 'var(--olive-3)' }} />
-          </Box>
-
-          {/* Method rows */}
-          <Flex direction="column" gap="2" style={{ padding: '12px 14px' }}>
-              {hasMoreSteps && (
-                <Callout.Root color="amber" size="1">
-                  <Callout.Icon><MaterialIcon name="info" size={16} /></Callout.Icon>
-                  <Callout.Text>{t('workspace.authentication.multiStepNotice')}</Callout.Text>
-                </Callout.Root>
-              )}
-              {AUTH_METHOD_META.filter((meta) => !unavailableMethods.includes(meta.type)).map((meta) => {
-                const state = methods.find((m) => m.type === meta.type) ?? {
-                  type: meta.type,
-                  enabled: false,
-                };
-
-                return (
-                  <AuthMethodRow
-                    key={meta.type}
-                    meta={meta}
-                    state={state}
-                    isEditing={isEditing}
-                    configStatus={configStatus}
-                    smtpConfigured={smtpConfigured}
-                    onToggle={handleToggle}
-                    onConfigure={handleConfigure}
-                  />
-                );
-              })}
-              {/* SAML only while this installation's key doesn't turn it on: once it does, its row is above. */}
-              {unavailableMethods.includes('samlSso') && (
-                <EnterpriseFeatureNotice
-                  // Over their seats, they have the plan already: say what turned it off, not which plan to buy.
-                  availableIn={overSeats ? null : planOf('samlSso')}
-                  title={t('workspace.authentication.lockedSaml.title')}
-                  description={t(overSeats ? 'licenseNotices.seatsRefusing' : 'workspace.authentication.lockedSaml.description')}
-                  action={
-                    overSeats ? (
-                      <RadixLink asChild size="1" weight="medium" style={{ alignSelf: 'flex-start' }}>
-                        <Link href="/workspace/license/" className="touch-hit">{t('licenseNotices.openLicensePage')}</Link>
-                      </RadixLink>
-                    ) : undefined
-                  }
+              return (
+                <AuthMethodRow
+                  key={meta.type}
+                  meta={meta}
+                  state={state}
+                  isEditing={isEditing}
+                  configStatus={configStatus}
+                  smtpConfigured={smtpConfigured}
+                  onToggle={handleToggle}
+                  onConfigure={handleConfigure}
                 />
-              )}
+              );
+            })}
+            {/* SAML only while this installation's key doesn't turn it on: once it does, its row is above. */}
+            {unavailableMethods.includes('samlSso') && (
               <EnterpriseFeatureNotice
-                availableIn={planOf('oidc')}
-                title={t('workspace.authentication.lockedOidc.title')}
-                description={t('workspace.authentication.lockedOidc.description')}
+                // Over their seats, they have the plan already: say what turned it off, not which plan to buy.
+                availableIn={overSeats ? null : planOf('samlSso')}
+                title={t('workspace.authentication.lockedSaml.title')}
+                description={t(overSeats ? 'licenseNotices.seatsRefusing' : 'workspace.authentication.lockedSaml.description')}
+                action={
+                  overSeats ? (
+                    <RadixLink asChild size="1" weight="medium" style={{ alignSelf: 'flex-start' }}>
+                      <Link href="/workspace/license/" className="touch-hit">{t('licenseNotices.openLicensePage')}</Link>
+                    </RadixLink>
+                  ) : undefined
+                }
               />
-            </Flex>
-        </Flex>
+            )}
+            <EnterpriseFeatureNotice
+              availableIn={planOf('oidc')}
+              title={t('workspace.authentication.lockedOidc.title')}
+              description={t('workspace.authentication.lockedOidc.description')}
+            />
+          </SettingsSection>
 
-        {/* ── Authentication Method Policy info box ── */}
-        <Flex
-          align="center"
-          gap="3"
-          py="3"
-          px="4"
-          style={{
-            background: 'var(--accent-a2)',
-          }}
-        >
-          <IconButton aria-hidden tabIndex={-1} variant="soft" size="2" style={{ background: 'var(--slate-a2)', borderRadius: 'var(--radius-1)', padding: 'var(--space-2)' }}>
-            <MaterialIcon name="info" size={16} />
-          </IconButton>
-          <Flex direction="column" gap="1">
-            <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-              {t('workspace.authentication.policyHeading')}
-            </Text>
-            <Text size="1" style={{ color: 'var(--slate-11)', lineHeight: '16px', fontWeight: 300 }}>
-              {t('workspace.authentication.policyDescription')}
-            </Text>
+          <Notice title={t('workspace.authentication.policyHeading')}>
+            {t('workspace.authentication.policyDescription')}
             {!smtpConfigured && (
-              <Text
-                size="1"
-                style={{ color: 'var(--amber-11)', display: 'block', marginTop: 'var(--space-1)' }}
-              >
+              <Text as="div" size="2" mt="1" style={{ color: 'var(--amber-11)' }}>
                 {t('workspace.authentication.smtpWarning')}
               </Text>
             )}
-          </Flex>
+          </Notice>
         </Flex>
       </SettingsPageContainer>
 
@@ -492,54 +403,26 @@ export default function AuthenticationPage() {
         onConfirm={handleRiskAccept}
         message={
           <Flex direction="column" gap="2">
-            <Text size="2" style={{ color: 'var(--slate-12)' }}>
+            <Text size="2" style={{ color: 'var(--text-primary)' }}>
               <Trans
                 i18nKey="workspace.authentication.riskDialog.body"
                 components={{ bold: <strong /> }}
               />
             </Text>
-            <Box
-              style={{
-                paddingLeft: 'var(--space-4)',
-                margin: 0,
-                color: 'var(--slate-12)',
-              }}
-            >
-              {enabledAlternativeLabels.map((label) => (
-                <Flex key={label} align="center" gap="1" style={{ marginBottom: 'var(--space-1)' }}>
-                  <span
-                    className="material-icons-outlined"
-                    style={{ fontSize: 14, color: 'var(--slate-11)' }}
-                  >
-                    arrow_right
-                  </span>
-                  <Text size="2">{label}</Text>
-                </Flex>
-              ))}
+            <Box asChild pl="5" m="0">
+              <ul>
+                {enabledAlternativeLabels.map((label) => (
+                  <li key={label}>
+                    <Text size="2">{label}</Text>
+                  </li>
+                ))}
+              </ul>
             </Box>
-            <Flex
-              align="start"
-              gap="2"
-              style={{
-                marginTop: 'var(--space-1)',
-                padding: 'var(--space-3)',
-                background: 'var(--amber-a3)',
-                borderRadius: 'var(--radius-2)',
-                border: '1px solid var(--amber-a6)',
-              }}
-            >
-              <span
-                className="material-icons-outlined"
-                style={{ fontSize: 16, color: 'var(--amber-11)', flexShrink: 0, marginTop: 1 }}
-              >
-                warning
-              </span>
-              <Text size="2" style={{ color: 'var(--amber-11)', lineHeight: '20px' }}>
-                {enabledAlternativeLabels.length === 1
-                  ? t('workspace.authentication.riskDialog.warningSingle', { method: enabledAlternativeLabels[0] })
-                  : t('workspace.authentication.riskDialog.warningMultiple')}
-              </Text>
-            </Flex>
+            <Notice tone="warning">
+              {enabledAlternativeLabels.length === 1
+                ? t('workspace.authentication.riskDialog.warningSingle', { method: enabledAlternativeLabels[0] })
+                : t('workspace.authentication.riskDialog.warningMultiple')}
+            </Notice>
           </Flex>
         }
       />

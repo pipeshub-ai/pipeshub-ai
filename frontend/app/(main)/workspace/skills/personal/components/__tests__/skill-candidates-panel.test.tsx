@@ -18,11 +18,6 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
-vi.mock('@/app/components/ui/loading-button', () => ({
-  LoadingButton: ({ children, onClick }: { children: React.ReactNode; onClick?: () => void }) => (
-    <button onClick={onClick}>{children}</button>
-  ),
-}));
 vi.mock('../../../../components', () => ({
   WorkspaceRightPanel: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }));

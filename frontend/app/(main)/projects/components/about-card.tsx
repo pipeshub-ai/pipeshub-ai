@@ -1,7 +1,8 @@
 'use client';
 
 import React from 'react';
-import { Box, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Card } from '@/app/components/ui/card';
 import { useTranslation } from 'react-i18next';
 import { UserAvatar } from '@/app/components/ui/user-avatar';
 import { useUserDirectoryEntry } from '@/lib/hooks/use-user-directory-entry';
@@ -10,7 +11,7 @@ import { SharedAvatarStack } from '@/app/components/share/shared-avatar-stack';
 import type { TFunction } from 'i18next';
 import { useUserStore } from '@/lib/store/user-store';
 import type { ProjectDetail } from '@/chat/project-types';
-import { PanelCard, PanelHeader, PanelRow } from './panel-section';
+import { PanelHeader, PanelRow } from './panel-section';
 
 interface AboutCardProps {
   project: ProjectDetail;
@@ -73,40 +74,38 @@ export function AboutCard({ project, isOwner, onOpenShare }: AboutCardProps) {
   }));
 
   return (
-    <PanelCard>
+    <Card padding="none" surface="subtle" style={{ overflow: 'hidden' }}>
       <PanelHeader title={t('chat.projects.workspace.aboutTitle', { defaultValue: 'About' })} />
-      <Box style={{ padding: '0 var(--space-4)' }}>
-        <PanelRow
-          label={t('chat.projects.workspace.ownerLabel', { defaultValue: 'Owner' })}
-          value={
-            <Flex align="center" gap="2">
-              {ownerAvatar}
-              <Text size="1" style={{ color: 'var(--slate-11)' }}>
-                {ownerName}
-              </Text>
-            </Flex>
-          }
-          isFirst
-        />
-        <PanelRow
-          label={t('chat.projects.workspace.visibilityLabel', { defaultValue: 'Visibility' })}
-          value={visibilityLabel}
-        />
-        <PanelRow
-          label={t('chat.projects.workspace.membersTitle')}
-          onClick={isOwner ? onOpenShare : undefined}
-          value={
-            <Flex align="center" gap="2">
-              {memberCount > 0 && <SharedAvatarStack members={avatarMembers} maxVisible={MAX_AVATARS} size={20} />}
-              <Text size="1" style={{ color: 'var(--slate-11)' }}>
-                {memberCount > 0
-                  ? t('chat.projects.workspace.memberCount', { count: memberCount })
-                  : t('chat.projects.workspace.membersStatusOnlyYou')}
-              </Text>
-            </Flex>
-          }
-        />
-      </Box>
-    </PanelCard>
+      <PanelRow
+        label={t('chat.projects.workspace.ownerLabel', { defaultValue: 'Owner' })}
+        value={
+          <Flex align="center" gap="2">
+            {ownerAvatar}
+            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
+              {ownerName}
+            </Text>
+          </Flex>
+        }
+        isFirst
+      />
+      <PanelRow
+        label={t('chat.projects.workspace.visibilityLabel', { defaultValue: 'Visibility' })}
+        value={visibilityLabel}
+      />
+      <PanelRow
+        label={t('chat.projects.workspace.membersTitle')}
+        onClick={isOwner ? onOpenShare : undefined}
+        value={
+          <Flex align="center" gap="2">
+            {memberCount > 0 && <SharedAvatarStack members={avatarMembers} maxVisible={MAX_AVATARS} size={20} />}
+            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
+              {memberCount > 0
+                ? t('chat.projects.workspace.memberCount', { count: memberCount })
+                : t('chat.projects.workspace.membersStatusOnlyYou')}
+            </Text>
+          </Flex>
+        }
+      />
+    </Card>
   );
 }

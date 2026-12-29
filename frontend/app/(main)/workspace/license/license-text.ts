@@ -1,13 +1,14 @@
+import type { Tone } from '@/app/components/ui/design-config';
 import type { TFunction } from 'i18next';
 import type { LicenseStatus, LicenseStatusView } from './types';
 
-export const STATUS_COLOR: Record<LicenseStatus, 'green' | 'amber' | 'red' | 'gray'> = {
-  active: 'green',
-  expiring: 'amber',
-  grace: 'amber',
-  expired: 'red',
-  pending: 'gray',
-  none: 'gray',
+export const STATUS_TONE: Record<LicenseStatus, Tone> = {
+  active: 'success',
+  expiring: 'warning',
+  grace: 'warning',
+  expired: 'danger',
+  pending: 'neutral',
+  none: 'neutral',
 };
 
 export function statusLabel(t: TFunction, status: LicenseStatus): string {

@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useMemo } from 'react';
-import { DropdownMenu, Button, Text, Flex } from '@radix-ui/themes';
+import { DropdownMenu, Text, Flex } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useTranslation } from 'react-i18next';
 import type { AgentStrategy } from '@/chat/types';
@@ -43,15 +44,12 @@ export function AgentStrategyDropdown({
     <DropdownMenu.Root>
       <DropdownMenu.Trigger disabled={disabled}>
         <Button
+          intent="quiet"
           type="button"
-          variant="ghost"
-          color="gray"
-          size="2"
           disabled={disabled}
           title={t('chat.agentStrategy.triggerTitle')}
           style={{
             maxWidth: 'min(200px, 40vw)',
-            cursor: disabled ? 'default' : 'pointer',
             flexShrink: 1,
           }}
         >
@@ -59,7 +57,7 @@ export function AgentStrategyDropdown({
           <Text
             size="2"
             style={{
-              color: 'var(--slate-12)',
+              color: 'var(--text-primary)',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
@@ -107,14 +105,14 @@ export function AgentStrategyDropdown({
                 <Text
                   size="2"
                   weight="medium"
-                  style={{ color: 'var(--slate-12)', whiteSpace: 'normal' }}
+                  style={{ color: 'var(--text-primary)', whiteSpace: 'normal' }}
                 >
                   {t(`chat.agentStrategy.modes.${id}.label`)}
                 </Text>
                 <Text
                   size="1"
                   style={{
-                    color: 'var(--slate-11)',
+                    color: 'var(--text-secondary)',
                     lineHeight: 1.45,
                     whiteSpace: 'normal',
                     wordWrap: 'break-word',

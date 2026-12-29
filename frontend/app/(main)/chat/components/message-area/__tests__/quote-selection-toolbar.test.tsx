@@ -63,7 +63,7 @@ function selected(text: string, props: Partial<React.ComponentProps<typeof Quote
 }
 
 const bar = () => screen.queryByTestId('quote-selection-toolbar');
-const names = () => within(bar() as HTMLElement).getAllByRole('button').map((b) => b.querySelector('.rt-Text')?.textContent);
+const names = () => within(bar() as HTMLElement).getAllByRole('button').map((b) => b.querySelector('.button-label')?.lastChild?.textContent);
 const press = (name: string) => fireEvent.click(within(bar() as HTMLElement).getByRole('button', { name: new RegExp(name) }));
 
 describe('QuoteSelectionLayer', () => {

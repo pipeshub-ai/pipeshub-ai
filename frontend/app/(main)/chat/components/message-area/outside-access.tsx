@@ -1,7 +1,11 @@
 'use client';
 
 import React, { useContext, useEffect, useId, useState } from 'react';
-import { Box, Button, Card, Flex, Link, Text } from '@radix-ui/themes';
+import { Box, Flex, Link, Text } from '@radix-ui/themes';
+import { Card } from '@/app/components/ui/card';
+import { Button } from '@/app/components/ui/button';
+import { IconSwap } from '@/app/components/ui/icon-swap';
+import { useCopyText } from '@/lib/hooks/use-copy-text';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -10,7 +14,6 @@ import { CloneUnavailableAdminAction, workspacePageLinks } from '@/config';
 import { useRunTimeline } from '../../hooks/use-run-timeline';
 import type { DurableAgentRunHandle, RepositoryUnavailableView, SiteActivityView } from '../../types';
 import { ActivitySectionOpen } from './agent-activity';
-import { TARGET } from './approval-card';
 import { SecretsHiddenLine } from './secrets-hidden';
 import { Fold } from '@/app/components/ui/fold';
 
@@ -137,12 +140,11 @@ export function OutsideAccessList({ sites, defaultOpen = false }: { sites: reado
   if (lines.length === 0) return null;
   const shown = all ? lines : lines.slice(0, SHOWN_LINES);
   return (
-    <Box data-testid="outside-access" style={{ marginTop: 'var(--space-2)', borderLeft: '2px solid var(--olive-5)', paddingLeft: 'var(--space-3)' }}>
+    <Box data-testid="outside-access" style={{ marginTop: 'var(--space-2)', borderLeft: '2px solid var(--border-strong)', paddingLeft: 'var(--space-3)' }}>
       <Button
+        intent="quiet"
+        size="sm"
         type="button"
-        variant="ghost"
-        color="gray"
-        size="1"
         aria-expanded={open}
         aria-controls={listId}
         onClick={() => setOpen((v) => !v)}
@@ -158,7 +160,7 @@ export function OutsideAccessList({ sites, defaultOpen = false }: { sites: reado
             {shown.map((line) => (
               <li key={line.key} data-tone={line.tone} style={{ display: 'flex', gap: 'var(--space-2)', alignItems: 'baseline' }}>
                 <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: '50%', background: DOT[line.tone], flex: 'none', transform: 'translateY(-1px)' }} />
-                <Text size="1" style={{ color: 'var(--slate-11)', overflowWrap: 'anywhere' }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)', overflowWrap: 'anywhere' }}>
                   {line.text}
                 </Text>
               </li>
@@ -167,7 +169,7 @@ export function OutsideAccessList({ sites, defaultOpen = false }: { sites: reado
         </Flex>
       </Fold>
       {open && !all && lines.length > SHOWN_LINES ? (
-        <Button type="button" variant="ghost" size="1" onClick={() => setAll(true)} style={{ marginTop: 'var(--space-1)' }}>
+        <Button intent="link" size="sm" type="button" onClick={() => setAll(true)} style={{ marginTop: 'var(--space-1)' }}>
           {t('outsideAccess.showAll', { n: lines.length })}
         </Button>
       ) : null}
@@ -222,18 +224,9 @@ export function unavailableClones(refused: readonly RepositoryUnavailableView[] 
  */
 export function CloneUnavailableCard({ clone, isAdmin }: { clone: UnavailableClone; isAdmin: boolean }) {
   const { t } = useTranslation();
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopyText();
   const gitHostsPage = workspacePageLinks['git-hosts'] ?? null;
   const askNote = t('outsideAccess.unavailable.askAdmin', { host: clone.host });
-
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(askNote);
-      setCopied(true);
-    } catch {
-      setCopied(false);
-    }
-  };
 
   return (
     <Card data-testid="clone-unavailable" role="region" aria-label={t('outsideAccess.unavailable.title')} style={{ marginTop: 'var(--space-2)', borderLeft: '4px solid var(--red-9)' }}>
@@ -244,7 +237,7 @@ export function CloneUnavailableCard({ clone, isAdmin }: { clone: UnavailableClo
             {t('outsideAccess.unavailable.title')}
           </Text>
         </Flex>
-        <Text size="2" style={{ color: 'var(--slate-11)' }}>
+        <Text size="2" style={{ color: 'var(--text-secondary)' }}>
           {t('outsideAccess.unavailable.body', { host: clone.host })}
         </Text>
         {isAdmin ? (
@@ -261,10 +254,8 @@ export function CloneUnavailableCard({ clone, isAdmin }: { clone: UnavailableClo
             <Text size="2" data-testid="clone-unavailable-ask" style={{ flex: '1 1 14rem' }}>
               {askNote}
             </Text>
-            <Button type="button" variant="soft" color="gray" style={TARGET} onClick={() => void copy()}>
-              <span aria-hidden="true" style={{ display: 'inline-flex' }}>
-                <MaterialIcon name={copied ? 'check' : 'content_copy'} size={16} />
-              </span>
+            <Button intent="secondary" type="button" onClick={() => void copy(askNote)}>
+              <IconSwap from="content_copy" to="check" swapped={copied} />
               {copied ? t('outsideAccess.unavailable.copied') : t('outsideAccess.unavailable.copy')}
             </Button>
           </Flex>

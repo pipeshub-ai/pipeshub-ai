@@ -1,6 +1,7 @@
 import nextCoreWebVitals from 'eslint-config-next/core-web-vitals';
 import nextTypescript from 'eslint-config-next/typescript';
 import apiErrors from './eslint-rules/api-errors.mjs';
+import designSystem from './eslint-rules/design-system.mjs';
 
 const eslintConfig = [
   ...nextCoreWebVitals,
@@ -51,6 +52,24 @@ const eslintConfig = [
       'api-errors/no-error-message-fallback': 'error',
       'api-errors/no-axios-error-shape': 'error',
       'api-errors/no-toast-without-error': 'error',
+    },
+  },
+  {
+    // One edit in app/components/ui/ or app/design-system.css must reach every screen.
+    // Rules and how to opt out: eslint-rules/design-system.mjs, docs/design-system.md.
+    files: ['**/app/**/*.{ts,tsx}'],
+    ignores: [
+      '**/__tests__/**',
+      '**/*.test.{ts,tsx}',
+      // The kit itself, and the citation UI, which keeps its own look.
+      'app/components/ui/**',
+      '**/response-tabs/citations/**',
+    ],
+    plugins: { 'design-system': designSystem },
+    rules: {
+      'design-system/no-raw-control': 'error',
+      'design-system/no-scale-text': 'error',
+      'design-system/no-typed-motion': 'error',
     },
   },
   {

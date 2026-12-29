@@ -4,10 +4,11 @@ import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button
 import { pressable } from '@/app/components/ui/pressable';
 import React, { useState, useEffect, useCallback, useContext, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, Text, TextField, Select, Button } from '@radix-ui/themes';
+import { Flex, Text, TextField, Select } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ShowStoredValuesButton } from '@/app/components/ui/show-stored-values-button';
-import { LoadingButton } from '@/app/components/ui/loading-button';
 import { WorkspaceRightPanel, WorkspaceRightPanelBodyPortalContext } from '@/app/(main)/workspace/components/workspace-right-panel';
 import { FormField, FormFieldSelectTrigger, FormFieldTextField } from '@/app/(main)/workspace/components/form-field';
 import { DestructiveTypedConfirmationDialog } from '@/app/(main)/workspace/components/destructive-typed-confirmation-dialog';
@@ -78,18 +79,16 @@ export function BotConfigPanel() {
   }, [editingConfig, isDeleting, handleSaved, t]);
 
   const headerIcon = (
-    <MaterialIcon name="smart_toy" size={20} color="var(--slate-12)" />
+    <MaterialIcon name="smart_toy" size={20} color="var(--text-primary)" />
   );
 
   const documentationAction = (
     <Button
-      variant="outline"
-      color="gray"
-      size="1"
-      style={{ cursor: 'pointer', gap: 4 }}
+      intent="secondary"
+      size="sm"
       onClick={() => window.open('https://docs.pipeshub.com/integrations', '_blank')}
     >
-      <MaterialIcon name="open_in_new" size={14} color="var(--slate-11)" />
+      <MaterialIcon name="open_in_new" size={14} color="var(--text-secondary)" />
       {t('workspace.bots.documentation')}
     </Button>
   );
@@ -130,10 +129,10 @@ export function BotConfigPanel() {
         heading={t('workspace.bots.configPanel.deleteBot')}
         body={
           <>
-            <Text size="2" style={{ color: 'var(--slate-12)', lineHeight: '20px' }}>
+            <Text size="2" style={{ color: 'var(--text-primary)', lineHeight: '20px' }}>
               {t('workspace.bots.form.deleteBotBodyLine1', { name: editingConfig?.name })}
             </Text>
-            <Text size="2" style={{ color: 'var(--slate-12)', lineHeight: '20px' }}>
+            <Text size="2" style={{ color: 'var(--text-primary)', lineHeight: '20px' }}>
               {t('workspace.bots.form.deleteBotBodyLine2')}
             </Text>
           </>
@@ -166,7 +165,7 @@ function TypeSelectorView({ onSelectType }: { onSelectType: (type: BotType) => v
 
   return (
     <Flex direction="column" gap="3">
-      <Text size="3" weight="medium" style={{ color: 'var(--slate-12)' }}>
+      <Text size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
         {t('workspace.bots.selectBotSetup')}
       </Text>
 
@@ -185,7 +184,6 @@ function TypeSelectorView({ onSelectType }: { onSelectType: (type: BotType) => v
 
 function BotTypeRow({ bot, onClick }: { bot: BotTypeInfo; onClick: () => void }) {
   const { t } = useTranslation();
-  const [isHovered, setIsHovered] = useState(false);
   const [iconError, setIconError] = useState(false);
 
   return (
@@ -193,15 +191,11 @@ function BotTypeRow({ bot, onClick }: { bot: BotTypeInfo; onClick: () => void })
       align="center"
       gap="3"
       {...pressable(onClick, { disabled: !bot.enabled })}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
+      className={bot.enabled ? 'hover-row' : undefined}
       style={{
-        padding: '10px 12px',
+        padding: 'var(--space-2) var(--space-3)',
         borderRadius: 'var(--radius-2)',
-        backgroundColor: isHovered && bot.enabled ? 'var(--olive-3)' : 'transparent',
-        cursor: bot.enabled ? 'pointer' : 'default',
         opacity: bot.enabled ? 1 : 0.5,
-        transition: 'background-color 150ms ease',
       }}
     >
       {/* Icon */}
@@ -211,7 +205,7 @@ function BotTypeRow({ bot, onClick }: { bot: BotTypeInfo; onClick: () => void })
         style={{ width: 24, height: 24, flexShrink: 0 }}
       >
         {iconError ? (
-          <MaterialIcon name="smart_toy" size={20} color="var(--gray-11)" />
+          <MaterialIcon name="smart_toy" size={20} color="var(--text-secondary)" />
         ) : (
           <img
             src={bot.icon}
@@ -225,15 +219,15 @@ function BotTypeRow({ bot, onClick }: { bot: BotTypeInfo; onClick: () => void })
       </Flex>
 
       {/* Label */}
-      <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', flex: 1 }}>
+      <Text size="2" weight="medium" style={{ color: 'var(--text-primary)', flex: 1 }}>
         {bot.label}
       </Text>
 
       {/* Chevron or "Coming soon" */}
       {bot.enabled ? (
-        <MaterialIcon name="chevron_right" size={18} color="var(--slate-11)" />
+        <MaterialIcon name="chevron_right" size={18} color="var(--text-secondary)" />
       ) : (
-        <Text size="1" style={{ color: 'var(--slate-11)' }}>{t('workspace.bots.comingSoon')}</Text>
+        <Badge>{t('workspace.bots.comingSoon')}</Badge>
       )}
     </Flex>
   );
@@ -369,7 +363,7 @@ function SlackBotFormView({ editingConfig, agents, agentsComplete, onClose, onSa
             height={20}
             style={{ display: 'block' }}
           />
-          <Text size="3" weight="medium" style={{ color: 'var(--slate-12)' }}>
+          <Text size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
             {isEditMode ? t('workspace.bots.form.editTitle') : t('workspace.bots.form.newTitle')}
           </Text>
         </Flex>
@@ -426,7 +420,7 @@ function SlackBotFormView({ editingConfig, agents, agentsComplete, onClose, onSa
             value={selectedAgentId}
             onValueChange={setAgentId}
           >
-            <FormFieldSelectTrigger style={{ width: '100%', height: 32 }} placeholder={t('workspace.bots.form.agentPlaceholder')} />
+            <FormFieldSelectTrigger style={{ width: '100%' }} placeholder={t('workspace.bots.form.agentPlaceholder')} />
             <Select.Content
               position="popper"
               container={panelBodyPortal ?? undefined}
@@ -449,17 +443,15 @@ function SlackBotFormView({ editingConfig, agents, agentsComplete, onClose, onSa
             style={{
               marginTop: 16,
               paddingTop: 16,
-              borderTop: '1px solid var(--olive-3)',
+              borderTop: '1px solid var(--border-subtle)',
             }}
           >
             <Button
-              variant="outline"
-              color="red"
-              size="2"
+              intent="dangerQuiet"
+              icon="delete"
               onClick={onRequestDelete}
-              style={{ cursor: 'pointer', alignSelf: 'flex-start' }}
+              style={{ alignSelf: 'flex-start' }}
             >
-              <MaterialIcon name="delete" size={16} color="var(--red-a11)" />
               {t('workspace.bots.configPanel.deleteBot')}
             </Button>
           </Flex>
@@ -474,29 +466,24 @@ function SlackBotFormView({ editingConfig, agents, agentsComplete, onClose, onSa
         style={{
           paddingTop: 16,
           marginTop: 16,
-          borderTop: '1px solid var(--olive-3)',
+          borderTop: '1px solid var(--border-subtle)',
         }}
       >
         <Button
-          variant="outline"
-          color="gray"
-          size="2"
+          intent="secondary"
           onClick={onClose}
           disabled={isSaving}
-          style={{ cursor: isSaving ? 'not-allowed' : 'pointer' }}
         >
           {t('action.cancel')}
         </Button>
-        <LoadingButton
-          variant="solid"
-          size="2"
+        <Button
           onClick={handleSubmit}
           disabled={!isValid}
           loading={isSaving}
           loadingLabel={t('workspace.bots.saving')}
         >
           {isEditMode ? t('action.save') : t('action.create')}
-        </LoadingButton>
+        </Button>
       </Flex>
     </Flex>
   );

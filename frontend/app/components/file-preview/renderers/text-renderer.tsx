@@ -1,7 +1,9 @@
 'use client';
 
 import { useState, useEffect, useRef, useLayoutEffect } from 'react';
-import { Box, Flex, Text } from '@radix-ui/themes';
+import { Box } from '@radix-ui/themes';
+import { PreviewError } from '../preview-error';
+import { PreviewLoader } from '../preview-loader';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { vscDarkPlus, vs } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import { useThemeAppearance } from '@/app/components/theme-provider';
@@ -220,24 +222,13 @@ export function TextRenderer({ fileUrl, fileName, fileType: _fileType, citations
 
   if (isLoading) {
     return (
-      <Flex align="center" justify="center" style={{ height: '100%', padding: 'var(--space-6)' }}>
-        <Text size="2" color="gray">
-          Loading file...
-        </Text>
-      </Flex>
+      <PreviewLoader label="Loading file…" />
     );
   }
 
   if (error) {
     return (
-      <Flex direction="column" align="center" justify="center" gap="3" style={{ height: '100%', padding: 'var(--space-6)' }}>
-        <span className="material-icons-outlined" style={{ fontSize: '48px', color: 'var(--red-11)' }}>
-          error_outline
-        </span>
-        <Text size="3" weight="medium" color="red">
-          {error}
-        </Text>
-      </Flex>
+      <PreviewError title={error} />
     );
   }
 
@@ -250,7 +241,7 @@ export function TextRenderer({ fileUrl, fileName, fileType: _fileType, citations
         width: '100%',
         height: '100%',
         overflow: 'auto',
-        backgroundColor: 'var(--slate-2)',
+        backgroundColor: 'var(--surface-subtle)',
         padding: 'var(--space-4)',
       }}
       className="file-preview-scroll-area keep-scrollbar"
@@ -258,7 +249,7 @@ export function TextRenderer({ fileUrl, fileName, fileType: _fileType, citations
       <Box
         ref={containerRef}
         style={{
-          backgroundColor: isCode ? (isDark ? '#1e1e1e' : '#fafafa') : (isDark ? 'var(--slate-2)' : 'white'),
+          backgroundColor: isCode ? (isDark ? '#1e1e1e' : '#fafafa') : (isDark ? 'var(--surface-subtle)' : 'white'),
           borderRadius: 'var(--radius-3)',
           border: `1px solid var(--slate-6)`,
           boxShadow: '0px 12px 32px -16px rgba(0, 0, 51, 0.06), 0px 8px 40px 0px rgba(0, 0, 0, 0.05)',
@@ -293,7 +284,7 @@ export function TextRenderer({ fileUrl, fileName, fileType: _fileType, citations
               unicodeBidi: 'plaintext',
               textAlign: 'start',
               wordBreak: 'break-word',
-              color: 'var(--slate-12)',
+              color: 'var(--text-primary)',
             }}
           >
             {content}

@@ -15,7 +15,7 @@ export function RunCost({ budget }: { budget: RunBudgetView }) {
   const spend = formatSpend(budget);
   return (
     <Flex role="group" aria-labelledby={labelId} align="center" gap="2" wrap="wrap" data-testid="run-cost">
-      <MaterialIcon name="payments" size={16} color="var(--olive-11)" />
+      <MaterialIcon name="payments" size={16} color="var(--text-secondary)" />
       <Text id={labelId} size="1" weight="bold">
         {t('durableRun.cost.label')}
       </Text>

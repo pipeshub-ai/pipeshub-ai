@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useId, useState } from 'react';
-import { Badge, Box, Flex, Spinner, Text, VisuallyHidden } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Box, Flex, Spinner, Text, VisuallyHidden } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -56,14 +57,14 @@ export function Section({
             background: 'none',
             border: 'none',
             cursor: 'pointer',
-            color: 'var(--gray-12)',
+            color: 'var(--text-primary)',
             font: 'inherit',
             fontSize: 'var(--font-size-2)',
             fontWeight: 600,
             textAlign: 'left',
           }}
         >
-          <Icon name={open ? 'expand_more' : 'chevron_right'} size={18} color="var(--gray-11)" />
+          <Icon name={open ? 'expand_more' : 'chevron_right'} size={18} color="var(--text-secondary)" />
           <span style={{ flex: 1 }}>{title}</span>
           {count !== undefined ? (
             <Text size="1" color="gray" weight="regular">
@@ -87,10 +88,10 @@ export function Section({
 }
 
 const TASK_ICON: Record<ActivityTask['status'], { name: string; color: string }> = {
-  pending: { name: 'radio_button_unchecked', color: 'var(--gray-11)' },
+  pending: { name: 'radio_button_unchecked', color: 'var(--text-secondary)' },
   in_progress: { name: 'pending', color: 'var(--blue-11)' },
   completed: { name: 'check_circle', color: 'var(--green-11)' },
-  cancelled: { name: 'cancel', color: 'var(--gray-11)' },
+  cancelled: { name: 'cancel', color: 'var(--text-secondary)' },
 };
 
 function taskStatusText(t: TFunction, status: ActivityTask['status']): string {
@@ -139,6 +140,7 @@ export function FileRow({ file }: { file: ActivityFile }) {
     <Box data-testid="activity-file">
       <button
         type="button"
+        className="hover-fill"
         aria-expanded={open}
         aria-controls={diffId}
         // Named by what it shows ("Modified out/report.pdf"); `aria-expanded` says whether its diff is open (F5).
@@ -153,16 +155,16 @@ export function FileRow({ file }: { file: ActivityFile }) {
           border: '1px solid var(--gray-a5)',
           borderRadius: 'var(--radius-2)',
           cursor: 'pointer',
-          color: 'var(--gray-12)',
+          color: 'var(--text-primary)',
           font: 'inherit',
           textAlign: 'left',
         }}
       >
-        <Badge color={file.change === 'added' ? 'green' : file.change === 'deleted' ? 'red' : 'blue'} variant="soft" highContrast>
+        <Badge tone={file.change === 'added' ? 'success' : file.change === 'deleted' ? 'danger' : 'info'}>
           {changeText(t, file.change)}
         </Badge>
-        <span style={{ flex: 1, minWidth: 0, fontFamily: 'monospace', fontSize: 12, wordBreak: 'break-all' }}>{file.path}</span>
-        <Icon name={open ? 'expand_less' : 'expand_more'} color="var(--gray-11)" />
+        <span style={{ flex: 1, minWidth: 0, fontFamily: 'monospace', fontSize: 'var(--font-size-1)', wordBreak: 'break-all' }}>{file.path}</span>
+        <Icon name={open ? 'expand_less' : 'expand_more'} color="var(--text-secondary)" />
       </button>
       <Fold open={open}>
         <Box id={diffId} style={{ marginTop: 'var(--space-2)' }}>

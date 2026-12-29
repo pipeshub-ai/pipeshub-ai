@@ -49,7 +49,7 @@ export type EmptyStateProps = PanelEmptyStateProps | NoResultsEmptyStateProps;
 export type NoResultsProps = Omit<NoResultsEmptyStateProps, 'variant' | 'action'>;
 
 /** The no-results glyph: the empty artwork at 40px, in the gray's text step. */
-const NO_RESULTS_ICON = <EmptyIcon size={40} color="var(--gray-11)" />;
+const NO_RESULTS_ICON = <EmptyIcon size={40} color="var(--text-secondary)" />;
 
 /** 320px: the no-results area. */
 const NO_RESULTS_MIN_HEIGHT = 'calc(var(--space-9) * 5)';
@@ -97,7 +97,8 @@ export function EmptyState(props: EmptyStateProps) {
           style={{
             color: 'var(--text-secondary)',
             lineHeight: 'var(--line-height-2)',
-            maxWidth: noResults ? undefined : 300,
+            maxWidth: noResults ? undefined : 400,
+            textWrap: 'balance',
           }}
         >
           {description}

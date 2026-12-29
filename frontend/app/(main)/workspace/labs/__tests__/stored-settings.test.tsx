@@ -76,7 +76,9 @@ vi.mock('../../connectors/components/vector-store-actions', () => ({
   VectorStoreActions: () => <div>vector-store-actions</div>,
 }));
 
-vi.mock('../../components', () => ({
+vi.mock('../../components', async () => ({
+  SettingsPageHeader: ({ title }: { title: string }) => <h1>{title}</h1>,
+  ...(await vi.importActual<typeof import('../../components/settings-row')>('../../components/settings-row')),
   ConfirmationDialog: () => null,
   SettingsSaveBar: ({ visible, onSave }: { visible: boolean; onSave: () => void }) =>
     visible ? <button onClick={onSave}>Save</button> : null,
@@ -92,7 +94,6 @@ vi.mock('../../components', () => ({
       {children}
     </div>
   ),
-  SettingsRow: () => null,
 }));
 
 vi.mock('react-i18next', async () => {

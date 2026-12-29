@@ -1,6 +1,8 @@
 'use client';
 
-import { Badge, Button, Flex } from '@radix-ui/themes';
+import { Flex } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Badge } from '@/app/components/ui/badge';
 import { useTranslation } from 'react-i18next';
 import { FAMILIES, FAMILY_HUE, familyLabelKey, type Family } from '../model/families';
 import type { Group } from '../model/graph-model';
@@ -41,20 +43,17 @@ export function FamilyChips({ enabled, groups, disabled = false, compact = false
         const count = on ? familyCount(groups, family) : null;
         return (
           <Button
+            intent="secondary"
+            size={compact ? 'sm' : 'md'}
             key={family}
-            size={compact ? '1' : '2'}
-            variant={on ? 'soft' : 'outline'}
-            color="gray"
-            highContrast={on}
             aria-pressed={on}
             disabled={disabled || (on && enabled.length === 1)}
             onClick={() => onToggle(family)}
-            style={{ gap: 'var(--space-2)' }}
           >
             {swatch(on ? FAMILY_HUE[family] : 'gray')}
             {t(familyLabelKey(family))}
             {count ? (
-              <Badge size="1" variant="soft" color="gray" style={{ fontVariantNumeric: 'tabular-nums' }}>
+              <Badge className="figures">
                 {count.exact ? fmt(count.n) : t('graph.ui.countAtLeast', { n: fmt(count.n) })}
               </Badge>
             ) : null}

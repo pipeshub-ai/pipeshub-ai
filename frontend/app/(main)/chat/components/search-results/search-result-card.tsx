@@ -2,7 +2,9 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, Box, Text, Badge, Button } from '@radix-ui/themes';
+import { Flex, Box, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Badge } from '@/app/components/ui/badge';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
 import { isLocalFsConnectorType } from '@/app/(main)/workspace/connectors/utils/local-fs-helpers';
@@ -45,7 +47,6 @@ export function SearchResultCard({
 
   // 44px minimum touch target on mobile (frontend/CLAUDE.md). Both header
   // actions share the value so they stay the same height side by side.
-  const actionHeight = isMobile ? '44px' : '24px';
 
   const pageNums = metadata.pageNum?.filter((p): p is number => p !== null) ?? [];
   const blockNums = metadata.blockNum?.filter((b): b is number => b !== null) ?? [];
@@ -74,8 +75,8 @@ export function SearchResultCard({
     <Flex
       direction="column"
       style={{
-        backgroundColor: 'var(--olive-2)',
-        border: '1px solid var(--olive-3)',
+        backgroundColor: 'var(--surface-subtle)',
+        border: '1px solid var(--border-subtle)',
         borderRadius: 'var(--radius-1)',
         padding: 'var(--space-4)',
         gap: 'var(--space-4)',
@@ -99,7 +100,7 @@ export function SearchResultCard({
               weight="medium"
               title={metadata.recordName}
               style={{
-                color: 'var(--gray-12)',
+                color: 'var(--text-primary)',
                 lineHeight: 'var(--line-height-2)',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
@@ -116,49 +117,17 @@ export function SearchResultCard({
           <Flex align="center" gap="2" style={{ flexShrink: 0 }}>
             {/* "Open [Source]" outline button. Local FS uses a native desktop reveal when available. */}
             {canOpenSource && (
-              <Box
-                asChild
-                onClick={handleOpenSource}
-                style={{
-                  height: actionHeight,
-                  padding: '0 var(--space-2)',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  border: '1px solid var(--slate-a7)',
-                  borderRadius: 'var(--radius-1)',
-                  cursor: 'pointer',
-                  backgroundColor: 'transparent',
-                  transition: 'background-color 0.15s ease',
-                }}
-                onMouseEnter={(e: React.MouseEvent<HTMLElement>) => {
-                  (e.currentTarget as HTMLElement).style.backgroundColor =
-                    'var(--slate-a3)';
-                }}
-                onMouseLeave={(e: React.MouseEvent<HTMLElement>) => {
-                  (e.currentTarget as HTMLElement).style.backgroundColor =
-                    'transparent';
-                }}
-              >
-                <button type="button">
-                  <Text
-                    size="1"
-                    weight="medium"
-                    style={{ color: 'var(--slate-11)', whiteSpace: 'nowrap' }}
-                  >
-                    {openInLabel}
-                  </Text>
-                </button>
-              </Box>
+              <Button intent="secondary" size="sm" type="button" className="touch-size" onClick={handleOpenSource}>
+                {openInLabel}
+              </Button>
             )}
 
             {/* "Preview" button — only for previewable files, same as citation-card.tsx */}
             {showPreview && (
               <Button
-                size="1"
-                variant="solid"
+                size="sm"
                 onClick={() => onPreview(result)}
-                style={{ height: actionHeight, cursor: 'pointer' }}
+                className="touch-size"
               >
                 {t('chat.recordActions.preview')}
               </Button>
@@ -186,7 +155,7 @@ export function SearchResultCard({
           <Text
             size="2"
             style={{
-              color: 'var(--slate-12)',
+              color: 'var(--text-primary)',
               lineHeight: 'var(--line-height-2)',
               display: '-webkit-box',
               WebkitLineClamp: 4,
@@ -203,13 +172,10 @@ export function SearchResultCard({
       <Flex gap="2" wrap="wrap">
         {/* Relevance score badge */}
         <Badge
-          size="1"
-          variant="soft"
+          tone="accent"
           style={{
             background: 'var(--accent-a3)',
             color: 'var(--accent-a11)',
-            fontWeight: 500,
-            borderRadius: 'var(--radius-2)',
           }}
         >
           {t('chat.recordActions.relevance', { percent: Math.round(score * 100) })}
@@ -221,10 +187,6 @@ export function SearchResultCard({
             {pageNums.map((p) => (
               <Badge
                 key={`page-${p}`}
-                size="1"
-                variant="soft"
-                color="gray"
-                style={{ fontWeight: 500 }}
               >
                 {t('filePreview.page', { number: p })}
               </Badge>
@@ -232,10 +194,6 @@ export function SearchResultCard({
             {blockNums.map((b) => (
               <Badge
                 key={`block-${b}`}
-                size="1"
-                variant="soft"
-                color="gray"
-                style={{ fontWeight: 500 }}
               >
                 {t('filePreview.paragraph', { number: b })}
               </Badge>

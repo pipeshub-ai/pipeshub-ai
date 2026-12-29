@@ -1,7 +1,10 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Flex, Box, Text, Badge, Button, IconButton, Tooltip } from '@radix-ui/themes';
+import { Flex, Box, Text, Tooltip } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { SearchResultCardExtras, SearchResultsExtras, useSearchFilterRowExtras } from '@/config';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -53,8 +56,8 @@ function SearchResultSkeleton() {
       direction="column"
       gap="3"
       style={{
-        backgroundColor: 'var(--olive-2)',
-        border: '1px solid var(--olive-3)',
+        backgroundColor: 'var(--surface-subtle)',
+        border: '1px solid var(--border-subtle)',
         borderRadius: 'var(--radius-1)',
         padding: 'var(--space-4)',
       }}
@@ -284,7 +287,7 @@ export function SearchResultsView() {
             size="6"
             weight="medium"
             style={{
-              color: 'var(--slate-12)',
+              color: 'var(--text-primary)',
               lineHeight: 'var(--line-height-6)',
             }}
           >
@@ -316,7 +319,7 @@ export function SearchResultsView() {
               position: 'relative',
             }}
           >
-            <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+            <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
               {t('chat.results')}
             </Text>
             {/* Active tab underline */}
@@ -333,14 +336,11 @@ export function SearchResultsView() {
           </Box>
           {!isSearching && searchResults.length > 0 && (
             <Badge
+              tone="accent"
               data-testid="results-count"
-              size="1"
-              variant="soft"
               style={{
                 background: 'var(--accent-a3)',
                 color: 'var(--accent-a11)',
-                fontWeight: 500,
-                borderRadius: 'var(--radius-1)',
               }}
             >
               {/* The answer on screen: after searching everything, the server's count, not the first search's. */}
@@ -353,14 +353,11 @@ export function SearchResultsView() {
           {!isSearching && !searchError && <SearchResultsExtras meta={searchResponseMeta} />}
           <Tooltip content={backToChatLabel} side="top">
             <IconButton
-              variant="ghost"
-              color="gray"
-              size="2"
+              size="md"
               aria-label={backToChatLabel}
               onClick={handleBackToChat}
-              style={{ margin: 0 }}
             >
-              <MaterialIcon name="close" size={ICON_SIZES.PRIMARY} color="var(--slate-11)" />
+              <MaterialIcon name="close" size={ICON_SIZES.PRIMARY} color="var(--text-secondary)" />
             </IconButton>
           </Tooltip>
         </Flex>
@@ -388,7 +385,7 @@ export function SearchResultsView() {
               role="status"
               style={{ padding: '0 var(--space-2)', rowGap: 'var(--space-1)' }}
             >
-              <Text size="1" weight="medium" style={{ color: 'var(--gray-12)' }} data-testid="narrowing-count">
+              <Text size="1" weight="medium" style={{ color: 'var(--text-primary)' }} data-testid="narrowing-count">
                 {widenedNow
                   ? t('search.filters.searchedEverything', { count: shown.length })
                   : t('search.filters.showing', { shown: shown.length, count: searchResults.length })}
@@ -462,12 +459,12 @@ export function SearchResultsView() {
             gap="2"
             style={{ padding: 'var(--space-6)' }}
           >
-            <Text size="2" style={{ color: 'var(--slate-11)' }}>
+            <Text size="2" style={{ color: 'var(--text-secondary)' }}>
               {syncing
                 ? t(syncing.connectorName ? 'accessNotice.emptySyncing' : 'accessNotice.emptySyncing_unnamed', { name: syncing.connectorName })
                 : serverEmptyMessage || t('chat.noResultsFor', { query: searchQuery })}
             </Text>
-            {syncing ? <Text size="1" style={{ color: 'var(--slate-11)' }}>{t('accessNotice.noAccess.justGotAccess')}</Text> : null}
+            {syncing ? <Text size="1" style={{ color: 'var(--text-secondary)' }}>{t('accessNotice.noAccess.justGotAccess')}</Text> : null}
           </Flex>
         )}
 
@@ -488,11 +485,8 @@ export function SearchResultsView() {
         {showingFiltered && shown.length > visible.length && (
           <Flex justify="center">
             <Button
-              size="2"
-              variant="outline"
-              color="gray"
+              intent="secondary"
               onClick={() => setVisibleCount((n) => n + SEARCH_PAGE_SIZE)}
-              style={{ cursor: 'pointer' }}
             >
               {t('search.filters.showMore')}
             </Button>
@@ -508,10 +502,10 @@ export function SearchResultsView() {
             role="status"
             style={{ padding: 'var(--space-6) var(--space-4)', textAlign: 'center' }}
           >
-            <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+            <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
               {t('search.filters.noneTitle')}
             </Text>
-            <Text size="1" style={{ color: 'var(--gray-11)' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
               {widenedNow ? t('search.filters.noneBodySearchedEverything') : t('search.filters.noneBody')}
             </Text>
           </Flex>
@@ -526,22 +520,20 @@ export function SearchResultsView() {
               marginTop: 'var(--space-2)',
               padding: 'var(--space-3) var(--space-4)',
               borderRadius: 'var(--radius-3)',
-              border: '1px solid var(--olive-3)',
-              backgroundColor: 'var(--olive-2)',
+              border: '1px solid var(--border-subtle)',
+              backgroundColor: 'var(--surface-subtle)',
             }}
           >
             <Flex align="center" justify="between" gap="3" wrap="wrap">
-              <Text size="1" style={{ color: 'var(--gray-11)' }}>
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                 {t('search.filters.narrowNote')}
               </Text>
               <Button
-                size="2"
-                variant="soft"
+                intent="accent"
+                icon="search"
                 loading={widening}
                 onClick={searchEverything}
-                style={{ cursor: 'pointer' }}
               >
-                <MaterialIcon name="search" size={16} color="currentColor" />
                 {t('search.filters.searchEverything')}
               </Button>
             </Flex>
@@ -555,7 +547,7 @@ export function SearchResultsView() {
         {/* Name-only matches: records whose content is not indexed yet */}
         {!isSearching && !searchError && unindexedMatches.length > 0 && (
           <Flex direction="column" gap="2" style={{ marginTop: 'var(--space-3)' }}>
-            <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+            <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
               {t('chat.matchedByName')}
             </Text>
             {unindexedMatches.map((m) => (
@@ -571,18 +563,18 @@ export function SearchResultsView() {
                   align="center"
                   gap="3"
                   style={{
-                    backgroundColor: 'var(--olive-2)',
-                    border: '1px solid var(--olive-3)',
+                    backgroundColor: 'var(--surface-subtle)',
+                    border: '1px solid var(--border-subtle)',
                     borderRadius: 'var(--radius-1)',
                     padding: 'var(--space-3) var(--space-4)',
                   }}
                 >
                   <ConnectorIcon type={(m.connector ?? '').toLowerCase()} size={16} />
                   <Flex direction="column" style={{ minWidth: 0 }}>
-                    <Text size="2" weight="medium" truncate style={{ color: 'var(--slate-12)' }}>
+                    <Text size="2" weight="medium" truncate style={{ color: 'var(--text-primary)' }}>
                       {m.recordName}
                     </Text>
-                    <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                    <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                       {t('chat.contentNotIndexedYet')}
                     </Text>
                   </Flex>

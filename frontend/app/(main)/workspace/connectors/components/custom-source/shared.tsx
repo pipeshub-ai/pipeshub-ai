@@ -2,7 +2,8 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Code, Flex, Text } from '@radix-ui/themes';
+import { Box, Code, Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { EmptyState } from '@/app/components/ui/empty-state';
 import { LoadFailed } from '@/app/(main)/workspace/components/load-failed';
@@ -16,7 +17,7 @@ export function ReadFailed({ error, onRetry }: { error: unknown; onRetry: () => 
     return (
       <Box role="alert">
         <EmptyState
-          icon={<MaterialIcon name="lock" size={32} color="var(--gray-11)" />}
+          icon={<MaterialIcon name="lock" size={32} color="var(--text-secondary)" />}
           title={t('workspace.customSources.noPermissionTitle')}
           description={t('workspace.customSources.noPermission')}
         />
@@ -48,9 +49,8 @@ export function CopyValue({ label, value, secret = false }: { label: string; val
         </Code>
         <Button
           type="button"
-          size="1" className="touch-hit"
-          variant="soft"
-          color="gray"
+          size="sm"
+          intent="secondary"
           aria-label={t('workspace.customSources.copyNamed', { name: label })}
           onClick={async () => setFailed(!(await copy(value)))}
         >

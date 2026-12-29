@@ -2,7 +2,8 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { toast } from '@/lib/store/toast-store';
 import { ToolsetsApi, type BuilderSidebarToolset } from '@/app/(main)/toolsets/api';
 import { isNoneAuthType, isOAuthType } from '@/app/(main)/workspace/connectors/utils/auth-helpers';
@@ -35,14 +36,13 @@ export function actionName(ts: BuilderSidebarToolset): string {
 
 interface ToolsetConnectRowsProps {
   toolsets: BuilderSidebarToolset[];
-  rowStyle: React.CSSProperties;
   renderIcon: (toolset: BuilderSidebarToolset) => React.ReactNode;
   /** After a sign-in succeeds: reload the list and turn the action's tools on. */
   onConnected: (instanceId: string) => void;
 }
 
 /** "Not connected" rows under the chat's actions, each signing in where it is. */
-export function ToolsetConnectRows({ toolsets, rowStyle, renderIcon, onConnected }: ToolsetConnectRowsProps) {
+export function ToolsetConnectRows({ toolsets, renderIcon, onConnected }: ToolsetConnectRowsProps) {
   const { t } = useTranslation();
   const [busyId, setBusyId] = useState<string | null>(null);
   // The popup's checks run after later renders; they need the action being signed in to now.
@@ -114,25 +114,23 @@ export function ToolsetConnectRows({ toolsets, rowStyle, renderIcon, onConnected
 
   return (
     <Flex direction="column" gap="1" data-testid="toolset-connect-rows">
-      <Text size="1" style={{ color: 'var(--gray-11)', marginTop: 'var(--space-1)' }}>
+      <Text size="1" style={{ color: 'var(--text-secondary)', marginTop: 'var(--space-1)' }}>
         {t('chat.agentResources.notConnected')}
       </Text>
       {toolsets.map((ts) => (
         <ConnectRow
           key={ts.instanceId}
           testId="toolset-connect-row"
-          rowStyle={rowStyle}
           icon={renderIcon(ts)}
           name={actionName(ts)}
           action={
             <Button
+              intent="accent"
+              size="sm"
               type="button"
-              size="1"
-              variant="soft"
               loading={activeId === ts.instanceId}
               disabled={activeId !== null && activeId !== ts.instanceId}
               onClick={() => connect(ts)}
-              style={{ flexShrink: 0 }}
             >
               {t('chat.agentResources.connect')}
             </Button>

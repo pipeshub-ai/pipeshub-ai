@@ -55,24 +55,6 @@ vi.mock('@/app/components/ui/lottie-loader', () => ({
   LottieLoader: () => null,
 }));
 
-vi.mock('@/app/components/ui/loading-button', () => ({
-  LoadingButton: ({
-    children,
-    onClick,
-    loading,
-    ...rest
-  }: {
-    children: React.ReactNode;
-    onClick?: () => void;
-    loading?: boolean;
-  }) =>
-    React.createElement(
-      'button',
-      { type: 'button', onClick, disabled: loading, ...rest },
-      children,
-    ),
-}));
-
 import { OAuthDeviceView } from '../oauth-device-view';
 
 const h = React.createElement;

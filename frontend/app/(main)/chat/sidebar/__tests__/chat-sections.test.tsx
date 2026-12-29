@@ -203,7 +203,7 @@ describe('ChatSections', () => {
     render(<ChatSections onOpenMoreChats={() => {}} />);
     const add = screen.getAllByRole('button', { name: 'New chat' });
     expect(add).toHaveLength(1);
-    expect(add[0].classList.contains('touch-hit')).toBe(true);
+    expect(add[0].classList.contains('rt-BaseButton')).toBe(true);
     fireEvent.click(add[0]);
     expect(router.push).toHaveBeenCalledWith('/chat/');
     expect((screen.getByText(SHARED()) as HTMLElement).style.cursor).toBe('default');

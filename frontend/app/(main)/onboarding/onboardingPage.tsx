@@ -1,10 +1,11 @@
 'use client';
 
 import React, { useEffect, useRef, useState, Suspense } from 'react';
-import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
+import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { useRouter, useSearchParams } from 'next/navigation';
 import useSWR from 'swr';
-import { Flex, Box, Text, Button, Spinner } from '@radix-ui/themes';
+import { Flex } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { onboardingStepsFor, useOnboardingStore } from './store';
 import { useAuthStore } from '@/config';
@@ -38,7 +39,6 @@ function OnboardingPageInner() {
   const searchParams = useSearchParams();
   const { t } = useTranslation();
   const isMobile = useIsMobile();
-  const isBelowDesktop = useIsBelowDesktop();
   const [onboardingGate, setOnboardingGate] = useState<'checking' | 'allowed'>('checking');
   const [embeddingDefaultDialog, setEmbeddingDefaultDialog] = useState(false);
   const [embeddingRegistryHasDefault, setEmbeddingRegistryHasDefault] = useState(false);
@@ -240,7 +240,6 @@ function OnboardingPageInner() {
     embeddingRegistryHasDefault;
 
   const showPrev = !isFirstStep && !isLoadingStep;
-  const showNext = !isLoadingStep;
 
   // ---- Org context for header ----
 
@@ -250,8 +249,6 @@ function OnboardingPageInner() {
 
   function renderStep() {
     switch (stepFromUrl) {
-      // case 'org-profile':
-      //   return <StepOrgProfile onSuccess={handleStepSuccess} />;
       case 'ai-model':
         return (
           <StepAiModel
@@ -278,7 +275,6 @@ function OnboardingPageInner() {
       case 'loading':
         return <LoadingScreen />;
       default:
-        // return <StepOrgProfile onSuccess={handleStepSuccess} />;
         return (
           <StepAiModel
             nextGateRef={nextGateRef}
@@ -324,114 +320,66 @@ function OnboardingPageInner() {
           showOrgBadge={showOrgBadge}
         />
 
-      {/* Loading step — fills remaining space */}
-      {isLoadingStep && (
-        <Flex
-          align="center"
-          justify="center"
-          style={{ flex: 1, minHeight: 0 }}
-        >
+      {isLoadingStep ? (
+        <Flex align="center" justify="center" style={{ flex: 1, minHeight: 0 }}>
           {renderStep()}
         </Flex>
-      )}
-
-      {/* Bordered content box — tabs (fixed) + form (scrollable) */}
-      {!isLoadingStep && (
-        <Box
-          style={{
-            maxWidth: '1228px',
-            width: isBelowDesktop ? 'calc(100% - 32px)' : '100%',
-            margin: '24px auto 0',
-            // Phones keep only the step card's frame; a second border squeezes it.
-            border: isMobile ? 'none' : '1px solid var(--gray-4)',
-            flex: isMobile ? '1 0 auto' : 1,
-            minHeight: 0,
-            display: 'flex',
-            flexDirection: 'column',
-            overflow: isMobile ? 'visible' : 'hidden',
-          }}
-        >
-          {/* Tab strip — fixed, never scrolls */}
-          <OnboardingSteps steps={visibleSteps} currentStepId={stepFromUrl} />
-
-          {/* Form area — card scrolls internally; outer never scrolls */}
-          <Flex
-            align="center"
-            justify="center"
-            className="no-scrollbar"
-            style={{ flex: 1, minHeight: 0, overflow: isMobile ? 'visible' : 'hidden', padding: isMobile ? '8px 0' : '8px 16px' }}
-          >
-            {renderStep()}
-          </Flex>
-        </Box>
-      )}
-
-      {/* Nav row — fixed height, never scrolls */}
-      {!isLoadingStep && (
+      ) : (
         <Flex
-          align="center"
-          justify="between"
+          direction="column"
+          gap="4"
+          px="4"
           style={{
-            maxWidth: '1228px',
+            maxWidth: 1132,
             width: '100%',
             margin: '0 auto',
-            padding: isBelowDesktop ? '8px 16px' : '8px 0',
-            flexShrink: 0,
+            flex: isMobile ? '1 0 auto' : 1,
+            minHeight: 0,
           }}
         >
-          {showPrev ? (
-            <Button
-              variant="outline"
-              color="gray"
-              onClick={handlePrev}
-              style={{ cursor: 'pointer' }}
-            >
-              <span className="material-icons-outlined" style={{ fontSize: '16px' }}>
-                arrow_back
-              </span>
-              {t('onboarding.nav.prev')}
-            </Button>
-          ) : (
-            <Box />
-          )}
+          <OnboardingSteps steps={visibleSteps} currentStepId={stepFromUrl} />
 
-          {showNext ? (
-            isLastStep ? (
+          {/* On a phone the page scrolls; above that the card scrolls inside itself. */}
+          <Flex key={stepFromUrl} className="enter" justify="center" align="start" style={{ flex: 1, minHeight: 0 }}>
+            {renderStep()}
+          </Flex>
+
+          <Flex align="center" justify="between" gap="3" flexShrink="0">
+            {showPrev ? (
+              <Button size="lg" intent="secondary" icon="arrow_back" onClick={handlePrev}>
+                {t('onboarding.nav.prev')}
+              </Button>
+            ) : (
+              <span />
+            )}
+
+            {isLastStep ? (
               <Button
-                variant="solid"
-                disabled={!isLlmCompleted || submitting || isFinishing}
+                size="lg"
+                iconEnd="arrow_forward"
+                loading={submitting || isFinishing}
+                loadingLabel={t('onboarding.nav.finishing')}
+                disabled={!isLlmCompleted}
                 onClick={handleFinishOnboarding}
                 title={!isLlmCompleted ? t('onboarding.nav.saveLlmFirst') : undefined}
               >
-                {submitting || isFinishing ? (
-                  <Flex align="center" gap="2">
-                    <Spinner size="1" />
-                    {t('onboarding.nav.finishing')}
-                  </Flex>
-                ) : (
-                  <>
-                    {t('onboarding.nav.enterPipeshub')}
-                    <span className="material-icons-outlined" style={{ fontSize: '16px' }}>
-                      arrow_forward
-                    </span>
-                  </>
-                )}
+                {t('onboarding.nav.enterPipeshub')}
               </Button>
             ) : (
               <Flex align="center" gap="3" wrap="wrap" justify="end">
                 {showSkipEmbeddingDefault ? (
                   <Button
-                    variant="outline"
-                    color="gray"
+                    size="lg"
+                    intent="secondary"
                     title={t('onboarding.skipEmbeddingTitle')}
                     onClick={() => setEmbeddingDefaultDialog(true)}
-                    style={{ cursor: 'pointer' }}
                   >
                     {t('onboarding.skipEmbeddingDefault')}
                   </Button>
                 ) : null}
                 <Button
-                  variant="solid"
+                  size="lg"
+                  iconEnd="arrow_forward"
                   disabled={!isMiddleNextEnabled}
                   onClick={handleNext}
                   title={
@@ -443,15 +391,10 @@ function OnboardingPageInner() {
                   }
                 >
                   {t('onboarding.nav.next')}
-                  <span className="material-icons-outlined" style={{ fontSize: '16px' }}>
-                    arrow_forward
-                  </span>
                 </Button>
               </Flex>
-            )
-          ) : (
-            <Box />
-          )}
+            )}
+          </Flex>
         </Flex>
       )}
 

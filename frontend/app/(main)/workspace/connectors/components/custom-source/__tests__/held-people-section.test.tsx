@@ -49,7 +49,8 @@ describe('HeldPeopleSection', () => {
     // The message is what describes the dialog, and an address in it may break anywhere.
     const message = document.getElementById(ask.getAttribute('aria-describedby') ?? '');
     expect(message?.textContent).toContain('dana@example.com');
-    expect(message?.style.overflowWrap).toBe('anywhere');
+    // A long address must wrap: the kit's description class does that (design-system.css).
+    expect(message?.classList.contains('app-dialog-description')).toBe(true);
     expect(http.post).not.toHaveBeenCalled();
     fireEvent.click(within(ask).getByRole('button', { name: 'Confirm' }));
 

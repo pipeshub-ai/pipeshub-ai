@@ -2,7 +2,8 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import type { Tone } from '@/app/components/ui/design-config';
 import { isPersonalMcpInstance, type McpMyServerEntry } from './types';
 
 /** One answer, everywhere, to "can I use this server right now, and if not, what fixes it?" */
@@ -70,16 +71,16 @@ export function mcpConnectionState(entry: StateEntry, { isAdmin = false }: { isA
   return 'ready';
 }
 
-const BADGES: Record<McpConnectionState, { color: 'green' | 'amber' | 'red' | 'gray'; key: string }> = {
-  ready: { color: 'green', key: 'workspace.mcpServers.status.ready' },
-  needs_connect: { color: 'amber', key: 'workspace.mcpServers.status.notConnected' },
-  needs_reconnect: { color: 'amber', key: 'workspace.mcpServers.status.reconnectNeeded' },
-  waiting_for_admin: { color: 'gray', key: 'workspace.mcpServers.status.waitingForAdmin' },
-  shared_credential_missing: { color: 'amber', key: 'workspace.mcpServers.status.sharedCredentialMissing' },
-  needs_auth_mode: { color: 'amber', key: 'workspace.mcpServers.status.needsAuthMode' },
-  blocked: { color: 'red', key: 'workspace.mcpServers.status.blocked' },
-  unreachable: { color: 'red', key: 'workspace.mcpServers.status.unreachable' },
-  slow: { color: 'gray', key: 'workspace.mcpServers.status.slow' },
+const BADGES: Record<McpConnectionState, { tone: Tone; key: string }> = {
+  ready: { tone: 'success', key: 'workspace.mcpServers.status.ready' },
+  needs_connect: { tone: 'warning', key: 'workspace.mcpServers.status.notConnected' },
+  needs_reconnect: { tone: 'warning', key: 'workspace.mcpServers.status.reconnectNeeded' },
+  waiting_for_admin: { tone: 'neutral', key: 'workspace.mcpServers.status.waitingForAdmin' },
+  shared_credential_missing: { tone: 'warning', key: 'workspace.mcpServers.status.sharedCredentialMissing' },
+  needs_auth_mode: { tone: 'warning', key: 'workspace.mcpServers.status.needsAuthMode' },
+  blocked: { tone: 'danger', key: 'workspace.mcpServers.status.blocked' },
+  unreachable: { tone: 'danger', key: 'workspace.mcpServers.status.unreachable' },
+  slow: { tone: 'neutral', key: 'workspace.mcpServers.status.slow' },
 };
 
 /** The list's filters: usable now, needs something from this person, or out of their hands. */
@@ -115,8 +116,8 @@ export function mcpFixAction(state: McpConnectionState | 'disabled'): 'connect' 
   }
 }
 
-/** The colour and label key a state is shown with. */
-export function mcpStatusLook(state: McpConnectionState): { color: 'green' | 'amber' | 'red' | 'gray'; key: string } {
+/** The tone and label key a state is shown with. */
+export function mcpStatusLook(state: McpConnectionState): { tone: Tone; key: string } {
   return BADGES[state];
 }
 
@@ -124,7 +125,7 @@ export function McpStatusBadge({ state }: { state: McpConnectionState }) {
   const { t } = useTranslation();
   const badge = BADGES[state];
   return (
-    <Badge color={badge.color} size="1">
+    <Badge tone={badge.tone} dot>
       {t(badge.key)}
     </Badge>
   );

@@ -76,7 +76,7 @@ describe('SettingsSection', () => {
     expect(screen.getByRole('group', { name: /Advanced/ })).toBeTruthy();
     const button = screen.getByRole('button', { name: /Advanced/ });
     expect(button.getAttribute('aria-expanded')).toBe('false');
-    expect(document.getElementById(button.getAttribute('aria-controls')!)?.hidden).toBe(true);
+    expect(document.getElementById(button.getAttribute('aria-controls')!)?.style.display).toBe('none');
     expect(screen.getByText('Depth: 5')).toBeTruthy();
     expect(screen.getByText('Rare settings.')).toBeTruthy();
 

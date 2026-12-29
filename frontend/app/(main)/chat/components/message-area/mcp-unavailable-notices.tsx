@@ -4,7 +4,8 @@ import React, { useRef, useState } from 'react';
 import NextLink from 'next/link';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { Button, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { McpServersApi } from '@/app/(main)/workspace/mcp-servers/api';
 import {
@@ -211,8 +212,8 @@ function McpNoticeSignIn({ servers, touch }: { servers: McpUnusedServer[]; touch
         ) : (
           <Flex key={instance} direction="column" gap="1" align="start">
             <Button
-              size="1"
-              variant="soft"
+              intent="accent"
+              size="sm"
               onClick={() => signIn(instance)}
               disabled={busy !== null}
               style={touch}

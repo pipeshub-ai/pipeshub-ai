@@ -221,7 +221,7 @@ describe('Workspace storage settings', () => {
 
     fireEvent.change(field('onboarding.stepStorage.baseUrlLabel'), { target: { value: 'https://files.example.com' } });
     fireEvent.click(saveButton());
-    fireEvent.click(await screen.findByRole('button', { name: t('workspace.storage.retry') }));
+    fireEvent.click(await screen.findByRole('button', { name: t('action.tryAgain') }));
 
     expect((field('onboarding.stepStorage.baseUrlLabel') as HTMLInputElement).disabled).toBe(true);
     await waitFor(() => expect(gets).toBe(3));
@@ -292,7 +292,7 @@ describe('Workspace storage settings', () => {
     renderPage();
 
     expect(await screen.findByText(t('workspace.storage.loadFailed'))).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: t('workspace.storage.retry') }));
+    fireEvent.click(screen.getByRole('button', { name: t('action.tryAgain') }));
     expect(await screen.findByText('http://localhost:3000/files')).toBeTruthy();
     expect(api.count(`GET ${URL}`)).toBe(2);
   });

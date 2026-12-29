@@ -1,7 +1,9 @@
 'use client';
 
 import { forwardRef, useDeferredValue, useEffect, useMemo, useState } from 'react';
-import { Card, Flex, IconButton, Text, TextField, Tooltip } from '@radix-ui/themes';
+import { Flex, Text, TextField } from '@radix-ui/themes';
+import { Card } from '@/app/components/ui/card';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { findInView, type ExplorerGraph } from '../engine/model';
@@ -53,8 +55,8 @@ export const FindBar = forwardRef<HTMLInputElement, Props>(function FindBar({ gr
   };
 
   return (
-    <Card size="1" style={{ padding: 4, width: '100%', maxWidth: 360 }}>
-      <Flex align="center" gap="1">
+    <Card padding="none" style={{ width: '100%', maxWidth: 360 }}>
+      <Flex align="center" gap="1" p="1">
         <TextField.Root
           ref={ref}
           size="2"
@@ -73,7 +75,7 @@ export const FindBar = forwardRef<HTMLInputElement, Props>(function FindBar({ gr
           <TextField.Slot><MaterialIcon name="manage_search" size={16} /></TextField.Slot>
           {active ? (
             <TextField.Slot side="right">
-              <Text size="1" color={matches.length ? 'gray' : 'red'} style={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }} aria-live="polite">
+              <Text size="1" color={matches.length ? 'gray' : 'red'} className="figures" style={{ whiteSpace: 'nowrap' }} aria-live="polite">
                 {matches.length
                   ? t('dataExplorer.find.count', { at: at >= 0 ? at + 1 : '–', total: matches.length.toLocaleString(), nodes: found.nodes.length.toLocaleString(), edges: found.edges.length.toLocaleString() })
                   : t('dataExplorer.find.none')}
@@ -81,23 +83,9 @@ export const FindBar = forwardRef<HTMLInputElement, Props>(function FindBar({ gr
             </TextField.Slot>
           ) : null}
         </TextField.Root>
-        <Tooltip content={t('dataExplorer.find.previous')}>
-          <IconButton size="2" variant="ghost" color="gray" aria-label={t('dataExplorer.find.previous')} disabled={!matches.length} onClick={() => go(-1)}>
-            <MaterialIcon name="keyboard_arrow_up" size={18} />
-          </IconButton>
-        </Tooltip>
-        <Tooltip content={t('dataExplorer.find.next')}>
-          <IconButton size="2" variant="ghost" color="gray" aria-label={t('dataExplorer.find.next')} disabled={!matches.length} onClick={() => go(1)}>
-            <MaterialIcon name="keyboard_arrow_down" size={18} />
-          </IconButton>
-        </Tooltip>
-        {active ? (
-          <Tooltip content={t('dataExplorer.find.clear')}>
-            <IconButton size="2" variant="ghost" color="gray" aria-label={t('dataExplorer.find.clear')} onClick={clear}>
-              <MaterialIcon name="close" size={16} />
-            </IconButton>
-          </Tooltip>
-        ) : null}
+        <IconButton size="md" icon="keyboard_arrow_up" tooltip aria-label={t('dataExplorer.find.previous')} disabled={!matches.length} onClick={() => go(-1)} />
+        <IconButton size="md" icon="keyboard_arrow_down" tooltip aria-label={t('dataExplorer.find.next')} disabled={!matches.length} onClick={() => go(1)} />
+        {active ? <IconButton size="md" icon="close" tooltip aria-label={t('dataExplorer.find.clear')} onClick={clear} /> : null}
       </Flex>
     </Card>
   );

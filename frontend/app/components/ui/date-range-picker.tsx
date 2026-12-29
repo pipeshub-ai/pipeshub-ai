@@ -1,9 +1,11 @@
 'use client';
 
 import React, { useState, useMemo, useEffect } from 'react';
-import { Flex, Box, Text, Button, Popover, IconButton, Tabs } from '@radix-ui/themes';
+import { Flex, Box, Text, Popover, Tabs, TextField } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { FilterChip } from '@/app/components/ui/filter-chip';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { pressable } from '@/app/components/ui/pressable';
 import { useTranslation } from 'react-i18next';
 
 /**
@@ -479,11 +481,9 @@ export function DateRangePicker({
   const fieldClearRow = summaryBelowTrigger && hasSelection && (
     <Flex justify="end" style={{ width: '100%' }}>
       <Button
+        intent="quiet"
+        size="sm"
         type="button"
-        variant="ghost"
-        color="gray"
-        size="1"
-        style={{ cursor: 'pointer' }}
         onClick={(e) => {
           e.stopPropagation();
           handleClear(e);
@@ -495,116 +495,19 @@ export function DateRangePicker({
   );
 
   const triggerToolbar = hasSelection ? (
-    <Flex
-      align="center"
-      style={{
-        height: 28,
-        border: '1px solid var(--gray-a7)',
-        borderRadius: 'var(--radius-2)',
-        backgroundColor: 'var(--gray-a3)',
-        overflow: 'hidden',
-      }}
+    <FilterChip
+      icon={icon}
+      label={label}
+      verb={dateType ? DATE_TYPE_LABELS[dateType].toLocaleLowerCase(locale) : 'on'}
+      clearLabel={t('chat.composerFilters.clearDate')}
+      onClear={handleClear}
     >
-      <Popover.Trigger>
-        {/* A real button, so Tab reaches the set date too. */}
-        <button
-          type="button"
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            height: '100%',
-            padding: 0,
-            border: 'none',
-            background: 'none',
-            font: 'inherit',
-            color: 'inherit',
-            cursor: 'pointer',
-            outlineOffset: -2,
-          }}
-        >
-          {icon && (
-            <Flex
-              align="center"
-              justify="center"
-              style={{
-                padding: '0 0 0 8px',
-                height: '100%',
-              }}
-            >
-              <MaterialIcon name={icon} size={14} color="var(--neutral-11)" />
-            </Flex>
-          )}
-          <Flex
-            align="center"
-            style={{
-              padding: '0 8px',
-              borderRight: '1px solid var(--gray-a7)',
-              height: '100%',
-            }}
-          >
-            <Text size="1" weight="medium" style={{ color: 'var(--neutral-11)', lineHeight: '18px', whiteSpace: 'nowrap' }}>{label}</Text>
-          </Flex>
-          <Flex
-            align="center"
-            style={{
-              padding: '0 8px',
-              borderRight: '1px solid var(--gray-a7)',
-              height: '100%',
-            }}
-          >
-            <Text size="1" style={{ color: 'var(--neutral-11)', fontWeight: 400, lineHeight: '18px', whiteSpace: 'nowrap' }}>
-              {dateType ? DATE_TYPE_LABELS[dateType].toLocaleLowerCase(locale) : 'on'}
-            </Text>
-          </Flex>
-          <Flex
-            align="center"
-            style={{
-              padding: '0 8px',
-              borderRight: '1px solid var(--gray-a7)',
-              height: '100%',
-            }}
-          >
-            <Text size="1" weight="medium" style={{ color: 'var(--neutral-11)', lineHeight: '18px', whiteSpace: 'nowrap' }}>{getDateValue()}</Text>
-          </Flex>
-        </button>
-      </Popover.Trigger>
-      <Flex
-        align="center"
-        justify="center"
-        {...pressable(handleClear)}
-        aria-label={t('chat.composerFilters.clearDate')}
-        style={{
-          padding: '0 4px',
-          height: '100%',
-          cursor: 'pointer',
-        }}
-      >
-        <MaterialIcon name="close" size={14} color="var(--neutral-11)" />
-      </Flex>
-    </Flex>
+      <span className="figures">{getDateValue()}</span>
+    </FilterChip>
   ) : (
     <Popover.Trigger>
-      <Button
-        variant="outline"
-        size="1"
-        radius="medium"
-        color="gray"
-        style={{
-          height: 28,
-          padding: '0 6px 0 10px',
-          gap: 6,
-          cursor: 'pointer',
-          borderRadius: 'var(--radius-2)',
-          border: '1px solid var(--olive-4)',
-          boxShadow: 'none',
-          fontWeight: 400,
-        }}
-      >
-        {icon && (
-          <MaterialIcon name={icon} size={14} color="var(--neutral-11)" />
-        )}
-        <Text size="1" style={{ fontWeight: 400, lineHeight: '18px', color: 'var(--neutral-11)' }}>{label}</Text>
-        <MaterialIcon name="expand_more" size={14} color="var(--neutral-11)" />
+      <Button type="button" intent="secondary" size="sm" icon={icon} iconEnd="expand_more">
+        {label}
       </Button>
     </Popover.Trigger>
   );
@@ -614,40 +517,16 @@ export function DateRangePicker({
       <Popover.Trigger>
         <Button
           type="button"
-          variant="outline"
-          color="gray"
-          size="2"
+          intent="secondary"
+          className="field-trigger"
+          icon={icon}
+          iconEnd="expand_more"
           title={hasSelection ? getFieldTriggerSummary() : label}
           aria-label={hasSelection ? getFieldTriggerSummary() : label}
-          style={{
-            minHeight: 32,
-            width: '100%',
-            minWidth: 0,
-            maxWidth: '100%',
-            gap: 8,
-            cursor: 'pointer',
-            borderRadius: 'var(--radius-2)',
-            justifyContent: 'flex-start',
-            alignItems: 'center',
-          }}
         >
-          {icon && (
-            <MaterialIcon name={icon} size={16} color="var(--slate-11)" style={{ flexShrink: 0 }} />
-          )}
-          <Box style={{ minWidth: 0, flex: 1, overflow: 'hidden', textAlign: 'left' }}>
-            <Text
-              size="2"
-              style={{
-                color: 'var(--gray-12)',
-                display: 'block',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {hasSelection ? getFieldTriggerSummary() : label}
-            </Text>
-          </Box>
+          <Text truncate style={{ flex: 1, textAlign: 'left' }}>
+            {hasSelection ? getFieldTriggerSummary() : label}
+          </Text>
         </Button>
       </Popover.Trigger>
       {summaryBelowTrigger && hasSelection ? fieldClearRow : null}
@@ -663,7 +542,7 @@ export function DateRangePicker({
                 display: 'flex',
                 // The active tab's underline overlaps the list's own by 2px (its negative margin): clip that, so the list never scrolls.
                 overflow: 'hidden',
-                boxShadow: 'inset 0 -2px 0 0 var(--slate-6)',
+                boxShadow: 'inset 0 -1px 0 0 var(--border-default)',
                 marginBottom: '8px',
                 backgroundColor: 'transparent',
               }}
@@ -682,9 +561,9 @@ export function DateRangePicker({
                         ? '2px solid var(--accent-10)'
                         : '2px solid transparent',
                     marginBottom: '-2px',
-                    color: selectedDateType === type ? 'var(--slate-12)' : 'var(--slate-11)',
+                    color: selectedDateType === type ? 'var(--text-primary)' : 'var(--text-secondary)',
                     fontWeight: selectedDateType === type ? '500' : '400',
-                    fontSize: '12px',
+                    fontSize: 'var(--font-size-1)',
                     cursor: 'pointer',
                     minWidth: 0,
                     whiteSpace: 'nowrap',
@@ -707,13 +586,13 @@ export function DateRangePicker({
           style={{
             padding: '8px 16px',
             // Translucent so the popover's frost shows through
-            backgroundColor: 'var(--olive-a3)',
+            backgroundColor: 'var(--fill-ghost-hover)',
             borderRadius: 'var(--radius-2)',
             marginBottom: withTime ? '8px' : '16px',
-            border: '1px solid var(--olive-4)',
+            border: '1px solid var(--border-default)',
           }}
         >
-          <Text size="2" style={{ color: 'var(--slate-11)' }}>
+          <Text size="2" style={{ color: 'var(--text-secondary)' }}>
             {(() => {
               const primary = selectedStart || selectedEnd;
               if (selectedDateType === 'between' && !primary) return 'Start Date - End Date';
@@ -730,7 +609,7 @@ export function DateRangePicker({
               return formatBoundaryForDisplay(primary, withTime);
             })()}
           </Text>
-          <MaterialIcon name="calendar_today" size={20} color="var(--slate-11)" />
+          <MaterialIcon name="calendar_today" size={20} color="var(--text-secondary)" />
         </Flex>
         )}
 
@@ -739,11 +618,12 @@ export function DateRangePicker({
             {selectedDateType === 'between' ? (
               <Flex align="center" gap="3" wrap="wrap">
                 <Flex direction="column" gap="1" style={{ flex: '1 1 120px', minWidth: 0 }}>
-                  <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                  <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                     Start time
                   </Text>
-                  <input
+                  <TextField.Root
                     type="time"
+                    aria-label="Start time"
                     step={60}
                     disabled={!selectedStart}
                     value={parseDateTimeBoundary(selectedStart).time}
@@ -752,24 +632,15 @@ export function DateRangePicker({
                       if (!date) return;
                       setSelectedStart(mergeDateTime(date, e.target.value));
                     }}
-                    style={{
-                      height: 32,
-                      width: '100%',
-                      padding: '4px 8px',
-                      borderRadius: 'var(--radius-2)',
-                      border: '1px solid var(--gray-a5)',
-                      fontSize: 14,
-                      boxSizing: 'border-box',
-                      backgroundColor: 'var(--color-surface)',
-                    }}
                   />
                 </Flex>
                 <Flex direction="column" gap="1" style={{ flex: '1 1 120px', minWidth: 0 }}>
-                  <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                  <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                     End time
                   </Text>
-                  <input
+                  <TextField.Root
                     type="time"
+                    aria-label="End time"
                     step={60}
                     disabled={!selectedEnd}
                     value={parseDateTimeBoundary(selectedEnd).time}
@@ -778,26 +649,17 @@ export function DateRangePicker({
                       if (!date) return;
                       setSelectedEnd(mergeDateTime(date, e.target.value));
                     }}
-                    style={{
-                      height: 32,
-                      width: '100%',
-                      padding: '4px 8px',
-                      borderRadius: 'var(--radius-2)',
-                      border: '1px solid var(--gray-a5)',
-                      fontSize: 14,
-                      boxSizing: 'border-box',
-                      backgroundColor: 'var(--color-surface)',
-                    }}
                   />
                 </Flex>
               </Flex>
             ) : (
               <Flex direction="column" gap="1" style={{ width: '100%' }}>
-                <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                   Time
                 </Text>
-                <input
+                <TextField.Root
                   type="time"
+                  aria-label="Time"
                   step={60}
                   disabled={!(selectedStart || selectedEnd)}
                   value={parseDateTimeBoundary(selectedStart || selectedEnd).time}
@@ -813,16 +675,7 @@ export function DateRangePicker({
                       setSelectedStart(merged);
                     }
                   }}
-                  style={{
-                    height: 32,
-                    maxWidth: 200,
-                    padding: '4px 8px',
-                    borderRadius: 'var(--radius-2)',
-                    border: '1px solid var(--gray-a5)',
-                    fontSize: 14,
-                    boxSizing: 'border-box',
-                    backgroundColor: 'var(--color-surface)',
-                  }}
+                  style={{ maxWidth: 200 }}
                 />
               </Flex>
             )}
@@ -832,37 +685,19 @@ export function DateRangePicker({
         {/* Calendar container */}
         <Box
           style={{
-            backgroundColor: 'var(--olive-a3)',
+            backgroundColor: 'var(--fill-ghost-hover)',
             borderRadius: 'var(--radius-2)',
             padding: '8px',
-            border: '1px solid var(--olive-4)',
+            border: '1px solid var(--border-default)',
           }}
         >
           {/* Month navigation */}
           <Flex align="center" justify="between" style={{ marginBottom: '16px', padding: '4px 8px' }}>
-            <IconButton
-              aria-label={t('common.previousMonth')}
-              variant="outline"
-              size="1"
-              color="gray"
-              onClick={goToPreviousMonth}
-              style={{ cursor: 'pointer' }}
-            >
-              <MaterialIcon name="chevron_left" size={16} color="var(--slate-11)" />
-            </IconButton>
-            <Text size="2" weight="bold" style={{ color: 'var(--slate-12)' }}>
+            <IconButton type="button" icon="chevron_left" aria-label={t('common.previousMonth')} onClick={goToPreviousMonth} />
+            <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
               {MONTHS[currentMonth]} {currentYear}
             </Text>
-            <IconButton
-              aria-label={t('common.nextMonth')}
-              variant="outline"
-              size="1"
-              color="gray"
-              onClick={goToNextMonth}
-              style={{ cursor: 'pointer' }}
-            >
-              <MaterialIcon name="chevron_right" size={16} color="var(--slate-11)" />
-            </IconButton>
+            <IconButton type="button" icon="chevron_right" aria-label={t('common.nextMonth')} onClick={goToNextMonth} />
           </Flex>
 
           {/* Weekday headers */}
@@ -881,7 +716,7 @@ export function DateRangePicker({
                 justify="center"
                 style={{ height: '24px' }}
               >
-                <Text size="2" style={{ color: 'var(--slate-11)' }}>
+                <Text size="2" style={{ color: 'var(--text-secondary)' }}>
                   {day}
                 </Text>
               </Flex>
@@ -896,9 +731,13 @@ export function DateRangePicker({
               gap: '0px',
             }}
           >
-            {calendarDays.map(({ day, isCurrentMonth }, index) => (
+            {calendarDays.map(({ day, isCurrentMonth }, index) => {
+              const selected = isCurrentMonth && isDaySelected(day);
+              const inRange = isCurrentMonth && (isDayInRange(day) || isDayInHoverRange(day));
+              return (
               <Flex
                 key={index}
+                className={isCurrentMonth && !selected && !inRange ? 'hover-fill focus-ring-inset' : 'focus-ring-inset'}
                 direction="column"
                 align="center"
                 justify="center"
@@ -906,7 +745,7 @@ export function DateRangePicker({
                 // A day is a button for the keyboard too: Tab reaches it, Enter or Space picks it.
                 role={isCurrentMonth ? 'button' : undefined}
                 tabIndex={isCurrentMonth && !isBeyondMax(day) ? 0 : undefined}
-                aria-pressed={isCurrentMonth ? isDaySelected(day) : undefined}
+                aria-pressed={isCurrentMonth ? selected : undefined}
                 aria-label={isCurrentMonth ? formatDateForInput(new Date(currentYear, currentMonth, day)) : undefined}
                 onKeyDown={(e) => {
                   if (!isCurrentMonth || (e.key !== 'Enter' && e.key !== ' ')) return;
@@ -923,40 +762,29 @@ export function DateRangePicker({
                   if (hoveredDay) setHoveredDay(null);
                 }}
                 style={{
-                  height: '36px',
-                  width: '36px',
+                  height: 36,
+                  borderRadius: selected || !inRange ? 'var(--radius-2)' : 0,
                   cursor: isCurrentMonth && !isBeyondMax(day) ? 'pointer' : 'default',
                   opacity: !isCurrentMonth ? 0.3 : isBeyondMax(day) ? 0.4 : 1,
-                  backgroundColor: isCurrentMonth && isDaySelected(day)
-                    ? 'var(--accent-5)'
-                    : isCurrentMonth && isDayInRange(day)
-                    ? 'var(--accent-5)'
-                    : isCurrentMonth && isDayInHoverRange(day)
-                    ? 'var(--accent-3)'
-                    : 'transparent',
+                  backgroundColor: selected ? 'var(--accent-9)' : inRange ? 'var(--accent-a4)' : undefined,
+                  color: selected ? 'var(--accent-contrast)' : 'var(--text-primary)',
                 }}
               >
-                <Text
-                  size="2"
-                  style={{
-                    color: 'var(--slate-12)',
-                  }}
-                >
-                  {day}
-                </Text>
+                <Text size="2">{day}</Text>
                 {isToday(day, isCurrentMonth) && (
                   <Box
                     style={{
                       width: '4px',
                       height: '4px',
                       borderRadius: '50%',
-                      backgroundColor: 'var(--accent-5)',
-                      marginTop: '2px',
+                      backgroundColor: 'currentColor',
+                      marginTop: 2,
                     }}
                   />
                 )}
               </Flex>
-            ))}
+              );
+            })}
           </Box>
         </Box>
 
@@ -964,9 +792,7 @@ export function DateRangePicker({
         {!inline && (
         <Flex style={{ padding: '8px 0 0 0' }}>
           <Button
-            variant="solid"
-            size="1"
-            style={{ width: '100%', height: 'var(--space-6)' }}
+            style={{ width: '100%' }}
             disabled={isApplyDisabled}
             onClick={handleApply}
           >
@@ -995,14 +821,8 @@ export function DateRangePicker({
         sideOffset={4}
         container={portalContainer ?? undefined}
         style={{
-          padding: '8px',
-          minWidth: '280px',
-          // Frosted like the action menus (shared frost tokens in globals.css)
-          backgroundColor: 'var(--frost-bg-strong)',
-          backdropFilter: 'var(--frost-filter)',
-          WebkitBackdropFilter: 'var(--frost-filter)',
-          border: '1px solid var(--olive-4)',
-          borderRadius: 'var(--radius-2)',
+          padding: 'var(--space-2)',
+          minWidth: 280,
         }}
       >
         {pickerBody}

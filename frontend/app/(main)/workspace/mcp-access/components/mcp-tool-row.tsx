@@ -2,30 +2,32 @@
 
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Box, Button, Code, Flex, Grid, Switch, Table, Text } from '@radix-ui/themes';
+import { Box, Code, Flex, Grid, Switch, Table, Text } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Card } from '@/app/components/ui/card';
+import { Button } from '@/app/components/ui/button';
+import { Badge } from '@/app/components/ui/badge';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Fold } from '@/app/components/ui/fold';
 import type { McpAccessTool } from '../api';
 import { kindOf, type BlockReason } from '../tool-groups';
 
 const KIND_BADGE = {
-  read: { key: 'workspace.mcpAccess.tools.kinds.readOnly', color: 'gray' },
-  write: { key: 'workspace.mcpAccess.tools.writes', color: 'amber' },
-  change: { key: 'workspace.mcpAccess.tools.kinds.changes', color: 'red' },
+  read: { key: 'workspace.mcpAccess.tools.kinds.readOnly', tone: 'neutral' },
+  write: { key: 'workspace.mcpAccess.tools.writes', tone: 'warning' },
+  change: { key: 'workspace.mcpAccess.tools.kinds.changes', tone: 'danger' },
 } as const;
 
 function DetailBox({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <Flex
-      direction="column"
-      gap="2"
-      style={{ border: '1px solid var(--olive-4)', borderRadius: 'var(--radius-2)', padding: 'var(--space-3)' }}
-    >
-      <Text size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
-        {title}
-      </Text>
-      {children}
-    </Flex>
+    <Card padding="sm">
+      <Flex direction="column" gap="2">
+        <Text size="1" weight="medium" style={{ color: 'var(--text-secondary)' }}>
+          {title}
+        </Text>
+        {children}
+      </Flex>
+    </Card>
   );
 }
 
@@ -64,28 +66,23 @@ export function McpToolRow({
   const hasDetails = tool.description !== undefined;
 
   return (
-    <Box style={{ borderTop: '1px solid var(--olive-3)' }}>
-      <Flex align="center" gap="3" style={{ padding: 'var(--space-2) 0', minHeight: 44 }}>
+    <Box style={{ borderTop: '1px solid var(--border-subtle)' }}>
+      <Flex align="center" gap="3" style={{ padding: 'var(--space-2) 0', minHeight: 40 }}>
         {/* Outside the title's wrapping line, so a long title never leaves it on a line of its own. */}
         {hasDetails && (
-          <Button
-            variant="ghost"
-            color="gray"
-            size="2"
+          <IconButton
             aria-expanded={open}
             aria-controls={detailsId}
             aria-label={t(open ? 'workspace.mcpAccess.tools.hideDetails' : 'workspace.mcpAccess.tools.showDetails', { tool: tool.title })}
             onClick={() => onOpenChange(!open)}
-            style={{ margin: 0, flexShrink: 0, alignSelf: 'flex-start' }}
+            style={{ alignSelf: 'flex-start' }}
           >
-            <span aria-hidden="true" style={{ display: 'inline-flex' }}>
-              <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={18} color="var(--gray-11)" />
-            </span>
-          </Button>
+            <MaterialIcon name="chevron_right" size={18} color="var(--text-secondary)" className="disclosure-chevron" />
+          </IconButton>
         )}
         <Box style={{ flex: 1, minWidth: 0 }}>
           <Flex align="center" gap="2" wrap="wrap">
-            <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+            <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
               {tool.title}
             </Text>
             {tool.title !== tool.name && (
@@ -93,11 +90,9 @@ export function McpToolRow({
                 {tool.name}
               </Code>
             )}
-            <Badge size="1" color={kind.color} variant="soft">
-              {t(kind.key)}
-            </Badge>
+            <Badge tone={kind.tone}>{t(kind.key)}</Badge>
             {tool.hints?.openWorld && (
-              <Badge size="1" color="blue" variant="soft">
+              <Badge tone="info">
                 {t('workspace.mcpAccess.tools.kinds.openWorld')}
               </Badge>
             )}
@@ -106,11 +101,9 @@ export function McpToolRow({
             <Text
               size="1"
               style={{
-                color: 'var(--slate-11)',
+                color: 'var(--text-secondary)',
                 display: 'block',
                 marginTop: 2,
-                lineHeight: '16px',
-                fontWeight: 300,
                 wordBreak: 'break-word',
               }}
             >
@@ -147,28 +140,28 @@ export function McpToolRow({
                   ))}
                 </Flex>
               ) : (
-                <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                   {t('workspace.mcpAccess.tools.details.noScopes')}
                 </Text>
               )}
             </DetailBox>
             <DetailBox title={t('workspace.mcpAccess.tools.details.availability')}>
-              <Text size="1" style={{ color: 'var(--gray-12)', lineHeight: '17px' }}>
+              <Text size="1" style={{ color: 'var(--text-primary)' }}>
                 {availability}
               </Text>
             </DetailBox>
           </Grid>
 
           <Flex direction="column" gap="2">
-            <Text size="1" weight="medium" style={{ color: 'var(--gray-12)' }}>
+            <Text size="1" weight="medium" style={{ color: 'var(--text-primary)' }}>
               {t('workspace.mcpAccess.tools.details.arguments', { n: args.length })}
             </Text>
             {args.length === 0 ? (
-              <Text size="1" style={{ color: 'var(--slate-11)' }}>
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                 {t('workspace.mcpAccess.tools.details.noArguments')}
               </Text>
             ) : (
-              <Box style={{ overflowX: 'auto', border: '1px solid var(--olive-4)', borderRadius: 'var(--radius-2)' }}>
+              <Box style={{ overflowX: 'auto', border: '1px solid var(--border-default)', borderRadius: 'var(--radius-2)' }}>
                 <Table.Root size="1" style={{ minWidth: 520 }}>
                   <Table.Header>
                     <Table.Row>
@@ -196,11 +189,11 @@ export function McpToolRow({
                           </Code>
                         </Table.Cell>
                         <Table.Cell>
-                          <Text size="1" style={{ color: 'var(--gray-12)', lineHeight: '17px' }}>
+                          <Text size="1" style={{ color: 'var(--text-primary)' }}>
                             {arg.description ?? '—'}
                           </Text>
                           {arg.values?.length ? (
-                            <Text size="1" style={{ display: 'block', marginTop: 2, color: 'var(--slate-11)' }}>
+                            <Text size="1" style={{ display: 'block', marginTop: 2, color: 'var(--text-secondary)' }}>
                               {t('workspace.mcpAccess.tools.details.oneOf', { values: arg.values.join(' · ') })}
                             </Text>
                           ) : null}
@@ -215,20 +208,17 @@ export function McpToolRow({
 
           <Flex direction="column" gap="2" align="start">
             <Button
-              size="1"
-              variant="soft"
-              color="gray"
+              intent="secondary"
+              size="sm"
+              icon="smart_toy"
               aria-expanded={showModelText}
               onClick={() => setShowModelText((shown) => !shown)}
             >
-              <span aria-hidden="true" style={{ display: 'inline-flex' }}>
-                <MaterialIcon name="smart_toy" size={14} />
-              </span>
               {t(showModelText ? 'workspace.mcpAccess.tools.details.hideModelText' : 'workspace.mcpAccess.tools.details.modelText')}
             </Button>
-            {showModelText && (
-              <Flex direction="column" gap="1" style={{ width: '100%' }}>
-                <Text size="1" style={{ color: 'var(--slate-11)' }}>
+            <Fold open={showModelText} style={{ width: '100%' }}>
+              <Flex direction="column" gap="1">
+                <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                   {t('workspace.mcpAccess.tools.details.modelTextHint')}
                 </Text>
                 <Box
@@ -237,14 +227,14 @@ export function McpToolRow({
                     margin: 0,
                     padding: 'var(--space-3)',
                     borderRadius: 'var(--radius-2)',
-                    background: 'var(--gray-a2)',
-                    border: '1px solid var(--olive-4)',
+                    background: 'var(--surface-subtle)',
+                    border: '1px solid var(--border-default)',
                     fontFamily: 'var(--code-font-family)',
-                    fontSize: 12,
+                    fontSize: 'var(--font-size-1)',
                     lineHeight: '18px',
                     whiteSpace: 'pre-wrap',
                     wordBreak: 'break-word',
-                    color: 'var(--gray-12)',
+                    color: 'var(--text-primary)',
                     // Some tools tell the model several thousand characters; the row stays readable.
                     maxHeight: 360,
                     overflowY: 'auto',
@@ -253,7 +243,7 @@ export function McpToolRow({
                   <pre tabIndex={0}>{tool.description}</pre>
                 </Box>
               </Flex>
-            )}
+            </Fold>
           </Flex>
         </Flex>
       </Fold>

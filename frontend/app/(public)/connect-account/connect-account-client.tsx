@@ -1,12 +1,10 @@
 'use client';
 
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import NextLink from 'next/link';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Flex, Heading, Text } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { Button } from '@/app/components/ui/button';
+import { StatusPage } from '@/app/components/feedback/status-page';
 import { ConnectorsApi } from '@/app/(main)/workspace/connectors/api';
 import type { UserAccessLinkInfo } from '@/app/(main)/workspace/connectors/types';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
@@ -30,17 +28,10 @@ function failedView(e: unknown, expiredOn400: boolean): View {
   return { kind: 'error', reason: getUserFacingErrorMessage(e, '') || null };
 }
 
-const shellStyle = {
-  minHeight: '100vh',
-  width: '100%',
-  padding: 'var(--space-5)',
-  background: 'linear-gradient(180deg, var(--olive-2) 0%, var(--olive-1) 100%)',
-} as const;
-
 function OpenAppButton({ href }: { href: string }) {
   const { t } = useTranslation();
   return (
-    <Button asChild size="2" variant="outline" color="gray" style={{ minHeight: 44 }}>
+    <Button intent="secondary" asChild>
       <NextLink href={href}>{t('workspace.connectors.userAccess.link.openApp')}</NextLink>
     </Button>
   );
@@ -127,104 +118,84 @@ export function ConnectAccountClient() {
     }
   };
 
-  let body: ReactNode;
+  const forEmail = (info: UserAccessLinkInfo) =>
+    t('workspace.connectors.userAccess.link.forEmail', { email: info.email });
+
   switch (view.kind) {
     case 'loading':
-      body = (
-        <Flex direction="column" align="center" gap="4">
-          <Box style={{ width: 48, height: 48 }}>
-            <LottieLoader variant="still" size={48} />
-          </Box>
-          <Text size="3" color="gray">
-            {t('workspace.connectors.userAccess.link.loading')}
-          </Text>
-        </Flex>
-      );
-      break;
+      return <StatusPage loading title={t('workspace.connectors.userAccess.link.loading')} />;
     case 'ready': {
       const { info } = view;
       const source = info.sourceType || info.connectorName;
-      body = (
-        <Flex direction="column" align="center" gap="4">
-          <Heading as="h1" size="5" weight="medium">
-            {t('workspace.connectors.userAccess.link.title', { source })}
-          </Heading>
-          <Text size="3" color="gray" style={{ overflowWrap: 'anywhere' }}>
-            {t('workspace.connectors.userAccess.link.forEmail', { email: info.email })}
-          </Text>
-          {info.connected ? (
-            <>
-              <Text size="3">{t('workspace.connectors.userAccess.link.alreadyConnected', { source })}</Text>
-              <OpenAppButton href="/" />
-            </>
-          ) : info.signInAvailable ? (
-            <>
-              <Text size="2" color="gray">
-                {t('workspace.connectors.userAccess.connectDialog.signInHint', { source })}
-              </Text>
-              <LoadingButton size="3" style={{ minHeight: 44 }} loading={busy} onClick={() => void proceed()}>
+      const canSignIn = !info.connected && info.signInAvailable;
+      return (
+        <StatusPage
+          icon={info.connected ? 'check' : 'link'}
+          tone={info.connected ? 'success' : 'neutral'}
+          title={t('workspace.connectors.userAccess.link.title', { source })}
+          action={
+            canSignIn ? (
+              <Button size="lg" loading={busy} onClick={() => void proceed()}>
                 {t('workspace.connectors.userAccess.link.continue', { source })}
-              </LoadingButton>
-            </>
-          ) : (
-            <>
-              <Text size="3">{t('workspace.connectors.userAccess.link.noSignIn')}</Text>
+              </Button>
+            ) : (
               <OpenAppButton href="/" />
-            </>
-          )}
-        </Flex>
+            )
+          }
+        >
+          <p style={{ margin: 0 }}>{forEmail(info)}</p>
+          <p style={{ margin: 'var(--space-3) 0 0' }}>
+            {info.connected
+              ? t('workspace.connectors.userAccess.link.alreadyConnected', { source })
+              : canSignIn
+                ? t('workspace.connectors.userAccess.connectDialog.signInHint', { source })
+                : t('workspace.connectors.userAccess.link.noSignIn')}
+          </p>
+        </StatusPage>
       );
-      break;
     }
     case 'confirmOptOut':
-      body = (
-        <Flex direction="column" align="center" gap="4">
-          <Heading as="h1" size="5" weight="medium">
-            {t('workspace.connectors.userAccess.link.confirmOptOut', { name: view.info.connectorName })}
-          </Heading>
-          <Text size="3" color="gray" style={{ overflowWrap: 'anywhere' }}>
-            {t('workspace.connectors.userAccess.link.forEmail', { email: view.info.email })}
-          </Text>
-          <LoadingButton size="3" style={{ minHeight: 44 }} loading={busy} onClick={() => void optOut()}>
-            {t('workspace.connectors.userAccess.link.stopReminders')}
-          </LoadingButton>
-        </Flex>
+      return (
+        <StatusPage
+          icon="notifications_off"
+          title={t('workspace.connectors.userAccess.link.confirmOptOut', { name: view.info.connectorName })}
+          action={
+            <Button size="lg" loading={busy} onClick={() => void optOut()}>
+              {t('workspace.connectors.userAccess.link.stopReminders')}
+            </Button>
+          }
+        >
+          {forEmail(view.info)}
+        </StatusPage>
       );
-      break;
     case 'optedOut':
-      body = (
-        <Flex direction="column" align="center" gap="4">
-          <MaterialIcon name="notifications_off" size={24} color="var(--accent-11)" />
-          <Text size="3">{t('workspace.connectors.userAccess.link.optedOut')}</Text>
-          <OpenAppButton href="/" />
-        </Flex>
+      return (
+        <StatusPage
+          icon="notifications_off"
+          tone="success"
+          title={t('workspace.connectors.userAccess.link.optedOut')}
+          action={<OpenAppButton href="/" />}
+        />
       );
-      break;
     case 'expired':
-      body = (
-        <Flex direction="column" align="center" gap="4">
-          <MaterialIcon name="link_off" size={24} color="var(--gray-11)" />
-          <Text size="3">{t('workspace.connectors.userAccess.link.expired')}</Text>
-          <OpenAppButton href="/" />
-        </Flex>
+      return (
+        <StatusPage
+          icon="link_off"
+          title={t('workspace.connectors.userAccess.link.expired')}
+          action={<OpenAppButton href="/" />}
+        />
       );
-      break;
     default:
-      body = (
-        <Flex direction="column" align="center" gap="4">
-          <MaterialIcon name="error_outline" size={24} color="var(--red-11)" />
-          <Text size="3">
-            {view.kind === 'rateLimited'
+      return (
+        <StatusPage
+          icon="error_outline"
+          tone="danger"
+          title={
+            view.kind === 'rateLimited'
               ? t('workspace.connectors.userAccess.link.rateLimited')
-              : (view.kind === 'error' && view.reason) || t('workspace.connectors.userAccess.link.error')}
-          </Text>
-        </Flex>
+              : (view.kind === 'error' && view.reason) || t('workspace.connectors.userAccess.link.error')
+          }
+        />
       );
   }
-
-  return (
-    <Flex align="center" justify="center" style={shellStyle}>
-      <Box style={{ width: '100%', maxWidth: 432, textAlign: 'center' }}>{body}</Box>
-    </Flex>
-  );
 }

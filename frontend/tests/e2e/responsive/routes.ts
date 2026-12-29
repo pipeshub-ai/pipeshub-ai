@@ -147,6 +147,12 @@ const NO_AGENT = (seed: SeedIds) => (seed.agentId ? undefined : 'no AI model on 
 const NO_MCP_SERVER = (seed: SeedIds) => (seed.mcpServerId ? undefined : 'the API did not create the audit MCP server');
 const KB_COLLECTION = (s: SeedIds) => `/knowledge-base/?nodeType=app&nodeId=${s.kbId}`;
 
+/** Opens the audit server's own page, then its actions menu. */
+async function openMcpServerMenu(page: Page): Promise<void> {
+  await page.getByText(SEED_MCP_SERVER_NAME, { exact: true }).first().click({ timeout: ACTION_TIMEOUT });
+  await page.getByRole('button', { name: 'More actions' }).click({ timeout: ACTION_TIMEOUT });
+}
+
 /** Opens the knowledge base "New" menu (phones label the icon button without its icon name). */
 async function openKbNewMenu(page: Page): Promise<void> {
   await page.getByRole('button', { name: /^(add )?New$/ }).click({ timeout: ACTION_TIMEOUT });
@@ -432,8 +438,8 @@ export const ROUTES: AuditRoute[] = [
     path: '/workspace/mcp-servers/team/',
     skip: NO_MCP_SERVER,
     action: async (page) => {
-      const card = page.locator('div').filter({ hasText: SEED_MCP_SERVER_NAME }).filter({ has: page.getByRole('button', { name: 'Delete', exact: true }) }).last();
-      await card.getByRole('button', { name: 'Delete', exact: true }).click({ timeout: ACTION_TIMEOUT });
+      await openMcpServerMenu(page);
+      await page.getByRole('menuitem', { name: /Delete/ }).click({ timeout: ACTION_TIMEOUT });
       await page.getByRole('alertdialog').or(page.getByRole('dialog')).filter({ visible: true }).first().waitFor({ timeout: ACTION_TIMEOUT });
     },
   },
@@ -508,9 +514,7 @@ export const ROUTES: AuditRoute[] = [
     path: '/workspace/mcp-servers/team/',
     skip: NO_MCP_SERVER,
     action: async (page) => {
-      const card = page.locator('div').filter({ hasText: SEED_MCP_SERVER_NAME }).filter({ has: page.getByRole('button', { name: 'Manage', exact: true }) }).last();
-      await card.getByRole('button', { name: 'Manage', exact: true }).click({ timeout: ACTION_TIMEOUT });
-      await page.getByRole('button', { name: 'More actions' }).click({ timeout: ACTION_TIMEOUT });
+      await openMcpServerMenu(page);
       await page.getByRole('menu').filter({ visible: true }).first().waitFor({ timeout: ACTION_TIMEOUT });
     },
   },
@@ -532,7 +536,7 @@ export const ROUTES: AuditRoute[] = [
     path: RICH_CHAT,
     setup: mockRichChat,
     action: async (page) => {
-      await page.getByTitle('Expand diagram').first().waitFor({ state: 'attached', timeout: ACTION_TIMEOUT });
+      await page.getByRole('button', { name: 'Expand diagram' }).first().waitFor({ state: 'attached', timeout: ACTION_TIMEOUT });
     },
   },
   {
@@ -540,7 +544,7 @@ export const ROUTES: AuditRoute[] = [
     path: RICH_CHAT,
     setup: mockRichChat,
     action: async (page) => {
-      await page.getByTitle('Expand diagram').first().click({ timeout: ACTION_TIMEOUT });
+      await page.getByRole('button', { name: 'Expand diagram' }).first().click({ timeout: ACTION_TIMEOUT });
       await page.getByRole('dialog').filter({ visible: true }).first().waitFor({ timeout: ACTION_TIMEOUT });
     },
   },
@@ -549,7 +553,7 @@ export const ROUTES: AuditRoute[] = [
     path: RICH_CHAT,
     setup: mockRichChat,
     action: async (page) => {
-      await page.getByTitle('Expand table').first().click({ timeout: ACTION_TIMEOUT });
+      await page.getByRole('button', { name: 'Expand table' }).first().click({ timeout: ACTION_TIMEOUT });
       await page.getByRole('dialog').filter({ visible: true }).first().waitFor({ timeout: ACTION_TIMEOUT });
     },
   },

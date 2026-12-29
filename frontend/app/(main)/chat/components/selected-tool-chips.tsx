@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useMemo } from 'react';
-import { Flex, IconButton, Popover, Text } from '@radix-ui/themes';
+import { Flex, Popover, Text } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { McpMark } from '@/app/components/ui/mcp-mark';
@@ -123,9 +124,9 @@ export function ToolGroupIcon({
       }}
     >
       {group.isMcp ? (
-        <McpMark size={size} color="var(--slate-12)" />
+        <McpMark size={size} color="var(--text-primary)" />
       ) : (
-        <MaterialIcon name="bolt" size={size} color="var(--slate-12)" />
+        <MaterialIcon name="bolt" size={size} color="var(--text-primary)" />
       )}
       <span
         aria-hidden
@@ -136,7 +137,7 @@ export function ToolGroupIcon({
           width: badge,
           height: badge,
           borderRadius: 999,
-          background: 'var(--olive-1)',
+          background: 'var(--surface-raised)',
           boxShadow: '0 0 0 1px var(--olive-3)',
           display: 'inline-flex',
           alignItems: 'center',
@@ -208,19 +209,15 @@ function ToolGroupChip({
         <Popover.Root>
           <Popover.Trigger>
             <IconButton
-              variant="ghost"
-              size="1"
-              color="gray"
               aria-label={t('chat.selectedTools.show', { name: label })}
-              style={{ margin: 0, flexShrink: 0, cursor: 'pointer' }}
             >
-              <MaterialIcon name="expand_more" size={16} color="var(--slate-11)" />
+              <MaterialIcon name="expand_more" size={16} color="var(--text-secondary)" />
             </IconButton>
           </Popover.Trigger>
           <Popover.Content size="1" style={{ maxWidth: 320, maxHeight: 280, overflowY: 'auto' }}>
             <Flex direction="column" gap="1">
               {group.tools.map((tool) => (
-                <Text key={tool.key} size="1" style={{ color: 'var(--slate-12)' }}>
+                <Text key={tool.key} size="1" style={{ color: 'var(--text-primary)' }}>
                   {tool.label}
                 </Text>
               ))}

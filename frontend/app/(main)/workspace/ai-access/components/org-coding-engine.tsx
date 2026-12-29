@@ -1,12 +1,13 @@
 'use client';
 
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Flex, Switch, Text } from '@radix-ui/themes';
+import { Flex } from '@radix-ui/themes';
 import { useToastStore } from '@/lib/store/toast-store';
 import { ModelAccountsApi, isAccountsError, toAccountsError } from '../../ai-accounts/api';
 import { failureText } from '../../ai-accounts/failure-text';
 import { SettingsSection } from '../../components/settings-section';
+import { SwitchRow } from '../../components/settings-row';
 import { CodingEngineSelect } from '../../ai-accounts/components/coding-engine-select';
 import { EngineIsolationNotice } from '../../ai-accounts/components/engine-isolation-notice';
 import { LoadState, type Load } from '../../ai-accounts/components/load-state';
@@ -145,44 +146,15 @@ export function OrgCodingEngine() {
           audience="admin"
           setup={view.setup ? 'checklist' : undefined}
         />
-        <AutoRouteSwitch checked={view.autoRoute} disabled={saving} error={routeError} onChange={(on) => void route(on)} />
+        <SwitchRow
+          label={t(`${K}.autoRoute.label`)}
+          description={routeError ? <span style={{ color: 'var(--red-11)' }}>{routeError}</span> : t(`${K}.autoRoute.helper`)}
+          checked={view.autoRoute}
+          disabled={saving}
+          onChange={(on) => void route(on)}
+          data-testid="org-auto-route"
+        />
       </SettingsSection>
-    </Flex>
-  );
-}
-
-/** DEEPROUTE: "Hand long work to the coding engine", the org's switch (on by default). */
-export function AutoRouteSwitch({
-  checked,
-  disabled,
-  error,
-  onChange,
-}: {
-  checked: boolean;
-  disabled: boolean;
-  error: string | null;
-  onChange: (on: boolean) => void;
-}) {
-  const { t } = useTranslation();
-  const id = useId();
-  return (
-    <Flex align="center" justify="between" gap="6" style={{ minHeight: 44 }}>
-      <Box style={{ flex: 1, minWidth: 0 }}>
-        <Text as="label" htmlFor={id} size="2" weight="medium">
-          {t(`${K}.autoRoute.label`)}
-        </Text>
-        <Text id={`${id}-help`} as="p" size="1" style={{ color: error ? 'var(--red-11)' : 'var(--slate-11)' }}>
-          {error ?? t(`${K}.autoRoute.helper`)}
-        </Text>
-      </Box>
-      <Switch
-        id={id}
-        aria-describedby={`${id}-help`}
-        checked={checked}
-        disabled={disabled}
-        onCheckedChange={onChange}
-        data-testid="org-auto-route"
-      />
     </Flex>
   );
 }

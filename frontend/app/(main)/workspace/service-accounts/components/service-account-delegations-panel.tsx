@@ -1,26 +1,22 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  Badge,
-  Box,
-  Button,
-  Flex,
-  IconButton,
-  Text,
-} from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Badge, type BadgeProps } from '@/app/components/ui/badge';
+import { Card } from '@/app/components/ui/card';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { ConfirmationDialog, FormField, FormFieldTextField, WorkspaceRightPanel } from '../../components';
 import { useToastStore } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { DelegationsApi } from '../api';
 import type { Delegation, DelegationEvent, ServiceAccount } from '../types';
 
 const MONO: React.CSSProperties = {
-  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+  fontFamily: 'var(--code-font-family)',
   wordBreak: 'break-all',
 };
 
@@ -36,14 +32,11 @@ const OUTCOME_LABEL: Record<DelegationEvent['outcome'], string> = {
   revoked: 'workspace.serviceAccounts.delegations.outcomeRevoked',
 };
 
-const OUTCOME_COLOUR: Record<
-  DelegationEvent['outcome'],
-  'green' | 'red' | 'blue' | 'gray'
-> = {
-  issued: 'green',
-  refused: 'red',
-  granted: 'blue',
-  revoked: 'gray',
+const OUTCOME_TONE: Record<DelegationEvent['outcome'], BadgeProps['tone']> = {
+  issued: 'success',
+  refused: 'danger',
+  granted: 'info',
+  revoked: 'neutral',
 };
 
 /** How many log entries the panel shows. Enough to spot a pattern. */
@@ -90,7 +83,6 @@ export function ServiceAccountDelegationsPanel({
 }: ServiceAccountDelegationsPanelProps) {
   const { t, i18n } = useTranslation();
   const addToast = useToastStore((s) => s.addToast);
-  const isMobile = useIsMobile();
 
   const [delegations, setDelegations] = useState<Delegation[]>([]);
   const [events, setEvents] = useState<DelegationEvent[]>([]);
@@ -248,17 +240,17 @@ export function ServiceAccountDelegationsPanel({
       >
         <Flex direction="column" gap="3">
           {account && (
-            <Text size="1" style={{ color: 'var(--slate-11)', ...MONO }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)', ...MONO }}>
               {account.email}
             </Text>
           )}
           <Text size="2" weight="medium">
             {t('workspace.serviceAccounts.delegations.unavailableTitle')}
           </Text>
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {t('workspace.serviceAccounts.delegations.unavailableBody')}
           </Text>
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {t('workspace.serviceAccounts.delegations.unavailableAvailableHere')}
           </Text>
         </Flex>
@@ -280,69 +272,62 @@ export function ServiceAccountDelegationsPanel({
     >
       <Flex direction="column" gap="4">
         {account && (
-          <Text size="1" style={{ color: 'var(--slate-11)', ...MONO }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)', ...MONO }}>
             {account.email}
           </Text>
         )}
 
-        <Text size="1" style={{ color: 'var(--slate-11)' }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
           {t('workspace.serviceAccounts.delegations.explainer')}
         </Text>
 
         {/* Grant */}
-        <Flex
-          direction="column"
-          gap="3"
-          style={{
-            border: '1px solid var(--olive-3)',
-            borderRadius: 'var(--radius-2)',
-            padding: 'var(--space-3)',
-          }}
-        >
-          <Text size="2" weight="medium">
-            {t('workspace.serviceAccounts.delegations.addTitle')}
-          </Text>
-          <FormField
-            label={t('workspace.serviceAccounts.delegations.subjectLabel')}
-            required
-          >
-            <FormFieldTextField
-              value={subject}
-              placeholder={t(
-                'workspace.serviceAccounts.delegations.subjectPlaceholder'
-              )}
-              onChange={(e) => setSubject(e.target.value)}
-            />
-            <Text size="1" style={{ color: 'var(--slate-11)' }}>
-              {t('workspace.serviceAccounts.delegations.subjectHelp')}
+        <Card>
+          <Flex direction="column" gap="3">
+            <Text size="2" weight="medium">
+              {t('workspace.serviceAccounts.delegations.addTitle')}
             </Text>
-          </FormField>
-          <FormField
-            label={t('workspace.serviceAccounts.delegations.reasonLabel')}
-            optional
-          >
-            <FormFieldTextField
-              value={reason}
-              placeholder={t(
-                'workspace.serviceAccounts.delegations.reasonPlaceholder'
-              )}
-              onChange={(e) => setReason(e.target.value)}
-            />
-            <Text size="1" style={{ color: 'var(--slate-11)' }}>
-              {t('workspace.serviceAccounts.delegations.reasonHelp')}
-            </Text>
-          </FormField>
-          <Flex justify="end">
-            <Button
-              size="2"
-              disabled={subject.trim() === '' || isGranting}
-              onClick={() => void grant()}
-              style={{ cursor: 'pointer' }}
+            <FormField
+              label={t('workspace.serviceAccounts.delegations.subjectLabel')}
+              required
             >
-              {t('workspace.serviceAccounts.delegations.addConfirm')}
-            </Button>
+              <FormFieldTextField
+                value={subject}
+                placeholder={t(
+                  'workspace.serviceAccounts.delegations.subjectPlaceholder'
+                )}
+                onChange={(e) => setSubject(e.target.value)}
+              />
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
+                {t('workspace.serviceAccounts.delegations.subjectHelp')}
+              </Text>
+            </FormField>
+            <FormField
+              label={t('workspace.serviceAccounts.delegations.reasonLabel')}
+              optional
+            >
+              <FormFieldTextField
+                value={reason}
+                placeholder={t(
+                  'workspace.serviceAccounts.delegations.reasonPlaceholder'
+                )}
+                onChange={(e) => setReason(e.target.value)}
+              />
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
+                {t('workspace.serviceAccounts.delegations.reasonHelp')}
+              </Text>
+            </FormField>
+            <Flex justify="end">
+              <Button
+                disabled={subject.trim() === ''}
+                loading={isGranting}
+                onClick={() => void grant()}
+              >
+                {t('workspace.serviceAccounts.delegations.addConfirm')}
+              </Button>
+            </Flex>
           </Flex>
-        </Flex>
+        </Card>
 
         {/* Allow-list */}
         <Flex direction="column" gap="2">
@@ -352,64 +337,51 @@ export function ServiceAccountDelegationsPanel({
           {isLoading && delegations.length === 0 ? (
             <ListSkeleton variant="two-line" count={2} statusLabel={t('workspace.serviceAccounts.delegations.loading')} />
           ) : delegations.length === 0 ? (
-            <Text size="1" style={{ color: 'var(--slate-11)' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
               {t('workspace.serviceAccounts.delegations.none')}
             </Text>
           ) : (
             delegations.map((delegation) => (
-              <Flex
-                key={delegation.id}
-                align="center"
-                gap="2"
-                style={{
-                  border: '1px solid var(--olive-3)',
-                  borderRadius: 'var(--radius-2)',
-                  padding: 'var(--space-2) var(--space-3)',
-                }}
-              >
-                <Flex direction="column" gap="1" style={{ flex: 1, minWidth: 0 }}>
-                  <Flex align="center" gap="2">
-                    <Text size="2">
-                      {delegation.subjectFullName ??
-                        delegation.subjectEmail ??
-                        delegation.subjectUserId}
-                    </Text>
-                    {delegation.inactive && (
-                      <Badge color="amber" size="1">
-                        {t('workspace.serviceAccounts.delegations.inactive')}
-                      </Badge>
+              <Card key={delegation.id} padding="sm">
+                <Flex align="center" gap="2">
+                  <Flex direction="column" gap="1" style={{ flex: 1, minWidth: 0 }}>
+                    <Flex align="center" gap="2">
+                      <Text size="2">
+                        {delegation.subjectFullName ??
+                          delegation.subjectEmail ??
+                          delegation.subjectUserId}
+                      </Text>
+                      {delegation.inactive && (
+                        <Badge tone="warning">
+                          {t('workspace.serviceAccounts.delegations.inactive')}
+                        </Badge>
+                      )}
+                    </Flex>
+                    {delegation.subjectEmail && (
+                      <Text size="1" style={{ color: 'var(--text-secondary)', ...MONO }}>
+                        {delegation.subjectEmail}
+                      </Text>
+                    )}
+                    {delegation.inactiveReason && (
+                      <Text size="1" style={{ color: 'var(--amber-11)' }}>
+                        {delegation.inactiveReason}
+                      </Text>
+                    )}
+                    {delegation.reason && (
+                      <Text size="1" style={{ color: 'var(--text-secondary)' }}>
+                        {delegation.reason}
+                      </Text>
                     )}
                   </Flex>
-                  {delegation.subjectEmail && (
-                    <Text size="1" style={{ color: 'var(--slate-11)', ...MONO }}>
-                      {delegation.subjectEmail}
-                    </Text>
-                  )}
-                  {delegation.inactiveReason && (
-                    <Text size="1" style={{ color: 'var(--amber-11)' }}>
-                      {delegation.inactiveReason}
-                    </Text>
-                  )}
-                  {delegation.reason && (
-                    <Text size="1" style={{ color: 'var(--slate-11)' }}>
-                      {delegation.reason}
-                    </Text>
-                  )}
+                  <IconButton
+                    intent="dangerGhost"
+                    size="md"
+                    icon="delete"
+                    aria-label={t('workspace.serviceAccounts.delegations.revoke')}
+                    onClick={() => setRevokeTarget(delegation)}
+                  />
                 </Flex>
-                <IconButton
-                  size="2"
-                  variant="ghost"
-                  color="red"
-                  style={{
-                    cursor: 'pointer',
-                    ...(isMobile ? { minWidth: 44, minHeight: 44 } : null),
-                  }}
-                  aria-label={t('workspace.serviceAccounts.delegations.revoke')}
-                  onClick={() => setRevokeTarget(delegation)}
-                >
-                  <MaterialIcon name="delete" size={16} />
-                </IconButton>
-              </Flex>
+              </Card>
             ))
           )}
         </Flex>
@@ -419,11 +391,11 @@ export function ServiceAccountDelegationsPanel({
           <Text size="2" weight="medium">
             {t('workspace.serviceAccounts.delegations.logTitle')}
           </Text>
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {t('workspace.serviceAccounts.delegations.logHelp')}
           </Text>
           {events.length === 0 ? (
-            <Text size="1" style={{ color: 'var(--slate-11)' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
               {t('workspace.serviceAccounts.delegations.logNone')}
             </Text>
           ) : (
@@ -435,10 +407,10 @@ export function ServiceAccountDelegationsPanel({
                   gap="2"
                   style={{
                     padding: 'var(--space-2) 0',
-                    borderBottom: '1px solid var(--olive-3)',
+                    borderBottom: '1px solid var(--border-subtle)',
                   }}
                 >
-                  <Badge color={OUTCOME_COLOUR[event.outcome]} size="1">
+                  <Badge tone={OUTCOME_TONE[event.outcome]}>
                     {t(OUTCOME_LABEL[event.outcome])}
                   </Badge>
                   <Flex direction="column" style={{ flex: 1, minWidth: 0 }}>
@@ -446,24 +418,24 @@ export function ServiceAccountDelegationsPanel({
                       {event.subjectEmail ?? event.requestedSubject}
                     </Text>
                     {event.refusedReason && (
-                      <Text size="1" style={{ color: 'var(--slate-11)', ...MONO }}>
+                      <Text size="1" style={{ color: 'var(--text-secondary)', ...MONO }}>
                         {event.refusedReason}
                       </Text>
                     )}
                     {event.actedByEmail && (
-                      <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                      <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                         {t('workspace.serviceAccounts.delegations.byAdmin', {
                           admin: event.actedByEmail,
                         })}
                       </Text>
                     )}
                     {event.note && (
-                      <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                      <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                         {event.note}
                       </Text>
                     )}
                   </Flex>
-                  <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                  <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                     {formatWhen(event.createdAt, i18n.language)}
                   </Text>
                 </Flex>

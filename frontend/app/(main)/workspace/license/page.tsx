@@ -3,17 +3,20 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
-import { Badge, Box, Button, Callout, Flex, Heading, Link, Text, TextArea } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Box, Flex, Link, Text, TextArea } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Notice } from '@/app/components/ui/notice';
+import { Button } from '@/app/components/ui/button';
 import { useToastStore } from '@/lib/store/toast-store';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
+import { SettingsPageHeader } from '@/app/(main)/workspace/components/settings-page-header';
 import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
 import { LicenseApi, licenseErrorReason } from './api';
 import type { InstallResult, LicenseStatusView, LicenseView, UnpaidSeats } from './types';
 import { BuyFlow, CheckoutReturn, DevelopmentFlow, SubscriptionPanel, TrialFlow, type RefusedSeats, type SubscriptionState } from './procurement-flows';
-import { installErrorMessage, SALES_EMAIL, STATUS_COLOR, statusLabel, typeLabel, upgradeGraceEnd } from './license-text';
+import { installErrorMessage, SALES_EMAIL, STATUS_TONE, statusLabel, typeLabel, upgradeGraceEnd } from './license-text';
 import { ShimmerBar, SrLabel } from '@/app/components/data-display/page-skeletons';
 
 /** Where an admin asks for more time on a key: sales can issue one for any term. */
@@ -21,8 +24,8 @@ import { ShimmerBar, SrLabel } from '@/app/components/data-display/page-skeleton
 function Detail({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <Flex justify="between" gap="3" wrap="wrap">
-      <Text size="2" style={{ color: 'var(--slate-11)' }}>{label}</Text>
-      <Text as="div" size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>{children}</Text>
+      <Text size="2" style={{ color: 'var(--text-secondary)' }}>{label}</Text>
+      <Text as="div" size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>{children}</Text>
     </Flex>
   );
 }
@@ -34,7 +37,7 @@ function LicenseDetails({ view, license, pending = false }: { view: LicenseStatu
   return (
     <>
       {pending && (
-        <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+        <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
           {t('workspace.license.startsOn', { date: date(license.startDate) })}
         </Text>
       )}
@@ -42,7 +45,7 @@ function LicenseDetails({ view, license, pending = false }: { view: LicenseStatu
         <Flex gap="2" align="center" wrap="wrap" justify="end">
           {typeLabel(t, license.type)}
           {license.notForProduction && (
-            <Badge color="amber" variant="soft">{t('workspace.license.notForProduction')}</Badge>
+            <Badge tone="warning">{t('workspace.license.notForProduction')}</Badge>
           )}
         </Flex>
       </Detail>
@@ -182,20 +185,13 @@ export default function LicensePage() {
   if (!view && !loadFailed) {
     return (
       <Box style={{ height: '100%', overflowY: 'auto' }}>
-        <SettingsPageContainer maxWidth={760}>
+        <SettingsPageContainer>
+          <SettingsPageHeader title={t('workspace.license.title')} subtitle={t('workspace.license.subtitle')} />
           {/* aria-busy with a plain label, not role="status": the checkout notice below is the page's status. */}
           <Flex direction="column" gap="5" aria-busy="true" style={{ position: 'relative' }}>
             <SrLabel />
-            <Box>
-              <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
-                {t('workspace.license.title')}
-              </Heading>
-              <Text size="2" style={{ color: 'var(--slate-11)', marginTop: 'var(--space-1)', display: 'block' }}>
-                {t('workspace.license.subtitle')}
-              </Text>
-            </Box>
-            <ShimmerBar width="100%" height={160} radius="var(--radius-2)" />
-            <ShimmerBar width="100%" height={120} radius="var(--radius-2)" delay={100} />
+            <ShimmerBar width="100%" height={160} radius="var(--radius-4)" />
+            <ShimmerBar width="100%" height={120} radius="var(--radius-4)" delay={100} />
           </Flex>
         </SettingsPageContainer>
       </Box>
@@ -226,44 +222,32 @@ export default function LicensePage() {
 
   return (
     <Box style={{ height: '100%', overflowY: 'auto' }}>
-      <SettingsPageContainer maxWidth={760}>
+      <SettingsPageContainer>
+        <SettingsPageHeader title={t('workspace.license.title')} subtitle={t('workspace.license.subtitle')} />
         <Flex direction="column" gap="5">
-          <Box>
-            <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
-              {t('workspace.license.title')}
-            </Heading>
-            <Text size="2" style={{ color: 'var(--slate-11)', marginTop: 'var(--space-1)', display: 'block' }}>
-              {t('workspace.license.subtitle')}
-            </Text>
-          </Box>
-
           {loadFailed && (
-            <Callout.Root color="red">
-              <Callout.Text>
-                <Flex as="span" align="center" justify="between" gap="3" wrap="wrap">
-                  {t('workspace.license.loadFailed')}
-                  <Button size="1" variant="soft" color="gray" onClick={() => void load()}>
-                    {t('action.tryAgain')}
-                  </Button>
-                </Flex>
-              </Callout.Text>
-            </Callout.Root>
+            <Notice
+              tone="danger"
+              action={
+                <Button intent="secondary" size="sm" onClick={() => void load()}>
+                  {t('action.tryAgain')}
+                </Button>
+              }
+            >
+              {t('workspace.license.loadFailed')}
+            </Notice>
           )}
 
           {graceEnd && (
-            <Callout.Root color="amber">
-              <Callout.Icon><MaterialIcon name="schedule" size={16} /></Callout.Icon>
-              <Callout.Text>{t('workspace.license.upgradeGrace', { date: date(graceEnd) })}</Callout.Text>
-            </Callout.Root>
+            <Notice tone="warning" icon="schedule">
+              {t('workspace.license.upgradeGrace', { date: date(graceEnd) })}
+            </Notice>
           )}
 
           {syncOff && (noKey || keyLacksSync) && (
-            <Callout.Root color="red">
-              <Callout.Icon><MaterialIcon name="lock" size={16} /></Callout.Icon>
-              <Callout.Text>
-                {noKey ? t('workspace.license.permissionSyncOff') : t('workspace.license.keyLacksPermissionSync')}
-              </Callout.Text>
-            </Callout.Root>
+            <Notice tone="danger" icon="lock">
+              {noKey ? t('workspace.license.permissionSyncOff') : t('workspace.license.keyLacksPermissionSync')}
+            </Notice>
           )}
 
           <CheckoutReturn onInstalled={installed} />
@@ -274,9 +258,9 @@ export default function LicensePage() {
               rightAction={
                 // The key itself is still active, but over its seats for too long nothing it pays for works.
                 view.seatLimit?.refusing ? (
-                  <Badge color="red" variant="soft">{t('workspace.license.status.overSeats')}</Badge>
+                  <Badge tone="danger" size="md">{t('workspace.license.status.overSeats')}</Badge>
                 ) : (
-                  <Badge color={STATUS_COLOR[status] ?? 'gray'} variant="soft">
+                  <Badge tone={STATUS_TONE[status] ?? 'neutral'} size="md">
                     {statusLabel(t, status)}
                   </Badge>
                 )
@@ -298,7 +282,7 @@ export default function LicensePage() {
                 </Detail>
               )}
               {(status === 'expiring' || status === 'grace' || status === 'expired') && (
-                <Text size="2" style={{ color: 'var(--slate-11)' }}>
+                <Text size="2" style={{ color: 'var(--text-secondary)' }}>
                   <Trans
                     i18nKey="workspace.license.needMoreTime"
                     values={{ email: SALES_EMAIL }}
@@ -345,7 +329,7 @@ export default function LicensePage() {
                 }}
                 disabled={installing}
                 rows={6}
-                style={{ fontFamily: 'monospace' }}
+                style={{ fontFamily: 'var(--code-font-family)' }}
               />
               <input
                 ref={fileInput}
@@ -361,13 +345,12 @@ export default function LicensePage() {
                 }}
               />
               {installError && (
-                <Callout.Root color="red" role="alert">
-                  <Callout.Text>{installError}</Callout.Text>
-                </Callout.Root>
+                <Notice tone="danger" role="alert">
+                  {installError}
+                </Notice>
               )}
               <Flex gap="2" wrap="wrap">
-                <Button variant="outline" color="gray" onClick={() => fileInput.current?.click()} disabled={installing}>
-                  <MaterialIcon name="upload_file" size={16} />
+                <Button intent="secondary" icon="upload_file" onClick={() => fileInput.current?.click()} disabled={installing}>
                   {t('workspace.license.upload')}
                 </Button>
                 <Button onClick={() => void install()} disabled={!keyText.trim() || installing} loading={installing}>

@@ -2,22 +2,18 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Flex, Heading, Text } from '@radix-ui/themes';
+import { Box, Flex, Heading, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { IconTile } from '@/app/components/ui/icon-tile';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Notice } from '@/app/components/ui/notice';
 import { toast } from '@/lib/store/toast-store';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { useCopyText } from '@/lib/hooks/use-copy-text';
 import { useUserDirectoryEntry } from '@/lib/hooks/use-user-directory-entry';
-import { pagePaddingX } from '@/app/components/ui/responsive';
-import { MOBILE_PAGE_PADDING_TOP, PAGE_PADDING_TOP } from '@/app/(main)/workspace/components/settings-page-container';
-import {
-  isMcpInstanceReadOnly,
-  McpInheritedCallout,
-  McpInstanceBadges,
-  useMcpInstanceAdminTab,
-  useMcpToolRuleCaps,
-} from '@/config';
+import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
+import { isMcpInstanceReadOnly, McpInheritedCallout, McpInstanceBadges, useMcpInstanceAdminTab, useMcpToolRuleCaps } from '@/config';
 import { ConfirmationDialog } from '../../components';
 import { McpStatusBadge, mcpStatusGroup, usesSharedCredential } from '../connection-state';
 import { isOfferedForNewServers, replacementFor } from '../catalog-replacement';
@@ -36,7 +32,6 @@ import { McpDisconnectDialog } from './mcp-disconnect-dialog';
 import { McpServerIcon } from './mcp-server-icon';
 import { McpDisabledBadge, isMcpInstanceDisabled } from './mcp-stdio-policy';
 import { useToolRulesEditor } from './mcp-tool-rules-editor';
-
 
 interface McpServerPageProps {
   instance: McpMyServerEntry;
@@ -176,7 +171,6 @@ export function McpServerPage({
   }
 
   const addedGroup = mcpStatusGroup(connectionState);
-  const addedColor = addedGroup === 'ready' ? 'green' : addedGroup === 'action' ? 'blue' : 'amber';
 
   // Unsaved rule changes are asked about before leaving the page.
   const requestBack = () => {
@@ -185,120 +179,79 @@ export function McpServerPage({
   };
 
   return (
-    <Flex
-      direction="column"
-      gap="5"
-      style={{
-        width: '100%',
-        height: '100%',
-        overflowY: 'auto',
-        paddingTop: isMobile ? MOBILE_PAGE_PADDING_TOP : PAGE_PADDING_TOP,
-        paddingInline: pagePaddingX(100),
-      }}
-    >
-      <Flex align="center" gap="2" style={{ minWidth: 0, width: '100%' }}>
-        <button
-          type="button"
-          onClick={requestBack}
-          className="touch-hit"
-          style={{
-            appearance: 'none',
-            margin: 0,
-            padding: 0,
-            border: 'none',
-            background: 'none',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: 4,
-            flexShrink: 0,
-          }}
-        >
-          <MaterialIcon name="arrow_back" size={16} color="var(--gray-11)" />
-          <Text size="2" style={{ color: 'var(--gray-11)' }}>
+    <SettingsPageContainer>
+      <Flex direction="column" gap="5">
+        <Flex align="center" gap="2" style={{ minWidth: 0, width: '100%' }}>
+          <Button
+            type="button"
+            intent="quiet"
+            size="sm"
+            icon="arrow_back"
+            onClick={requestBack}
+            style={{ flexShrink: 0, marginLeft: 'calc(-1 * var(--space-2))' }}
+          >
             {t('workspace.mcpServers.details.breadcrumbLabel')}
+          </Button>
+          <MaterialIcon name="chevron_right" size={14} color="var(--text-secondary)" />
+          <Text size="2" weight="medium" truncate style={{ color: 'var(--text-primary)' }}>
+            {instance.name}
           </Text>
-        </button>
-        <MaterialIcon name="chevron_right" size={14} color="var(--gray-11)" />
-        <Text size="2" weight="medium" truncate style={{ color: 'var(--gray-12)' }}>
-          {instance.name}
-        </Text>
-      </Flex>
-
-      <Flex align="start" gap="3" style={{ width: '100%' }}>
-        <Flex
-          align="center"
-          justify="center"
-          style={{
-            width: 48,
-            height: 48,
-            borderRadius: 'var(--radius-3)',
-            backgroundColor: 'var(--gray-a3)',
-            flexShrink: 0,
-          }}
-        >
-          <McpServerIcon instanceId={instance._id} typeId={instance.typeId} name={instance.name} size={26} />
         </Flex>
-        <Flex direction="column" gap="1" style={{ flex: 1, minWidth: 0 }}>
-          <Flex align="center" gap="2" wrap="wrap">
-            <Heading size="5" weight="medium" style={{ color: 'var(--gray-12)', overflowWrap: 'anywhere' }}>
-              {instance.name}
-            </Heading>
-            <span data-testid="mcp-server-status" style={{ display: 'inline-flex' }}>
-              {isMcpInstanceDisabled(instance) ? <McpDisabledBadge instance={instance} /> : <McpStatusBadge state={connectionState} />}
-            </span>
-            <McpInstanceBadges instance={instance} />
+
+        <Flex align="start" gap="3" style={{ width: '100%' }}>
+          <IconTile size="lg">
+            <McpServerIcon instanceId={instance._id} typeId={instance.typeId} name={instance.name} size={24} />
+          </IconTile>
+          <Flex direction="column" gap="1" style={{ flex: 1, minWidth: 0 }}>
+            <Flex align="center" gap="2" wrap="wrap">
+              <Heading size="5" weight="medium" style={{ color: 'var(--text-primary)', overflowWrap: 'anywhere' }}>
+                {instance.name}
+              </Heading>
+              <span data-testid="mcp-server-status" style={{ display: 'inline-flex' }}>
+                {isMcpInstanceDisabled(instance) ? <McpDisabledBadge instance={instance} /> : <McpStatusBadge state={connectionState} />}
+              </span>
+              <McpInstanceBadges instance={instance} />
+            </Flex>
+            <Text size="2" style={{ color: 'var(--text-secondary)' }}>
+              {details.join(' · ')}
+            </Text>
+            {instance.description ? (
+              <Text size="2" style={{ color: 'var(--text-secondary)' }}>
+                {instance.description}
+              </Text>
+            ) : null}
+            {replacedNotice ? (
+              <Text size="2" style={{ color: 'var(--amber-11)' }}>
+                {replacedNotice}
+              </Text>
+            ) : null}
           </Flex>
-          <Text size="2" style={{ color: 'var(--gray-11)' }}>
-            {details.join(' · ')}
-          </Text>
-          {instance.description ? (
-            <Text size="2" style={{ color: 'var(--gray-11)' }}>
-              {instance.description}
-            </Text>
-          ) : null}
-          {replacedNotice ? (
-            <Text size="2" style={{ color: 'var(--amber-11)' }}>
-              {replacedNotice}
-            </Text>
-          ) : null}
+          <Flex align="center" gap="2" style={{ flexShrink: 0 }}>
+            {onEdit && (
+              <Button intent="secondary" icon="edit" onClick={onEdit} aria-label={t('workspace.mcpServers.cta.edit')}>
+                {!isMobile && t('workspace.mcpServers.cta.edit')}
+              </Button>
+            )}
+            <McpServerActionsMenu entries={menuEntries} container={null} />
+          </Flex>
         </Flex>
-        <Flex align="center" gap="2" style={{ flexShrink: 0 }}>
-          {onEdit && (
-            <Button
-              size={isMobile ? '3' : '2'}
-              variant="soft"
-              color="gray"
-              onClick={onEdit}
-              aria-label={t('workspace.mcpServers.cta.edit')}
-              style={{ cursor: 'pointer' }}
-            >
-              <MaterialIcon name="edit" size={16} color="var(--gray-11)" />
-              {!isMobile && t('workspace.mcpServers.cta.edit')}
-            </Button>
-          )}
-          <McpServerActionsMenu entries={menuEntries} container={null} />
-        </Flex>
-      </Flex>
 
-      <McpInheritedCallout instance={instance} />
+        <McpInheritedCallout instance={instance} />
 
-      {justAdded && (
-        <Flex
-          role="status"
-          align="center"
-          gap="3"
-          wrap="wrap"
-          data-testid="mcp-server-added"
-          style={{
-            width: '100%',
-            padding: 'var(--space-3)',
-            borderRadius: 'var(--radius-3)',
-            backgroundColor: `var(--${addedColor}-a3)`,
-          }}
-        >
-          <MaterialIcon name="check_circle" size={18} color={`var(--${addedColor}-11)`} />
-          <Text size="2" style={{ flex: '1 1 240px', minWidth: 0, color: `var(--${addedColor}-11)` }}>
+        {justAdded && (
+          <Notice
+            role="status"
+            tone={addedGroup === 'ready' ? 'success' : addedGroup === 'action' ? 'info' : 'warning'}
+            icon="check_circle"
+            data-testid="mcp-server-added"
+            action={
+              onDismissAdded && (
+                <Button intent="secondary" size="sm" onClick={onDismissAdded}>
+                  {t('workspace.mcpServers.added.dismiss')}
+                </Button>
+              )
+            }
+          >
             {t(
               addedGroup === 'ready'
                 ? 'workspace.mcpServers.added.ready'
@@ -307,62 +260,57 @@ export function McpServerPage({
                   : 'workspace.mcpServers.added.other',
               { name: instance.name }
             )}
-          </Text>
-          {onDismissAdded && (
-            <Button size="1" variant="soft" color="gray" onClick={onDismissAdded} style={{ cursor: 'pointer' }}>
-              {t('workspace.mcpServers.added.dismiss')}
-            </Button>
-          )}
-        </Flex>
-      )}
+          </Notice>
+        )}
 
-      <Box style={{ width: '100%' }}>
-        <McpToolsApprovalsTab
-          instance={instance}
-          state={connectionState}
-          load={toolsLoad}
-          editor={rulesEditable ? rulesEditor : null}
-          isBusy={isBusy}
-          onRefresh={() => void loadTools(false)}
-          onAuthenticate={onAuthenticate}
-          onReauthenticate={canReauthenticate ? onReauthenticate : undefined}
-          onEditServer={onEdit}
+        <Box style={{ width: '100%' }}>
+          <McpToolsApprovalsTab
+            instance={instance}
+            state={connectionState}
+            load={toolsLoad}
+            editor={rulesEditable ? rulesEditor : null}
+            isBusy={isBusy}
+            onRefresh={() => void loadTools(false)}
+            onAuthenticate={onAuthenticate}
+            onReauthenticate={canReauthenticate ? onReauthenticate : undefined}
+            onEditServer={onEdit}
+          />
+        </Box>
+
+        {adminSection !== null && (
+          <Flex ref={adminSectionRef} direction="column" gap="3" style={{ width: '100%' }} data-testid="mcp-server-admin-section">
+            <Heading as="h2" size="4" weight="medium" style={{ color: 'var(--text-primary)' }}>
+              {adminSection.label}
+            </Heading>
+            {adminSection.content}
+          </Flex>
+        )}
+
+        <McpDisconnectDialog
+          instance={confirmDisconnect ? instance : null}
+          onOpenChange={(open) => {
+            if (!open && !isBusy) setConfirmDisconnect(false);
+          }}
+          isLoading={confirmDisconnect && isBusy}
+          onConfirm={() => {
+            void Promise.resolve(onDisconnect()).finally(() => setConfirmDisconnect(false));
+          }}
         />
-      </Box>
 
-      {adminSection !== null && (
-        <Flex ref={adminSectionRef} direction="column" gap="3" style={{ width: '100%' }} data-testid="mcp-server-admin-section">
-          <Heading as="h2" size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
-            {adminSection.label}
-          </Heading>
-          {adminSection.content}
-        </Flex>
-      )}
-
-      <McpDisconnectDialog
-        instance={confirmDisconnect ? instance : null}
-        onOpenChange={(open) => {
-          if (!open && !isBusy) setConfirmDisconnect(false);
-        }}
-        isLoading={confirmDisconnect && isBusy}
-        onConfirm={() => {
-          void Promise.resolve(onDisconnect()).finally(() => setConfirmDisconnect(false));
-        }}
-      />
-
-      <ConfirmationDialog
-        open={confirmDiscard}
-        onOpenChange={setConfirmDiscard}
-        title={t('workspace.mcpServers.configPanel.discardTitle')}
-        message={t('workspace.mcpServers.configPanel.discardBody', { count: rulesEditor.changes })}
-        confirmLabel={t('workspace.mcpServers.configPanel.discard')}
-        confirmVariant="danger"
-        onConfirm={() => {
-          rulesEditor.discard();
-          setConfirmDiscard(false);
-          onBack();
-        }}
-      />
-    </Flex>
+        <ConfirmationDialog
+          open={confirmDiscard}
+          onOpenChange={setConfirmDiscard}
+          title={t('workspace.mcpServers.configPanel.discardTitle')}
+          message={t('workspace.mcpServers.configPanel.discardBody', { count: rulesEditor.changes })}
+          confirmLabel={t('workspace.mcpServers.configPanel.discard')}
+          confirmVariant="danger"
+          onConfirm={() => {
+            rulesEditor.discard();
+            setConfirmDiscard(false);
+            onBack();
+          }}
+        />
+      </Flex>
+    </SettingsPageContainer>
   );
 }

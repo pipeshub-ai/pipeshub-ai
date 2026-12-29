@@ -1,14 +1,13 @@
 'use client';
 
 import React, { useState, useRef, useEffect } from 'react';
-import { Box, Text, Button, TextField, Tooltip, Flex } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Box, Text, Tooltip, Flex } from '@radix-ui/themes';
+import { pressable } from '@/app/components/ui/pressable';
 import { Fold } from '@/app/components/ui/fold';
 import { KbNodeNameIcon } from '../../utils/kb-node-name-icon';
 import {
   ELEMENT_HEIGHT,
   treeIndentOffset,
-  HOVER_BACKGROUND,
 } from '@/app/components/sidebar';
 import { useTranslation } from 'react-i18next';
 import { useCanHover } from '@/lib/hooks/use-can-hover';
@@ -23,6 +22,8 @@ import {
   isReindexPermissionLocked,
 } from '../../hooks/use-collection-group-permissions';
 import { renderTreeLines } from './tree-lines';
+import { TreeChevron } from './tree-chevron';
+import { RenameField } from '../../components/rename-field';
 import { ItemActionMenu } from '../../components/item-action-menu';
 import type { MenuAction } from '../../components/item-action-menu';
 import { useKnowledgeBaseStore } from '../../store';
@@ -85,9 +86,7 @@ export function FolderTreeItem({
   const [isHovered, setIsHovered] = useState(false);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
-  const [editValue, setEditValue] = useState('');
   const [isNameTruncated, setIsNameTruncated] = useState(false);
-  const editInputRef = useRef<HTMLInputElement>(null);
   const nameRef = useRef<HTMLSpanElement>(null);
 
   const isExpanded = !!expandedFolders[node.id];
@@ -107,13 +106,6 @@ export function FolderTreeItem({
   const canEdit = enhancedNode.permission?.canEdit ?? false;
   const canDelete = enhancedNode.permission?.canDelete ?? false;
 
-  useEffect(() => {
-    if (isEditing && editInputRef.current) {
-      editInputRef.current.focus();
-      editInputRef.current.select();
-    }
-  }, [isEditing]);
-
   // Detect whether the name is actually overflowing so we only show a tooltip
   // when the text is truncated (avoids redundant tooltips for short names).
   useEffect(() => {
@@ -129,28 +121,8 @@ export function FolderTreeItem({
   // ---- Rename handlers ----
 
   const handleRenameStart = () => {
-    setEditValue(node.name);
     setIsEditing(true);
     setIsMenuOpen(false);
-  };
-
-  const handleRenameSave = async () => {
-    const trimmed = editValue.trim();
-    if (!trimmed || trimmed === node.name) {
-      setIsEditing(false);
-      return;
-    }
-    try {
-      await onRename?.(node.id, trimmed);
-    } catch {
-      // Error handled by parent via toast
-    }
-    setIsEditing(false);
-  };
-
-  const handleRenameCancel = () => {
-    setIsEditing(false);
-    setEditValue('');
   };
 
   // ---- Toggle handler ----
@@ -235,6 +207,22 @@ export function FolderTreeItem({
   // All Records apps keep their cursor elsewhere, so this stays off for them.
   const showNestedChildrenLoadMore = isExpanded && nestedChildrenPageMeta?.hasNext === true;
 
+  const nodeIcon = (
+    <Flex align="center" style={{ flexShrink: 0 }}>
+      <KbNodeNameIcon
+        isKnowledgeHub
+        nodeType={enhancedNode.nodeType}
+        connector={enhancedNode.connector}
+        subType={enhancedNode.subType}
+        extension={enhancedNode.extension}
+        mimeType={enhancedNode.mimeType}
+        name={node.name}
+        isSelected={isSelected}
+        size={16}
+      />
+    </Flex>
+  );
+
   return (
     <>
       <Box
@@ -254,156 +242,63 @@ export function FolderTreeItem({
         <Flex
           align="center"
           gap="1"
+          className="sidebar-row-hoverable"
           style={{
             width: '100%',
             minWidth: 0,
-            minHeight: `${ELEMENT_HEIGHT}px`,
+            height: ELEMENT_HEIGHT,
             paddingLeft: treeIndentOffset(node.depth),
-            paddingRight: 'var(--space-2)',
+            paddingRight: 'var(--space-1)',
             boxSizing: 'border-box',
-            borderRadius: 'var(--radius-1)',
-            backgroundColor: isSelected ? 'var(--olive-3)' : isHovered ? HOVER_BACKGROUND : 'transparent',
+            borderRadius: 'var(--radius-2)',
+            backgroundColor: isSelected ? 'var(--fill-muted)' : undefined,
           }}
         >
-        <Button
-          variant="ghost"
-          size="2"
-          color="gray"
-          onClick={() => {
-            onSelect(node.id);
-            if (onNodeSelect && enhancedNode.nodeType) {
-              onNodeSelect(enhancedNode.nodeType, node.id);
-            }
-          }}
-          style={{
-            flex: 1,
-            minWidth: 0,
-            maxWidth: '100%',
-            display: 'flex',
-            alignItems: 'center',
-            boxSizing: 'border-box',
-            justifyContent: 'flex-start',
-            padding: 0,
-            height: `${ELEMENT_HEIGHT}px`,
-            borderRadius: 0,
-            backgroundColor: 'transparent',
-            boxShadow: 'none',
-            cursor: 'pointer',
-          }}
-        >
-          {hasChildren ? (
-            <Box
-              style={{
-                width: '16px',
-                height: '16px',
-                flexShrink: 0,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                marginRight: 'var(--space-1)',
-                cursor: 'pointer',
-              }}
-              onClick={(e) => {
-                e.stopPropagation();
-                handleToggle();
-              }}
-            >
-              {isLoading ? (
-                <MaterialIcon
-                  name="refresh"
-                  size={16}
-                  color="var(--slate-11)"
-                  style={{ animation: 'spin 1s linear infinite' }}
-                />
-              ) : (
-                <MaterialIcon
-                  name={isExpanded ? 'expand_more' : 'chevron_right'}
-                  size={16}
-                  color="var(--slate-11)"
-                />
-              )}
-            </Box>
-          ) : (
-            <Box style={{ width: '20px', flexShrink: 0 }} />
-          )}
-
-          <Box style={{ marginRight: '4px', flexShrink: 0, display: 'inline-flex', alignItems: 'center' }}>
-            <KbNodeNameIcon
-              isKnowledgeHub
-              nodeType={enhancedNode.nodeType}
-              connector={enhancedNode.connector}
-              subType={enhancedNode.subType}
-              extension={enhancedNode.extension}
-              mimeType={enhancedNode.mimeType}
-              name={node.name}
-              isSelected={isSelected}
-              size={16}
-            />
-          </Box>
-
-          {isEditing ? (
-            <Box
-              style={{ flex: 1, minWidth: 0 }}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <TextField.Root
-                ref={editInputRef}
-                size="1"
-                value={editValue}
-                onChange={(e) => setEditValue(e.target.value)}
-                onKeyDown={(e) => {
-                  e.stopPropagation();
-                  if (e.key === 'Enter') {
-                    handleRenameSave();
-                  } else if (e.key === 'Escape') {
-                    handleRenameCancel();
-                  }
-                }}
-                onBlur={handleRenameSave}
-                style={{ width: '100%' }}
-              />
-            </Box>
-          ) : (
-            <Box style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
-              <Tooltip
-                content={node.name}
-                delayDuration={200}
-                open={isNameTruncated ? undefined : false}
-              >
-                <Text
-                  ref={nameRef}
-                  size="2"
-                  style={{
-                    display: 'block',
-                    color: isSelected ? 'var(--accent-11)' : 'var(--slate-11)',
-                    fontWeight: isSelected ? 500 : 400,
-                    whiteSpace: 'nowrap',
-                    textAlign: 'left',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    maxWidth: '100%',
-                  }}
-                >
-                  {node.name}
-                </Text>
-              </Tooltip>
-            </Box>
-          )}
-        </Button>
-        {showMeatballMenu && shouldShowActionMenu && (
-          <Box
-            style={{
-              flexShrink: 0,
-              display: 'flex',
-              alignItems: 'center',
-            }}
+        <TreeChevron name={node.name} open={isExpanded} loading={isLoading} onToggle={hasChildren ? () => void handleToggle() : undefined} />
+        {isEditing ? (
+          <>
+            {nodeIcon}
+            <RenameField name={node.name} onSave={(name) => onRename?.(node.id, name)} onClose={() => setIsEditing(false)} />
+          </>
+        ) : (
+          <Flex
+            align="center"
+            gap="1"
+            className="focus-ring-inset"
+            {...pressable(() => {
+              onSelect(node.id);
+              if (onNodeSelect && enhancedNode.nodeType) {
+                onNodeSelect(enhancedNode.nodeType, node.id);
+              }
+            })}
+            aria-current={isSelected || undefined}
+            style={{ flex: 1, minWidth: 0, height: '100%', borderRadius: 'var(--radius-1)', cursor: 'pointer' }}
           >
-            <ItemActionMenu
-              actions={menuActions}
-              open={isMenuOpen}
-              onOpenChange={setIsMenuOpen}
-            />
-          </Box>
+            {nodeIcon}
+            <Tooltip
+              content={node.name}
+              delayDuration={200}
+              open={isNameTruncated ? undefined : false}
+            >
+              <Text
+                ref={nameRef}
+                size="2"
+                weight={isSelected ? 'medium' : 'regular'}
+                truncate
+                style={{ flex: 1, minWidth: 0, color: isSelected ? 'var(--text-primary)' : 'var(--text-secondary)' }}
+              >
+                {node.name}
+              </Text>
+            </Tooltip>
+          </Flex>
+        )}
+        {showMeatballMenu && shouldShowActionMenu && (
+          <ItemActionMenu
+            actions={menuActions}
+            open={isMenuOpen}
+            onOpenChange={setIsMenuOpen}
+            triggerLabel={t('kb.rowActions.moreFor', { name: node.name })}
+          />
         )}
         </Flex>
       </Box>

@@ -4,9 +4,14 @@ import React, { useMemo, useState } from 'react';
 import { Flex, Box, Text, DropdownMenu } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { useCanHover } from '@/lib/hooks/use-can-hover';
+import { Button } from '@/app/components/ui/button';
+import { EmptyState } from '@/app/components/ui/empty-state';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { IconMenuItem } from '@/app/components/ui/icon-menu-item';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { Fold } from '@/app/components/ui/fold';
+import { SIDEBAR_FOCUS_CLASS, SIDEBAR_ROW_TINT_CLASS } from '@/app/components/sidebar/sidebar-focus-style';
 import { SidebarExpandButton } from '@/app/components/sidebar/sidebar-expand-button';
 import { SidebarItem } from '@/chat/sidebar/sidebar-item';
 import {
@@ -78,7 +83,6 @@ function ArchivedChatItemMenu({
 }: ArchivedChatItemMenuProps) {
   const { t } = useTranslation();
   const [isOpen, setIsOpen] = useState(false);
-  const [isMeatballHovered, setIsMeatballHovered] = useState(false);
   const canHover = useCanHover();
   const visible = isParentHovered || isOpen || !canHover;
 
@@ -92,37 +96,14 @@ function ArchivedChatItemMenu({
   return (
     <DropdownMenu.Root open={isOpen} onOpenChange={handleOpenChange} modal={false}>
       <DropdownMenu.Trigger>
-        <button
+        <IconButton
           type="button"
-          className="touch-hit"
+          icon="more_horiz"
           aria-label={t('common.moreOptions')}
-          onMouseEnter={() => setIsMeatballHovered(true)}
-          onMouseLeave={() => setIsMeatballHovered(false)}
-          onClick={(e) => {
-            e.stopPropagation();
-          }}
-          style={{
-            appearance: 'none',
-            border: 'none',
-            background: isMeatballHovered || isOpen ? 'var(--olive-5)' : 'transparent',
-            borderRadius: 'var(--radius-1)',
-            padding: 2,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            cursor: 'pointer',
-            flexShrink: 0,
-          }}
-        >
-          <MaterialIcon name="more_horiz" size={18} color="var(--slate-11)" />
-        </button>
+          onClick={(e) => e.stopPropagation()}
+        />
       </DropdownMenu.Trigger>
-      <DropdownMenu.Content
-        side="bottom"
-        align="end"
-        sideOffset={4}
-        style={{ minWidth: 160 }}
-      >
+      <DropdownMenu.Content side="bottom" align="end" sideOffset={4}>
         <DropdownMenu.Item
           disabled={isRestoring}
           onSelect={(event) => {
@@ -130,32 +111,20 @@ function ArchivedChatItemMenu({
             onRestore();
           }}
         >
-          <Flex align="center" gap="2">
-            {isRestoring ? (
-              <Spinner size={16} color="var(--slate-11)" />
-            ) : (
-              <MaterialIcon name="restore" size={16} color="var(--slate-11)" />
-            )}
-            <Text size="2" style={{ color: 'var(--slate-11)' }}>
-              {isRestoring ? t('action.loading') : t('workspace.archivedChats.restore')}
-            </Text>
-          </Flex>
+          {isRestoring ? <Spinner size={16} /> : <MaterialIcon name="restore" size={16} color="var(--text-secondary)" />}
+          {isRestoring ? t('action.loading') : t('workspace.archivedChats.restore')}
         </DropdownMenu.Item>
         {isOwner !== false && (
-          <DropdownMenu.Item
+          <IconMenuItem
+            icon="delete"
             color="red"
             onClick={(e) => {
               e.stopPropagation();
               onDelete();
             }}
           >
-            <Flex align="center" gap="2">
-              <MaterialIcon name="delete" size={16} color="var(--red-11)" />
-              <Text size="2" style={{ color: 'var(--red-11)' }}>
-                {t('workspace.archivedChats.permanentlyDelete')}
-              </Text>
-            </Flex>
-          </DropdownMenu.Item>
+            {t('workspace.archivedChats.permanentlyDelete')}
+          </IconMenuItem>
         )}
       </DropdownMenu.Content>
     </DropdownMenu.Root>
@@ -167,14 +136,14 @@ function ArchivedChatItemMenu({
 const KbdBadge = ({ children }: { children: React.ReactNode }) => (
   <span
     style={{
-      background: 'var(--olive-1)',
-      border: '1px solid var(--olive-3)',
+      background: 'var(--surface-raised)',
+      border: '1px solid var(--border-subtle)',
       padding: KBD_BADGE_PADDING,
       borderRadius: 'var(--radius-2)',
-      fontSize: 12,
+      fontSize: 'var(--font-size-1)',
       lineHeight: '16px',
       letterSpacing: '0.04px',
-      color: 'var(--slate-12)',
+      color: 'var(--text-primary)',
       fontWeight: 400,
     }}
   >
@@ -188,13 +157,13 @@ const SectionHeader = ({ label, count }: { label: string; count?: number }) => (
       size="1"
       weight="medium"
       style={{
-        color: 'var(--slate-11)',
+        color: 'var(--text-secondary)',
       }}
     >
       {label}
     </Text>
     {count != null && count > 0 && (
-      <Text size="1" style={{ color: 'var(--slate-11)' }}>
+      <Text size="1" style={{ color: 'var(--text-secondary)' }}>
         {count}
       </Text>
     )}
@@ -210,31 +179,10 @@ function LoadMoreButton({
   isLoading: boolean;
   label: string;
 }) {
-  const { t } = useTranslation();
   return (
-    <button
-      type="button"
-      disabled={isLoading}
-      onClick={onClick}
-      style={{
-        appearance: 'none',
-        border: 'none',
-        background: 'transparent',
-        cursor: isLoading ? 'default' : 'pointer',
-        padding: '4px 8px',
-        display: 'flex',
-        alignItems: 'center',
-        gap: 4,
-        borderRadius: 'var(--radius-1)',
-        opacity: isLoading ? 0.5 : 1,
-        width: '100%',
-      }}
-    >
-      <MaterialIcon name="expand_more" size={14} color="var(--accent-11)" />
-      <Text size="1" style={{ color: 'var(--accent-11)' }}>
-        {isLoading ? t('action.loading') : label}
-      </Text>
-    </button>
+    <Button intent="link" size="sm" type="button" icon="expand_more" loading={isLoading} onClick={onClick} m="2">
+      {label}
+    </Button>
   );
 }
 
@@ -277,11 +225,12 @@ function AgentGroupSection({
       {/* Agent name header — click to collapse/expand */}
       <button
         type="button"
+        aria-expanded={isExpanded}
+        className={`${SIDEBAR_FOCUS_CLASS} ${SIDEBAR_ROW_TINT_CLASS}`}
         onClick={() => setIsExpanded((p) => !p)}
         style={{
           appearance: 'none',
           border: 'none',
-          background: 'transparent',
           cursor: 'pointer',
           width: '100%',
           display: 'flex',
@@ -294,13 +243,13 @@ function AgentGroupSection({
         <MaterialIcon
           name={isExpanded ? 'expand_more' : 'chevron_right'}
           size={16}
-          color="var(--slate-11)"
+          color="var(--text-secondary)"
         />
         <Text
           size="1"
           weight="medium"
           style={{
-            color: 'var(--slate-11)',
+            color: 'var(--text-secondary)',
             overflow: 'hidden',
             textOverflow: 'ellipsis',
             whiteSpace: 'nowrap',
@@ -310,7 +259,7 @@ function AgentGroupSection({
         >
           {displayName}
         </Text>
-        <Text size="1" style={{ color: 'var(--slate-11)', flexShrink: 0 }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)', flexShrink: 0 }}>
           {group.pagination.totalCount}
         </Text>
       </button>
@@ -337,7 +286,7 @@ function AgentGroupSection({
                       whiteSpace: 'nowrap',
                       display: 'block',
                       lineHeight: `${CHAT_ITEM_HEIGHT}px`,
-                      color: isActive ? 'var(--slate-12)' : 'var(--slate-11)',
+                      color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)',
                       fontWeight: isActive ? 500 : 400,
                     }}
                   >
@@ -470,10 +419,9 @@ export function ArchivedChatsSidebar({
         width: fullWidth ? '100%' : `${SIDEBAR_WIDTH}px`,
         flexShrink: 0,
         height: '100%',
-        borderRight: '1px solid var(--olive-3)',
-        backgroundColor: 'var(--olive-1)',
+        borderRight: '1px solid var(--border-subtle)',
+        backgroundColor: 'var(--surface-raised)',
         overflow: 'hidden',
-        fontFamily: 'Manrope, sans-serif',
       }}
     >
       {/* Header */}
@@ -485,11 +433,11 @@ export function ArchivedChatsSidebar({
           alignItems: 'center',
           gap: 'var(--space-2)',
           padding: '0 var(--space-4)',
-          backgroundColor: 'var(--olive-1)',
+          backgroundColor: 'var(--surface-raised)',
         }}
       >
         <SidebarExpandButton placement="inline" />
-        <Text size="2" weight="medium" style={{ color: 'var(--slate-11)' }}>
+        <Text size="2" weight="medium" style={{ color: 'var(--text-secondary)' }}>
           {t('workspace.archivedChats.title')}
         </Text>
       </Box>
@@ -519,7 +467,7 @@ export function ArchivedChatsSidebar({
             {isLoading ? (
               <ListSkeleton variant="sidebar-row" count={5} statusLabel={t('action.loading')} />
             ) : (
-              <>
+              <div className="enter-fade">
                 {conversations.map((conversation) => {
                   const isActive =
                     selectedConversationId === conversation.id && !selectedAgentKey;
@@ -541,7 +489,7 @@ export function ArchivedChatsSidebar({
                             whiteSpace: 'nowrap',
                             display: 'block',
                             lineHeight: `${CHAT_ITEM_HEIGHT}px`,
-                            color: isActive ? 'var(--slate-12)' : 'var(--slate-11)',
+                            color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)',
                             fontWeight: isActive ? 500 : 400,
                           }}
                         >
@@ -578,7 +526,7 @@ export function ArchivedChatsSidebar({
                     onClick={onLoadMoreAssistantChats}
                   />
                 )}
-              </>
+              </div>
             )}
           </Box>
         )}
@@ -593,7 +541,7 @@ export function ArchivedChatsSidebar({
             {isLoadingAgentGroups ? (
               <ListSkeleton variant="sidebar-row" count={3} statusLabel={t('action.loading')} />
             ) : (
-              <Flex direction="column" gap="1" style={{ marginTop: 'var(--space-4)' }}>
+              <Flex direction="column" gap="1" mt="1" className="enter-fade">
                 {agentGroups.map((group) => (
                   <AgentGroupSection
                     key={group.agentKey}
@@ -628,11 +576,10 @@ export function ArchivedChatsSidebar({
         {/* ── Empty state ────────────────────────────────────────── */}
         {!isLoading && !isLoadingAgentGroups && onRetry && <LoadFailed onRetry={onRetry} />}
         {!isLoading && !isLoadingAgentGroups && !onRetry && !hasNormal && !hasAgents && (
-          <Flex align="center" justify="center" style={{ paddingTop: 'var(--space-8)' }}>
-            <Text size="1" style={{ color: 'var(--slate-11)' }}>
-              {t('workspace.archivedChats.emptyList')}
-            </Text>
-          </Flex>
+          <EmptyState
+            icon={<MaterialIcon name="archive" size={32} color="var(--text-tertiary)" />}
+            title={t('workspace.archivedChats.emptyList')}
+          />
         )}
       </Box>
 

@@ -14,9 +14,9 @@ import { AgentBuilderPaletteSkeletonList } from './agent-builder-palette-skeleto
 const rowLabelStyle: React.CSSProperties = {
   flex: 1,
   minWidth: 0,
-  fontSize: 14,
+  fontSize: 'var(--font-size-2)',
   lineHeight: '20px',
-  color: 'var(--olive-12)',
+  color: 'var(--text-primary)',
   whiteSpace: 'normal',
   overflowWrap: 'anywhere',
   wordBreak: 'break-word',
@@ -38,7 +38,7 @@ function SkillPaletteRow(props: {
       disabled={structureLocked}
       onBlocked={structureLocked ? onPaletteStructureDragBlocked : undefined}
     >
-      <MaterialIcon name={isBuiltin ? 'verified' : 'psychology'} size={18} color="var(--slate-11)" style={{ flexShrink: 0 }} />
+      <MaterialIcon name={isBuiltin ? 'verified' : 'psychology'} size={18} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
       <span style={rowLabelStyle}>{template.label}</span>
     </DraggableRow>
   );
@@ -69,14 +69,20 @@ export function AgentBuilderSkillsSection(props: {
   const { t } = useTranslation();
 
   if (loading) {
-    return <AgentBuilderPaletteSkeletonList count={3} />;
+    return (
+      <Box className="agent-builder-palette-nest">
+        <AgentBuilderPaletteSkeletonList count={3} />
+      </Box>
+    );
   }
 
   if (skillTemplates.length === 0) {
     return (
-      <Text size="1" style={{ color: 'var(--slate-11)', padding: '4px 8px' }}>
-        {t('agentBuilder.noSkillsAvailable')}
-      </Text>
+      <Box className="agent-builder-palette-nest">
+        <Text size="1" style={{ color: 'var(--text-secondary)', padding: 'var(--space-1) var(--space-2)' }}>
+          {t('agentBuilder.noSkillsAvailable')}
+        </Text>
+      </Box>
     );
   }
 

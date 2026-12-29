@@ -2,11 +2,14 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Box, Button, Callout, Dialog, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { IconTile } from '@/app/components/ui/icon-tile';
+import { Notice } from '@/app/components/ui/notice';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { isProcessedError } from '@/lib/api/api-error';
 import { describeFailure } from '@/lib/api/error-description';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useMobileSidebarStore } from '@/lib/store/mobile-sidebar-store';
 import {
   AGENT_CONFIG_MAX_BYTES,
@@ -52,12 +55,12 @@ export function PreviewRow({ label, values }: { label: string; values: string[] 
       data-testid="import-preview-row"
       gap={{ initial: '1', sm: '3' }}
       direction={{ initial: 'column', sm: 'row' }}
-      style={{ padding: 'var(--space-2) 0', borderBottom: '1px solid var(--gray-4)' }}
+      style={{ padding: 'var(--space-2) 0', borderBottom: '1px solid var(--border-default)' }}
     >
-      <Text size="2" weight="medium" style={{ flexShrink: 0, minWidth: 96, color: 'var(--slate-11)' }}>
+      <Text size="2" weight="medium" style={{ flexShrink: 0, minWidth: 96, color: 'var(--text-secondary)' }}>
         {label}
       </Text>
-      <Text size="2" style={{ color: 'var(--slate-12)', minWidth: 0, overflowWrap: 'anywhere' }}>
+      <Text size="2" style={{ color: 'var(--text-primary)', minWidth: 0, overflowWrap: 'anywhere' }}>
         {values.join(', ')}
       </Text>
     </Flex>
@@ -151,108 +154,115 @@ export function ImportAgentDialog({ open, onOpenChange }: { open: boolean; onOpe
     : [];
 
   return (
-    <Dialog.Root open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
-      <Dialog.Content maxWidth="34rem" style={{ padding: 'var(--space-5)' }}>
-        <Dialog.Title>
-          {preview ? t('agentTransfer.import.previewTitle', { name: preview.name }) : t('agentTransfer.import.title')}
-        </Dialog.Title>
-        <Dialog.Description size="2" style={{ color: 'var(--slate-11)' }}>
-          {preview
-            ? preview.sourceVersion !== null
-              ? t('agentTransfer.import.fromVersion', { version: preview.sourceVersion })
-              : t('agentTransfer.import.fromDraft')
-            : t('agentTransfer.import.choose')}
-        </Dialog.Description>
-
-        <Flex direction="column" gap="3" mt="3">
-          {step.refusal ? (
-            <Callout.Root color="red" variant="surface" size="1" role="alert">
-              <Callout.Text>
-                <Text weight="medium">{t('agentTransfer.import.refusedTitle')}</Text> {step.refusal}
-              </Callout.Text>
-            </Callout.Root>
-          ) : null}
-
-          {step.kind === 'choose' ? (
-            <Box
-              role="button"
-              tabIndex={0}
-              aria-label={t('agentTransfer.import.dropAria')}
-              onClick={() => input.current?.click()}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') input.current?.click();
-              }}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragging(true);
-              }}
-              onDragLeave={() => setDragging(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDragging(false);
-                void choose(e.dataTransfer.files?.[0]);
-              }}
-              style={{
-                border: `1px dashed ${dragging ? 'var(--accent-9)' : 'var(--gray-7)'}`,
-                borderRadius: 'var(--radius-3)',
-                background: dragging ? 'var(--accent-2)' : 'var(--gray-2)',
-                padding: 'var(--space-6) var(--space-4)',
-                textAlign: 'center',
-                cursor: 'pointer',
-                minHeight: 120,
-              }}
-            >
-              <MaterialIcon name="upload_file" size={28} color="var(--slate-11)" />
-              <Text size="2" as="div" style={{ marginTop: 'var(--space-2)', color: 'var(--slate-11)' }}>
-                {t('agentTransfer.import.drop')}
-              </Text>
-              <input
-                ref={input}
-                type="file"
-                accept=".json,application/json"
-                aria-label={t('agentTransfer.import.fileAria')}
-                style={{ display: 'none' }}
-                onChange={(e) => {
-                  void choose(e.target.files?.[0]);
-                  e.target.value = '';
-                }}
-              />
-            </Box>
-          ) : (
-            <Flex direction="column">
-              <PreviewRow
-                label={t('agentTransfer.import.models')}
-                values={step.preview.models.map((model) => modelDisplayName(model, configured))}
-              />
-              <PreviewRow label={t('agentTransfer.import.actions')} values={[...step.preview.actions, ...step.preview.mcpServers]} />
-              <PreviewRow label={t('agentTransfer.import.knowledge')} values={step.preview.knowledge} />
-              <PreviewRow label={t('agentTransfer.import.skills')} values={step.preview.skills} />
-              <PreviewRow label={t('agentTransfer.import.limits')} values={limits} />
-              <PreviewRow label={t('agentBuilder.gates.title')} values={safety} />
-              <Text size="1" style={{ color: 'var(--slate-11)', marginTop: 'var(--space-3)' }}>
-                {t('agentTransfer.import.newAgentNote')}
-              </Text>
-            </Flex>
-          )}
-        </Flex>
-
-        <Flex justify="end" gap="2" mt="4" wrap="wrap">
+    <AppDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      busy={busy}
+      title={preview ? t('agentTransfer.import.previewTitle', { name: preview.name }) : t('agentTransfer.import.title')}
+      description={
+        preview
+          ? preview.sourceVersion !== null
+            ? t('agentTransfer.import.fromVersion', { version: preview.sourceVersion })
+            : t('agentTransfer.import.fromDraft')
+          : t('agentTransfer.import.choose')
+      }
+      footer={
+        <>
           {step.kind === 'preview' ? (
-            <Button type="button" variant="outline" color="gray" disabled={busy} onClick={() => setStep({ kind: 'choose', refusal: null })} style={{ minHeight: 36 }}>
+            <Button intent="secondary" type="button" disabled={busy} onClick={() => setStep({ kind: 'choose', refusal: null })}>
               {t('agentTransfer.import.back')}
             </Button>
           ) : (
-            <Dialog.Close>
-              <Button type="button" variant="outline" color="gray" style={{ minHeight: 36 }}>
-                {t('agentTransfer.import.cancel')}
-              </Button>
-            </Dialog.Close>
+            <Button intent="secondary" type="button" onClick={() => onOpenChange(false)}>
+              {t('agentTransfer.import.cancel')}
+            </Button>
           )}
-          <Button type="button" disabled={step.kind !== 'preview' || busy} onClick={() => void runImport()} style={{ minHeight: 36 }}>
-            {busy ? t('agentTransfer.import.importing') : t('agentTransfer.import.import')}
+          <Button
+            type="button"
+            disabled={step.kind !== 'preview'}
+            loading={busy}
+            loadingLabel={t('agentTransfer.import.importing')}
+            onClick={() => void runImport()}
+          >
+            {t('agentTransfer.import.import')}
           </Button>
-        </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
+        </>
+      }
+    >
+      <Flex direction="column" gap="3">
+        {step.refusal ? (
+          <Notice tone="danger" role="alert" title={t('agentTransfer.import.refusedTitle')}>
+            {step.refusal}
+          </Notice>
+        ) : null}
+
+        {step.kind === 'choose' ? (
+          <Flex
+            direction="column"
+            align="center"
+            justify="center"
+            gap="2"
+            className="eased hover-fill"
+            role="button"
+            tabIndex={0}
+            aria-label={t('agentTransfer.import.dropAria')}
+            onClick={() => input.current?.click()}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') input.current?.click();
+            }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragging(false);
+              void choose(e.dataTransfer.files?.[0]);
+            }}
+            style={{
+              border: `1px dashed ${dragging ? 'var(--accent-9)' : 'var(--border-strong)'}`,
+              borderRadius: 'var(--radius-3)',
+              ...(dragging ? { background: 'var(--accent-2)' } : {}),
+              padding: 'var(--space-5) var(--space-4)',
+              textAlign: 'center',
+              cursor: 'pointer',
+              minHeight: 'calc(var(--space-9) * 2)',
+            }}
+          >
+            <IconTile icon="upload_file" size="lg" />
+            <Text size="2" style={{ color: 'var(--text-secondary)' }}>
+              {t('agentTransfer.import.drop')}
+            </Text>
+            <input
+              ref={input}
+              type="file"
+              accept=".json,application/json"
+              aria-label={t('agentTransfer.import.fileAria')}
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                void choose(e.target.files?.[0]);
+                e.target.value = '';
+              }}
+            />
+          </Flex>
+        ) : (
+          <Flex direction="column" className="enter-fade">
+            <PreviewRow
+              label={t('agentTransfer.import.models')}
+              values={step.preview.models.map((model) => modelDisplayName(model, configured))}
+            />
+            <PreviewRow label={t('agentTransfer.import.actions')} values={[...step.preview.actions, ...step.preview.mcpServers]} />
+            <PreviewRow label={t('agentTransfer.import.knowledge')} values={step.preview.knowledge} />
+            <PreviewRow label={t('agentTransfer.import.skills')} values={step.preview.skills} />
+            <PreviewRow label={t('agentTransfer.import.limits')} values={limits} />
+            <PreviewRow label={t('agentBuilder.gates.title')} values={safety} />
+            <Text size="1" style={{ color: 'var(--text-secondary)', marginTop: 'var(--space-3)' }}>
+              {t('agentTransfer.import.newAgentNote')}
+            </Text>
+          </Flex>
+        )}
+      </Flex>
+    </AppDialog>
   );
 }

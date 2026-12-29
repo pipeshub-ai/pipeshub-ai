@@ -1,7 +1,8 @@
 'use client';
 
 import { useState } from 'react';
-import { DropdownMenu, IconButton } from '@radix-ui/themes';
+import { DropdownMenu } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { IconMenuItem } from '@/app/components/ui/icon-menu-item';
 import { useTranslation } from 'react-i18next';
@@ -94,10 +95,6 @@ export function ChatItemMenu({
       <DropdownMenu.Trigger>
         <IconButton
           type="button"
-          className="touch-hit"
-          variant="ghost"
-          color="gray"
-          size="1"
           aria-label={t('chat.rowActions', { title })}
           onClick={(e) => {
             e.stopPropagation();

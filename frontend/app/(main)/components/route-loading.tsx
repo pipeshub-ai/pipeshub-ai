@@ -144,7 +144,7 @@ export function RouteLoadingCover() {
         inset: 0,
         backgroundColor: 'var(--surface-raised)',
         // Above anything the new page draws inside the column while the loader fades out over it.
-        zIndex: 9999,
+        zIndex: 'var(--z-toast)',
         // The exit cross-fade; 0ms under reduced motion (the motion roles zero out, and the hook skips the wait).
         opacity: exiting ? 0 : 1,
         transition: 'opacity var(--motion-control) var(--motion-ease)',

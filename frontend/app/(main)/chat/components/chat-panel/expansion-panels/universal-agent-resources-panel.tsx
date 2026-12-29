@@ -7,26 +7,17 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { Link } from '@/lib/navigation';
-import {
-  Badge,
-  Box,
-  Button,
-  Callout,
-  Checkbox,
-  Flex,
-  IconButton,
-  Text,
-} from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
 import { SkeletonBar, SkeletonGlyph } from '@/app/components/ui/list-skeleton';
 import { SrLabel } from '@/app/components/data-display/page-skeletons';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { Fold } from '@/app/components/ui/fold';
+import { Notice } from '@/app/components/ui/notice';
 import { ConnectorIcon, resolveConnectorType } from '@/app/components/ui/ConnectorIcon';
 import { UniversalToolsetRowIcon } from './universal-toolset-row-icon';
-import { PanelSearchInput } from './panel-search-input';
+import { SearchField } from '@/app/components/ui/search-field';
 import { useChatStore, ASSISTANT_CTX } from '@/chat/store';
 import { MAX_TOOLSETS_LIST_LIMIT, ToolsetsApi } from '@/app/(main)/toolsets/api';
 import type { BuilderSidebarToolset } from '@/app/(main)/toolsets/api';
@@ -45,6 +36,8 @@ import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { onSessionEnd } from '@/lib/api/session-cache';
 import { CollectionsTab } from './connectors-collections/collections-tab';
+import { RESOURCE_ROW } from './connect-row';
+import { BrowseMoreRow, ToolGroupsList } from './tool-groups-list';
 import { McpConnectRows, mcpServersToConnect } from './mcp-connect-rows';
 import { ToolsetConnectRows, actionName, actionsToConnect } from './toolset-connect-rows';
 import { ApiActionConnectRows, apiActionsToConnect } from './api-action-connect-rows';
@@ -102,12 +95,6 @@ function UniversalAgentFilterTablist({
   );
 }
 
-const OLIVE_ROW = {
-  backgroundColor: 'var(--olive-2)',
-  border: '1px solid var(--olive-3)',
-  borderRadius: '3px',
-} as const;
-
 const GROUP_SKELETON_WIDTHS = [150, 104, 182, 128];
 
 /**
@@ -125,7 +112,7 @@ function ResourceGroupsSkeleton({ label }: { label: string }) {
           align="center"
           justify="between"
           gap="2"
-          style={{ ...OLIVE_ROW, padding: 'var(--space-2)' }}
+          style={{ ...RESOURCE_ROW, padding: 'var(--space-2)' }}
         >
           <Flex align="center" gap="2" style={{ flex: 1, minWidth: 0 }}>
             <SkeletonGlyph size={16} />
@@ -142,29 +129,6 @@ function ResourceGroupsSkeleton({ label }: { label: string }) {
       ))}
     </Flex>
   );
-}
-
-const CHECKBOX_ALIGN: React.CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  flexShrink: 0,
-  lineHeight: 0,
-};
-
-function humanizeUnderscores(value: string): string {
-  return value.replace(/_/g, ' ');
-}
-
-function toolsetSubtitle(group: { fullNames: string[] }): string {
-  const raw = group.fullNames[0];
-  if (!raw) return '';
-  const fn = bareToolFullName(raw);
-  if (!fn.includes('.')) return '';
-  return fn
-    .slice(0, fn.indexOf('.'))
-    .replace(/_/g, ' ')
-    .trim();
 }
 
 /** Page size used for the paginated my-toolsets fetch in the Actions tab. */
@@ -506,16 +470,6 @@ export function UniversalAgentResourcesPanel({
     [setSelectedTools]
   );
 
-  const groupCheckState = useCallback(
-    (fullNames: string[]): boolean | 'indeterminate' => {
-      const on = fullNames.filter((fn) => isToolOn(fn)).length;
-      if (on === 0) return false;
-      if (on === fullNames.length) return true;
-      return 'indeterminate';
-    },
-    [isToolOn]
-  );
-
   const setGroupToolsEnabled = useCallback(
     (fullNames: string[], enabled: boolean) => {
       const nextSet = new Set(useChatStore.getState().universalAgentStreamTools ?? []);
@@ -682,250 +636,44 @@ export function UniversalAgentResourcesPanel({
     [setFilters]
   );
 
-  /** Footer/empty-state "browse more" row shared by the Actions and MCP tabs. */
-  const renderBrowseMoreRow = (opts: { href: string; label: string; ariaLabel: string }) => (
-    <Flex
-      align="center"
-      justify="between"
-      gap="2"
-      style={{
-        ...OLIVE_ROW,
-        padding: 'var(--space-2) var(--space-2) var(--space-2) var(--space-3)',
-      }}
-    >
-      <Flex align="center" gap="2" style={{ minWidth: 0 }}>
-        <MaterialIcon name="apps" size={18} color="var(--gray-11)" />
-        <Text size="2" weight="medium" style={{ color: 'var(--gray-11)' }} truncate>
-          {opts.label}
-        </Text>
-      </Flex>
-      <IconButton asChild size="1" variant="soft" color="gray" style={{ flexShrink: 0 }}>
-        <Link href={opts.href} aria-label={opts.ariaLabel}>
-          <MaterialIcon name="open_in_new" size={16} color="var(--gray-11)" />
-        </Link>
-      </IconButton>
+  const toolList = { expandedGroups, onToggleExpanded: toggleGroupExpanded, isToolOn, onToggleTool: toggleTool, onSetGroup: setGroupToolsEnabled };
+
+  /** What the Actions and MCP tabs show instead of a list. */
+  const renderEmptyTab = (text: string, browseMore: React.ComponentProps<typeof BrowseMoreRow>) => (
+    <Flex direction="column" gap="2" style={{ padding: 'var(--space-3)' }}>
+      <Text size="2" style={{ color: 'var(--text-secondary)' }}>
+        {text}
+      </Text>
+      <BrowseMoreRow {...browseMore} />
     </Flex>
   );
+  const renderFailedTab = (error: string, retry: () => void) => (
+    <Notice
+      tone="danger"
+      role="alert"
+      action={
+        <Button intent="secondary" size="sm" type="button" onClick={retry}>
+          {t('common.retry')}
+        </Button>
+      }
+    >
+      {error}
+    </Notice>
+  );
 
-  /**
-   * Shared tab body for Actions (toolsets) and MCP — identical loading/error/empty states and
-   * group-row/checkbox/expand/footer-link structure, differing only in copy, footer link target,
-   * icons, and optional pagination (`afterGroups`, used by Actions' "Load more").
-   */
-  const renderResourceGroupsTab = ({
-    groups,
-    keyPrefix,
-    loading,
-    error,
-    hasAnyBeforeFilter,
-    loadingText,
-    noDataText,
-    noMatchText,
-    footerCaption,
-    footerLinkHref,
-    footerLinkText,
-    footerLinkAriaLabel,
-    renderGroupIcon,
-    renderToolIcon,
-    afterGroups,
-    extraRows,
-  }: {
-    groups: CatalogToolGroupRow[];
-    keyPrefix: string;
-    loading: boolean;
-    error: string | null;
-    hasAnyBeforeFilter: boolean;
-    loadingText: string;
-    noDataText: string;
-    noMatchText: string;
-    footerCaption: string;
-    footerLinkHref: string;
-    footerLinkText: string;
-    footerLinkAriaLabel: string;
-    renderGroupIcon: (group: CatalogToolGroupRow) => React.ReactNode;
-    renderToolIcon: (bareFn: string, group: CatalogToolGroupRow) => React.ReactNode;
-    afterGroups?: React.ReactNode;
-    /** Rows after the groups that aren't groups (the MCP servers still to connect). */
-    extraRows?: React.ReactNode;
-  }) => {
-    if (loading) {
-      return (
-        <ResourceGroupsSkeleton label={loadingText} />
-      );
-    }
-
-    if (error) {
-      return (
-        <Text size="2" style={{ color: 'var(--red-11)', padding: 'var(--space-3)' }}>
-          {error}
-        </Text>
-      );
-    }
-
-    if (groups.length === 0 && !extraRows) {
-      return (
-        <Flex direction="column" gap="2" style={{ padding: 'var(--space-3)' }}>
-          <Text size="2" style={{ color: 'var(--slate-11)' }}>
-            {hasAnyBeforeFilter ? noMatchText : noDataText}
-          </Text>
-          {renderBrowseMoreRow({
-            href: footerLinkHref,
-            label: footerLinkText,
-            ariaLabel: footerLinkAriaLabel,
-          })}
-        </Flex>
-      );
-    }
-
-    return (
-      <>
-        {groups.map((group) => {
-          const groupKey = `${keyPrefix}:${group.instanceId}`;
-          const subtitle = toolsetSubtitle(group);
-          const expanded = Boolean(expandedGroups[groupKey]);
-          const checkState = groupCheckState(group.fullNames);
-
-          return (
-            <Flex key={groupKey} direction="column" gap="1">
-              <Flex
-                align="center"
-                justify="between"
-                gap="2"
-                style={{
-                  ...OLIVE_ROW,
-                  padding: 'var(--space-2)',
-                  cursor: 'pointer',
-                }}
-                onClick={() => toggleGroupExpanded(groupKey)}
-              >
-                <Flex align="center" gap="2" style={{ flex: 1, minWidth: 0 }}>
-                  <div
-                    onClick={(e) => e.stopPropagation()}
-                    onKeyDown={(e) => e.stopPropagation()}
-                    role="presentation"
-                    style={CHECKBOX_ALIGN}
-                  >
-                    <Checkbox
-                      size="1"
-                      aria-label={subtitle ? `${group.label}, ${subtitle}` : group.label}
-                      checked={checkState}
-                      onCheckedChange={(v) => {
-                        setGroupToolsEnabled(group.fullNames, v === true);
-                      }}
-                    />
-                  </div>
-                  {renderGroupIcon(group)}
-                  <Flex align="center" gap="1" style={{ flex: 1, minWidth: 0, flexWrap: 'wrap' }}>
-                    <Text size="2" weight="medium" style={{ color: 'var(--gray-11)' }} truncate>
-                      {group.label}
-                    </Text>
-                    {subtitle ? (
-                      <>
-                        <Text size="2" weight="medium" style={{ color: 'var(--gray-11)' }}>
-                          ·
-                        </Text>
-                        <Text size="2" weight="medium" style={{ color: 'var(--gray-11)' }} truncate>
-                          {subtitle}
-                        </Text>
-                      </>
-                    ) : null}
-                  </Flex>
-                </Flex>
-                <Flex align="center" gap="1" style={{ flexShrink: 0 }}>
-                  <Badge size="1" variant="soft" color="green" highContrast>
-                    {t('chat.agentResources.actionsCount', {
-                      count: group.fullNames.length,
-                    })}
-                  </Badge>
-                  <IconButton
-                    type="button"
-                    size="1"
-                    variant="ghost"
-                    color="gray"
-                    aria-expanded={expanded}
-                    aria-label={expanded ? t('common.collapse') : t('common.expand')}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      toggleGroupExpanded(groupKey);
-                    }}
-                  >
-                    <MaterialIcon
-                      name="chevron_right"
-                      size={18}
-                      color="var(--slate-11)"
-                      style={{
-                        transform: expanded ? 'rotate(90deg)' : undefined,
-                        transition: 'transform 0.15s ease',
-                      }}
-                    />
-                  </IconButton>
-                </Flex>
-              </Flex>
-
-              <Fold open={expanded}>
-                <Flex direction="column" gap="1">
-                {group.fullNames.map((internalKey) => {
-                  // Strip instanceId prefix for display and icon resolution
-                  const fn = bareToolFullName(internalKey);
-                  const shortRaw =
-                    group.toolLabels?.[internalKey] ?? (fn.includes('.') ? fn.slice(fn.indexOf('.') + 1) : fn);
-                  const short = humanizeUnderscores(shortRaw);
-                  return (
-                    <Flex
-                      key={internalKey}
-                      align="center"
-                      gap="2"
-                      onClick={() => toggleTool(internalKey)}
-                      style={{
-                        ...OLIVE_ROW,
-                        marginLeft: 'var(--space-3)',
-                        padding: 'var(--space-2) var(--space-3)',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <span style={CHECKBOX_ALIGN}>
-                        <Checkbox
-                          size="1"
-                          aria-label={short}
-                          checked={isToolOn(internalKey)}
-                          onCheckedChange={() => toggleTool(internalKey)}
-                          onClick={(e) => e.stopPropagation()}
-                        />
-                      </span>
-                      {renderToolIcon(fn, group)}
-                      <Flex direction="column" gap="0" style={{ flex: 1, minWidth: 0 }}>
-                        <Text size="2" weight="medium" style={{ color: 'var(--gray-11)' }} truncate>
-                          {short}
-                        </Text>
-                        <Text size="1" style={{ color: 'var(--gray-11)' }} truncate>
-                          {fn}
-                        </Text>
-                      </Flex>
-                    </Flex>
-                  );
-                })}
-                </Flex>
-              </Fold>
-            </Flex>
-          );
-        })}
-
-        {afterGroups}
-
-        {extraRows}
-
-        <Flex direction="column" gap="2" style={{ marginTop: 'var(--space-1)' }}>
-          <Text size="1" style={{ color: 'var(--gray-11)' }}>
-            {footerCaption}
-          </Text>
-          {renderBrowseMoreRow({
-            href: footerLinkHref,
-            label: footerLinkText,
-            ariaLabel: footerLinkAriaLabel,
-          })}
-        </Flex>
-      </>
-    );
+  const browseActions = {
+    href: '/workspace/actions',
+    label: t('chat.agentResources.browseWorkspaceActions', { defaultValue: 'Browse workspace actions' }),
+    ariaLabel: t('chat.agentResources.browseWorkspaceActionsAria', {
+      defaultValue: 'Open workspace actions to add or manage integrations',
+    }),
+  };
+  const browseMcp = {
+    href: '/workspace/mcp-servers/personal',
+    label: t('chat.agentResources.browseWorkspaceMcp', { defaultValue: 'Browse MCP servers' }),
+    ariaLabel: t('chat.agentResources.browseWorkspaceMcpAria', {
+      defaultValue: 'Open MCP servers to add or manage connections',
+    }),
   };
 
   return (
@@ -936,17 +684,12 @@ export function UniversalAgentResourcesPanel({
     >
       {/* Model gate warning — non-dismissable; send button is disabled externally */}
       {showModelGate && (
-        <Callout.Root color="amber" size="1" style={{ flexShrink: 0 }}>
-          <Callout.Icon>
-            <MaterialIcon name="warning" size={16} color="var(--amber-11)" />
-          </Callout.Icon>
-          <Callout.Text>
-            {t('chat.universalAgent.noReasoningModel', {
-              defaultValue:
-                'No reasoning-capable model is configured. Configure one in Settings → AI Models before using Agent mode.',
-            })}
-          </Callout.Text>
-        </Callout.Root>
+        <Notice tone="warning" style={{ flexShrink: 0 }}>
+          {t('chat.universalAgent.noReasoningModel', {
+            defaultValue:
+              'No reasoning-capable model is configured. Configure one in Settings → AI Models before using Agent mode.',
+          })}
+        </Notice>
       )}
 
       {/* Header: tabs + expand/collapse toggle */}
@@ -963,30 +706,14 @@ export function UniversalAgentResourcesPanel({
         />
         <IconButton
           aria-label={viewMode === 'overlay' ? t('recordView.exitFullscreen') : t('recordView.openFullscreen')}
-          variant="ghost"
-          color="gray"
-          size="1"
           onClick={onToggleView}
-          style={{
-            cursor: onToggleView ? 'pointer' : 'default',
-            flexShrink: 0,
-            // Radix pulls ghost buttons out by their padding; the header has its own.
-            margin: 0,
-            padding: 0,
-            width: 32,
-            height: 32,
-          }}
-        >
-          <MaterialIcon
-            name={viewMode === 'overlay' ? 'close_fullscreen' : 'open_in_full'}
-            size={16}
-            color="var(--slate-11)"
-          />
-        </IconButton>
+          size="md"
+          icon={viewMode === 'overlay' ? 'close_fullscreen' : 'open_in_full'}
+        />
       </Flex>
 
       {allTabsOff && (
-        <Text size="2" role="note" style={{ color: 'var(--slate-11)', padding: 'var(--space-2) var(--space-1)' }}>
+        <Text size="2" role="note" style={{ color: 'var(--text-secondary)', padding: 'var(--space-2) var(--space-1)' }}>
           {t('chat.agentResources.allTabsOff', {
             defaultValue: 'Internal search and Actions are off. Turn one on in the + menu to choose what this chat uses.',
           })}
@@ -996,7 +723,7 @@ export function UniversalAgentResourcesPanel({
       {/* Search (Actions + MCP tabs only) */}
       {!allTabsOff && (tab === 'actions' || tab === 'mcp') && (
         <Flex align="center" gap="2" style={{ width: '100%', flexShrink: 0 }}>
-          <PanelSearchInput value={search} onChange={setSearch} placeholder={searchPlaceholder} />
+          <SearchField style={{ width: '100%' }} value={search} onChange={setSearch} placeholder={searchPlaceholder} />
         </Flex>
       )}
 
@@ -1004,7 +731,7 @@ export function UniversalAgentResourcesPanel({
       {(tab === 'actions' || tab === 'mcp') &&
         selectedTools === null &&
         (tab === 'actions' ? toolGroups : mcpGroups).length > 0 && (
-          <Text size="1" style={{ color: 'var(--slate-11)', padding: '0 var(--space-1)', flexShrink: 0 }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)', padding: '0 var(--space-1)', flexShrink: 0 }}>
             {tab === 'actions' ? t('chat.actionsDefaultScopeHint') : t('chat.mcpDefaultScopeHint')}
           </Text>
         )}
@@ -1037,153 +764,115 @@ export function UniversalAgentResourcesPanel({
 
         {/* Actions — from my-toolsets: connected actions' tools, then the ones to connect */}
         {tab === 'actions' &&
-          renderResourceGroupsTab({
-            groups: filteredToolGroups,
-            keyPrefix: 'toolset',
-            loading: toolsLoading,
-            error: toolsError,
-            hasAnyBeforeFilter:
-              toolGroups.length > 0 || toolsetsToConnect.length > 0 || apiActionsNotConnected.length > 0,
-            loadingText: t('chat.universalAgent.loadingTools', { defaultValue: 'Loading actions…' }),
-            noDataText: t('chat.universalAgent.noActions', {
-              defaultValue: 'No authenticated actions found. Connect integrations in Workspace → Actions.',
-            }),
-            noMatchText: t('chat.agentResources.noActionMatches', {
-              defaultValue: 'No actions match your search.',
-            }),
-            footerCaption: t('chat.agentResources.configureMoreActions', {
-              defaultValue: 'Configure more actions',
-            }),
-            footerLinkHref: '/workspace/actions',
-            footerLinkText: t('chat.agentResources.browseWorkspaceActions', {
-              defaultValue: 'Browse workspace actions',
-            }),
-            footerLinkAriaLabel: t('chat.agentResources.browseWorkspaceActionsAria', {
-              defaultValue: 'Open workspace actions to add or manage integrations',
-            }),
-            renderGroupIcon: (group) => (
-              <UniversalToolsetRowIcon
-                toolsetSlug={group.toolsetSlug}
-                label={group.label}
-                iconPath={group.iconPath}
-              />
-            ),
-            renderToolIcon: (fn) => {
-              const toolPrefix = fn.includes('.') ? fn.slice(0, fn.indexOf('.')) : fn;
-              return <ConnectorIcon type={resolveConnectorType(toolPrefix)} size={16} />;
-            },
-            afterGroups: hasNextPage ? (
-              <Flex align="center" style={{ paddingTop: 'var(--space-1)' }}>
-                <button
+          (toolsLoading ? (
+            <ResourceGroupsSkeleton
+              label={t('chat.universalAgent.loadingTools', { defaultValue: 'Loading actions…' })}
+            />
+          ) : toolsError ? (
+            renderFailedTab(toolsError, () => void loadPage(1))
+          ) : filteredToolGroups.length === 0 &&
+            filteredToolsetsToConnect.length === 0 &&
+            filteredApiActionsToConnect.length === 0 ? (
+            renderEmptyTab(
+              toolGroups.length > 0 || toolsetsToConnect.length > 0 || apiActionsNotConnected.length > 0
+                ? t('chat.agentResources.noActionMatches', { defaultValue: 'No actions match your search.' })
+                : t('chat.universalAgent.noActions', {
+                    defaultValue: 'No authenticated actions found. Connect integrations in Workspace → Actions.',
+                  }),
+              browseActions
+            )
+          ) : (
+            <ToolGroupsList
+              {...toolList}
+              groups={filteredToolGroups}
+              keyPrefix="toolset"
+              renderGroupIcon={(group) => (
+                <UniversalToolsetRowIcon toolsetSlug={group.toolsetSlug} label={group.label} iconPath={group.iconPath} />
+              )}
+              renderToolIcon={(name) => <ConnectorIcon type={resolveConnectorType(name.split('.')[0])} size={16} />}
+              footerCaption={t('chat.agentResources.configureMoreActions', { defaultValue: 'Configure more actions' })}
+              browseMore={browseActions}
+            >
+              {hasNextPage && (
+                <Button
+                  intent="link"
+                  size="sm"
                   type="button"
                   onClick={handleLoadMore}
-                  disabled={isLoadingMore}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    cursor: isLoadingMore ? 'default' : 'pointer',
-                    color: 'var(--olive-11)',
-                    fontSize: 12,
-                    padding: 0,
-                    textAlign: 'left',
-                  }}
+                  loading={isLoadingMore}
+                  loadingLabel={t('agentBuilder.loadingMore', { defaultValue: 'Loading more…' })}
+                  style={{ alignSelf: 'flex-start' }}
                 >
-                  {isLoadingMore
-                    ? t('agentBuilder.loadingMore', { defaultValue: 'Loading more…' })
-                    : t('agentBuilder.loadMore', { defaultValue: 'Load more' })}
-                </button>
-              </Flex>
-            ) : null,
-            extraRows:
-              filteredToolsetsToConnect.length > 0 || filteredApiActionsToConnect.length > 0 ? (
-                <>
-                  <ToolsetConnectRows
-                    toolsets={filteredToolsetsToConnect}
-                    rowStyle={OLIVE_ROW}
-                    renderIcon={(ts) => (
-                      <UniversalToolsetRowIcon
-                        toolsetSlug={ts.toolsetType ?? ts.name}
-                        label={actionName(ts)}
-                        iconPath={ts.iconPath || undefined}
-                      />
-                    )}
-                    onConnected={(id) => void handleActionConnected(id)}
+                  {t('agentBuilder.loadMore', { defaultValue: 'Load more' })}
+                </Button>
+              )}
+              <ToolsetConnectRows
+                toolsets={filteredToolsetsToConnect}
+                renderIcon={(ts) => (
+                  <UniversalToolsetRowIcon
+                    toolsetSlug={ts.toolsetType ?? ts.name}
+                    label={actionName(ts)}
+                    iconPath={ts.iconPath || undefined}
                   />
-                  <ApiActionConnectRows
-                    actions={filteredApiActionsToConnect}
-                    isAdmin={isAdmin}
-                    rowStyle={OLIVE_ROW}
-                    showHeading={filteredToolsetsToConnect.length === 0}
-                    onConnected={(id) => void handleActionConnected(id)}
-                  />
-                </>
-              ) : undefined,
-          })}
+                )}
+                onConnected={(id) => void handleActionConnected(id)}
+              />
+              <ApiActionConnectRows
+                actions={filteredApiActionsToConnect}
+                isAdmin={isAdmin}
+                showHeading={filteredToolsetsToConnect.length === 0}
+                onConnected={(id) => void handleActionConnected(id)}
+              />
+            </ToolGroupsList>
+          ))}
 
         {/* MCP — from my-mcp-servers: connected servers' tools, then the ones to connect */}
         {tab === 'mcp' &&
-          renderResourceGroupsTab({
-            groups: filteredMcpGroups,
-            keyPrefix: 'mcp',
-            loading: mcpLoading,
-            error: mcpError,
-            hasAnyBeforeFilter: mcpGroups.length > 0 || mcpToConnect.length > 0,
-            loadingText: t('chat.universalAgent.loadingMcp', { defaultValue: 'Loading MCP servers…' }),
-            noDataText: t('chat.universalAgent.noMcpServers', {
-              defaultValue: 'No authenticated MCP servers found. Connect one in Workspace → MCP Servers.',
-            }),
-            noMatchText: t('chat.agentResources.noMcpMatches', {
-              defaultValue: 'No MCP servers match your search.',
-            }),
-            footerCaption: t('chat.agentResources.configureMoreMcp', {
-              defaultValue: 'Configure more MCP servers',
-            }),
-            footerLinkHref: '/workspace/mcp-servers/personal',
-            footerLinkText: t('chat.agentResources.browseWorkspaceMcp', {
-              defaultValue: 'Browse MCP servers',
-            }),
-            footerLinkAriaLabel: t('chat.agentResources.browseWorkspaceMcpAria', {
-              defaultValue: 'Open MCP servers to add or manage connections',
-            }),
-            renderGroupIcon: (group) => (
-              <McpServerIcon instanceId={group.instanceId} typeId={group.typeId} name={group.label} size={18} />
-            ),
-            renderToolIcon: (_fn, group) => (
-              <McpServerIcon instanceId={group.instanceId} typeId={group.typeId} name={group.label} size={16} color="var(--gray-11)" />
-            ),
-            extraRows:
-              filteredMcpToConnect.length > 0 ? (
-                <McpConnectRows
-                  servers={filteredMcpToConnect}
-                  rowStyle={OLIVE_ROW}
-                  onConnected={(id) => void handleMcpConnected(id)}
-                />
-              ) : undefined,
-          })}
+          (mcpLoading ? (
+            <ResourceGroupsSkeleton
+              label={t('chat.universalAgent.loadingMcp', { defaultValue: 'Loading MCP servers…' })}
+            />
+          ) : mcpError ? (
+            renderFailedTab(mcpError, () => void loadMcp())
+          ) : filteredMcpGroups.length === 0 && filteredMcpToConnect.length === 0 ? (
+            renderEmptyTab(
+              mcpGroups.length > 0 || mcpToConnect.length > 0
+                ? t('chat.agentResources.noMcpMatches', { defaultValue: 'No MCP servers match your search.' })
+                : t('chat.universalAgent.noMcpServers', {
+                    defaultValue: 'No authenticated MCP servers found. Connect one in Workspace → MCP Servers.',
+                  }),
+              browseMcp
+            )
+          ) : (
+            <ToolGroupsList
+              {...toolList}
+              groups={filteredMcpGroups}
+              keyPrefix="mcp"
+              renderGroupIcon={(group) => (
+                <McpServerIcon instanceId={group.instanceId} typeId={group.typeId} name={group.label} size={18} />
+              )}
+              renderToolIcon={(_name, group) => (
+                <McpServerIcon instanceId={group.instanceId} typeId={group.typeId} name={group.label} size={16} color="var(--text-secondary)" />
+              )}
+              footerCaption={t('chat.agentResources.configureMoreMcp', { defaultValue: 'Configure more MCP servers' })}
+              browseMore={browseMcp}
+            >
+              <McpConnectRows servers={filteredMcpToConnect} onConnected={(id) => void handleMcpConnected(id)} />
+            </ToolGroupsList>
+          ))}
       </Flex>
 
       {/* Footer */}
       <Flex align="center" justify="between" gap="2" style={{ flexShrink: 0 }}>
-        <Button
-          type="button"
-          size="1"
-          variant="ghost"
-          color="gray"
-          className="touch-size"
-          onClick={resetToDefaults}
-          style={{ height: 28, margin: 0, padding: '0 var(--space-2)', gap: 'var(--space-1)', cursor: 'pointer' }}
-        >
-          <MaterialIcon name="restart_alt" size={16} color="var(--slate-11)" />
-          <Text size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
-            {t('chat.agentResources.resetDefaults', { defaultValue: 'Reset to defaults' })}
-          </Text>
+        <Button intent="quiet" size="sm" type="button" className="touch-size" icon="restart_alt" onClick={resetToDefaults}>
+          {t('chat.agentResources.resetDefaults', { defaultValue: 'Reset to defaults' })}
         </Button>
         {tab !== 'actions' && tab !== 'mcp' && (
           <FilterPanelFooterExtras selection={selection} onSelectionChange={handleCollectionSelectionChange} />
         )}
         {(tab === 'actions' || tab === 'mcp') && (
           <Flex align="center" gap="2">
-            <Text size="1" style={{ color: 'var(--gray-11)' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
               {t('chat.universalAgent.toolCount', {
                 count: selectedCount,
                 defaultValue: `{{count}} tools`,

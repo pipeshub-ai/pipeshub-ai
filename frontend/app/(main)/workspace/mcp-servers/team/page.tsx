@@ -3,9 +3,10 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Flex } from '@radix-ui/themes';
-import { FootNote } from '@/app/components/ui/foot-note';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Flex } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Notice } from '@/app/components/ui/notice';
 import { toast } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api';
 import { ServiceGate } from '@/app/components/ui/service-gate';
@@ -19,11 +20,11 @@ import {
   selectFeatureFlagsLoaded,
 } from '@/lib/store/feature-flags-store';
 import { EnterpriseFeatureNotice, isMcpInstanceReadOnly } from '@/config';
-import { ConfirmationDialog, WorkspaceHeaderIconButton } from '../../components';
+import { ConfirmationDialog } from '../../components';
 import { orgInstancesWithStatus, useMcpTeamStore } from './store';
 import { McpServersApi } from '../api';
 import { mcpOAuthFailureMessage, useMcpOAuthPopup } from '../hooks/use-mcp-oauth-popup';
-import { McpAddServerButton, McpAuthDialog, McpServerPage, McpServersLayout } from '../components';
+import { McpAuthDialog, McpServerPage, McpServersLayout } from '../components';
 import type { McpMyServerEntry } from '../types';
 import { isOfferedForNewServers } from '../catalog-replacement';
 import { reloadMcpLogos } from '../logo-store';
@@ -289,18 +290,16 @@ function TeamMcpServersPageContent() {
           actions={
             <>
               <Button
-                size="2"
-                variant="soft"
-                color="gray"
-                className="touch-hit"
+                intent="secondary"
+                iconEnd="arrow_forward"
                 onClick={() => router.push('/workspace/mcp-servers/personal/')}
-                style={{ cursor: 'pointer' }}
               >
                 {t('workspace.sidebar.nav.yourMcpServers')}
-                <MaterialIcon name="arrow_forward" size={16} color="var(--gray-11)" />
               </Button>
-              <McpAddServerButton onClick={store.openCreateCustom} />
-              <WorkspaceHeaderIconButton icon="refresh" onClick={refresh} aria-label={t('action.refresh')} />
+              <IconButton intent="secondary" size="md" icon="refresh" tooltip aria-label={t('action.refresh')} onClick={refresh} />
+              <Button type="button" icon="add" onClick={store.openCreateCustom}>
+                {t('workspace.mcpServers.addServer')}
+              </Button>
             </>
           }
           isLoading={store.isLoading}
@@ -331,31 +330,28 @@ function TeamMcpServersPageContent() {
                   actionHintKey="storedSettings.deleteUnreadableHint"
                 />
                 {storeUnavailable && (
-                  <Box role="alert" data-testid="mcp-store-unavailable">
-                    <FootNote tone="caution">{t('workspace.mcpServers.unavailable')}</FootNote>
-                  </Box>
+                  <Notice role="alert" tone="warning" data-testid="mcp-store-unavailable">
+                    {t('workspace.mcpServers.unavailable')}
+                  </Notice>
                 )}
                 {agentsThatLostAServer.length > 0 && (
-                  <Box role="status" data-testid="mcp-deleted-unreadable-agents">
-                    <FootNote
-                      tone="caution"
-                      icon="warning"
-                      action={
-                        <Button size="1" variant="soft" color="gray" onClick={() => setAgentsThatLostAServer([])}>
-                          {t('storedSettings.dismiss')}
-                        </Button>
-                      }
-                    >
-                      <Flex as="span" direction="column" gap="1">
-                        <span>
-                          {t('storedSettings.deletedUnreadableAgents', { count: agentsThatLostAServer.length })}
-                        </span>
-                        {agentsThatLostAServer.map((agent) => (
-                          <span key={agent.id}>{agent.name || agent.id}</span>
-                        ))}
-                      </Flex>
-                    </FootNote>
-                  </Box>
+                  <Notice
+                    role="status"
+                    tone="warning"
+                    data-testid="mcp-deleted-unreadable-agents"
+                    action={
+                      <Button intent="secondary" size="sm" onClick={() => setAgentsThatLostAServer([])}>
+                        {t('storedSettings.dismiss')}
+                      </Button>
+                    }
+                  >
+                    <Flex as="span" direction="column" gap="1">
+                      <span>{t('storedSettings.deletedUnreadableAgents', { count: agentsThatLostAServer.length })}</span>
+                      {agentsThatLostAServer.map((agent) => (
+                        <span key={agent.id}>{agent.name || agent.id}</span>
+                      ))}
+                    </Flex>
+                  </Notice>
                 )}
               </Flex>
             ) : null

@@ -81,7 +81,7 @@ const backButton = () => screen.getByRole('button', { name: 'Back to filters' })
 const wrapPopover = (onOpenChange: (o: boolean) => void = () => undefined) =>
   wrap(
     <ComposerFiltersPopover open onOpenChange={onOpenChange}>
-      <ComposerFiltersButton iconColor="var(--gray-11)" />
+      <ComposerFiltersButton />
     </ComposerFiltersPopover>,
   );
 
@@ -184,7 +184,7 @@ describe('Home view', () => {
 
 describe('Filters button badge', () => {
   it('shows nothing when no value is chosen, and never moves the button', () => {
-    wrap(<ComposerFiltersButton iconColor="var(--gray-11)" />);
+    wrap(<ComposerFiltersButton />);
     expect(screen.queryByTestId('composer-filters-badge')).toBeNull();
     expect(screen.getByRole('button', { name: 'Filters' })).toBeTruthy();
   });
@@ -195,7 +195,7 @@ describe('Filters button badge', () => {
       { id: 'u2', name: 'Sam Lee' },
     ]);
     filters().setModifiers(NEW_CHAT_KEY, [{ id: 'p-arjun', name: 'Arjun Rao' }]);
-    wrap(<ComposerFiltersButton iconColor="var(--gray-11)" />);
+    wrap(<ComposerFiltersButton />);
     expect(screen.getByTestId('composer-filters-badge').textContent).toBe('3');
     expect(screen.getByRole('button', { name: 'Filters, 3 set' })).toBeTruthy();
   });
@@ -548,7 +548,7 @@ describe('People view (Last modified by)', () => {
     filters().setPeople(NEW_CHAT_KEY, [{ id: 'u1', name: 'Priya Shah' }]);
     wrap(
       <>
-        <ComposerFiltersButton iconColor="var(--gray-11)" />
+        <ComposerFiltersButton />
         <ComposerFiltersPanel />
       </>,
     );
@@ -912,7 +912,7 @@ describe('Chips above the message box', () => {
   it('clears on its own, leaving the other chips, and the button badge counts it', () => {
     filters().setPeople(NEW_CHAT_KEY, [{ id: 'u1', name: 'Priya Shah' }]);
     filters().setDate(NEW_CHAT_KEY, { field: 'created', after: '2026-12-01' });
-    const { unmount } = wrap(<ComposerFiltersButton iconColor="var(--gray-11)" />);
+    const { unmount } = wrap(<ComposerFiltersButton />);
     expect(screen.getByTestId('composer-filters-badge').textContent).toBe('2');
     unmount();
     chipRow();

@@ -2,7 +2,8 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { AgentMark } from '@/app/components/harness-jobs';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
@@ -28,11 +29,11 @@ function WorkingFiles({ count, onOpen, tap }: { count: number; onOpen?: () => vo
   const { t } = useTranslation();
   const label = (
     <>
-      <MaterialIcon name="folder_open" size={ICON_SIZES.SECONDARY} color="var(--gray-11)" />
-      <Text size="2" style={{ flex: 1, minWidth: 0, textAlign: 'left', color: onOpen ? 'var(--gray-12)' : 'var(--gray-11)' }}>
+      <MaterialIcon name="folder_open" size={ICON_SIZES.SECONDARY} color="var(--text-secondary)" />
+      <Text size="2" style={{ flex: 1, minWidth: 0, textAlign: 'left', color: onOpen ? 'var(--text-primary)' : 'var(--text-secondary)' }}>
         {t('jobReport.workingFiles', { count })}
       </Text>
-      {onOpen ? <MaterialIcon name="chevron_right" size={ICON_SIZES.SECONDARY} color="var(--gray-11)" /> : null}
+      {onOpen ? <MaterialIcon name="chevron_right" size={ICON_SIZES.SECONDARY} color="var(--text-secondary)" /> : null}
     </>
   );
   const style: React.CSSProperties = { display: 'flex', alignItems: 'center', gap: 'var(--space-2)', minHeight: tap ?? 32, minWidth: 0, padding: '0 var(--space-1)' };
@@ -101,26 +102,26 @@ export function JobReport({ part, facts, title, shownFiles }: JobReportProps) {
         <Flex align="center" style={{ flexShrink: 0 }} title={agentName(engine)}>
           <AgentMark agent={agentName(engine)} size={14} />
         </Flex>
-        <Text size="2" data-testid="job-report-byline" style={{ flex: '0 1 auto', minWidth: 0, color: 'var(--gray-11)' }}>
+        <Text size="2" data-testid="job-report-byline" style={{ flex: '0 1 auto', minWidth: 0, color: 'var(--text-secondary)' }}>
           {nameOpens ? (
             <button
               type="button"
               className="job-card-control"
               data-testid="job-report-open"
               onClick={nameOpens}
-              style={{ ...CONTROL_RESET, cursor: 'pointer', fontWeight: 500, color: 'var(--gray-12)', minHeight: tap, textAlign: 'left', borderRadius: 'var(--radius-1)' }}
+              style={{ ...CONTROL_RESET, cursor: 'pointer', fontWeight: 500, color: 'var(--text-primary)', minHeight: tap, textAlign: 'left', borderRadius: 'var(--radius-1)' }}
             >
               {title}
             </button>
           ) : (
-            <span style={{ fontWeight: 500, color: 'var(--gray-12)' }}>{title}</span>
+            <span style={{ fontWeight: 500, color: 'var(--text-primary)' }}>{title}</span>
           )}
           <span data-testid="job-report-outcome" style={facts.state.status === 'couldntFinish' ? { color: 'var(--red-11)' } : undefined}>
             {` · ${outcome}`}
           </span>
         </Text>
         {facts.partial ? (
-          <Badge size="1" color="gray" variant="soft" data-testid="job-report-partial" style={{ flexShrink: 0 }}>
+          <Badge data-testid="job-report-partial" style={{ flexShrink: 0 }}>
             {t('jobReport.partial')}
           </Badge>
         ) : null}
@@ -131,7 +132,7 @@ export function JobReport({ part, facts, title, shownFiles }: JobReportProps) {
         </Text>
       ) : null}
       {failure ? (
-        <Text size="2" data-testid="job-report-failure" style={{ color: 'var(--gray-11)' }}>
+        <Text size="2" data-testid="job-report-failure" style={{ color: 'var(--text-secondary)' }}>
           {failure}
         </Text>
       ) : null}

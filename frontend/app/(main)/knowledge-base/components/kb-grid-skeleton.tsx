@@ -1,6 +1,7 @@
 'use client';
 
 import { Box, Flex } from '@radix-ui/themes';
+import { Card } from '@/app/components/ui/card';
 import { SkeletonBar, SkeletonGlyph } from '@/app/components/ui/list-skeleton';
 import { ProgressiveBlur } from '@/app/components/ui/progressive-blur';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
@@ -19,7 +20,7 @@ export function KbGridSkeleton({ label }: { label: string }) {
       role="status"
       aria-busy="true"
       aria-label={label}
-      style={{ flex: 1, minHeight: 0, backgroundColor: 'var(--olive-1)' }}
+      style={{ flex: 1, minHeight: 0, backgroundColor: 'var(--surface-raised)' }}
     >
       <Box style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
         <Box
@@ -41,18 +42,8 @@ export function KbGridSkeleton({ label }: { label: string }) {
           >
             {Array.from({ length: CARDS }, (_, i) => {
               return (
-                <Flex
-                  key={i}
-                  direction="column"
-                  gap="2"
-                  style={{
-                    border: '1px solid var(--olive-3)',
-                    borderRadius: 'var(--radius-2)',
-                    backgroundColor: 'var(--olive-1)',
-                    padding: 'var(--space-3)',
-                  }}
-                >
-                  <Flex align="center" justify="between" style={{ height: isMobile ? 40 : 24 }}>
+                <Card key={i} padding="sm" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
+                  <Flex align="center" justify="between" style={{ height: isMobile ? 'var(--control-md)' : 'var(--control-sm)' }}>
                     <SkeletonGlyph size={20} />
                     <SkeletonBar width={16} style={{ height: 4 }} />
                   </Flex>
@@ -65,7 +56,7 @@ export function KbGridSkeleton({ label }: { label: string }) {
                   <Flex align="center" style={{ minHeight: 16 }}>
                     <SkeletonBar width="60%" size="paragraph" />
                   </Flex>
-                </Flex>
+                </Card>
               );
             })}
           </Box>

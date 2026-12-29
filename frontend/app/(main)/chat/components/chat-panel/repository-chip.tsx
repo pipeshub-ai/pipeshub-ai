@@ -1,7 +1,8 @@
 'use client';
 
 import { useState } from 'react';
-import { Flex, IconButton, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
@@ -69,28 +70,25 @@ export function RepositoryChip({
         padding: '0 var(--space-1) 0 var(--space-2)',
         minHeight: isMobile ? 44 : 28,
         borderRadius: 'var(--radius-2)',
-        border: '1px solid var(--olive-5)',
-        background: 'var(--olive-2)',
+        border: '1px solid var(--border-strong)',
+        background: 'var(--surface-subtle)',
       }}
     >
-      <MaterialIcon name="call_split" size={14} color="var(--slate-11)" />
-      <Text size="1" style={{ color: 'var(--slate-12)', overflowWrap: 'anywhere' }}>
+      <MaterialIcon name="call_split" size={14} color="var(--text-secondary)" />
+      <Text size="1" style={{ color: 'var(--text-primary)', overflowWrap: 'anywhere' }}>
         {shown.branch
           ? t('chat.repository.chip', { repository: shown.name, branch: shown.branch })
           : t('chat.repository.chipNoBranch', { repository: shown.name })}
       </Text>
       <IconButton
-        size="1"
-        variant="ghost"
-        color="gray"
         disabled={busy}
         data-testid="repository-chip-clear"
         aria-label={t('chat.repository.clear')}
         onClick={() => void clear()}
-        style={isMobile ? { minWidth: 44, minHeight: 44 } : undefined}
-      >
-        <MaterialIcon name="close" size={14} color="var(--slate-11)" />
-      </IconButton>
+        size="sm"
+        icon="close"
+        className="touch-size"
+      />
     </Flex>
   );
 }

@@ -1,7 +1,9 @@
 'use client';
 
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Flex, IconButton, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
 import { Link } from '@/lib/navigation';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ICON_SIZE_DEFAULT } from '@/app/components/sidebar';
@@ -29,9 +31,9 @@ export function EnterpriseSidebarEntry({ isActive }: EnterpriseSidebarEntryProps
   if (dismissed) {
     return (
       // The border sets the link apart from the list scrolling behind it.
-      <Box style={{ padding: 'var(--space-2)', borderTop: '1px solid var(--olive-3)' }}>
+      <Box style={{ padding: 'var(--space-2)', borderTop: '1px solid var(--border-subtle)' }}>
         <WorkspaceSidebarItem
-          icon={<MaterialIcon name="workspace_premium" size={ICON_SIZE_DEFAULT} color="var(--slate-11)" />}
+          icon={<MaterialIcon name="workspace_premium" size={ICON_SIZE_DEFAULT} color="var(--text-secondary)" />}
           label={t('workspace.sidebar.nav.enterprise')}
           href={href}
           isActive={isActive}
@@ -60,24 +62,19 @@ export function EnterpriseSidebarEntry({ isActive }: EnterpriseSidebarEntryProps
           <span aria-hidden="true" style={{ display: 'inline-flex', flexShrink: 0 }}>
             <MaterialIcon name="workspace_premium" size={18} color="var(--accent-11)" />
           </span>
-          <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', flex: 1, minWidth: 0 }}>
+          <Text size="2" weight="medium" style={{ color: 'var(--text-primary)', flex: 1, minWidth: 0 }}>
             {t('workspace.enterprise.sidebarCard.title')}
           </Text>
           <IconButton
-            size="1"
-            variant="ghost"
-            color="gray"
-            className="touch-hit"
+            icon="close"
             aria-label={t('workspace.enterprise.sidebarCard.dismiss')}
             onClick={dismiss}
-          >
-            <MaterialIcon name="close" size={16} color="currentColor" />
-          </IconButton>
+          />
         </Flex>
-        <Text size="1" style={{ color: 'var(--slate-11)' }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
           {t(isPro(plan) ? 'workspace.enterprise.sidebarCard.bodyPro' : 'workspace.enterprise.sidebarCard.body')}
         </Text>
-        <Button asChild size="1" className="touch-hit" style={{ alignSelf: 'flex-start' }}>
+        <Button size="sm" asChild style={{ alignSelf: 'flex-start' }}>
           <Link href={href}>{t('workspace.enterprise.sidebarCard.action')}</Link>
         </Button>
       </Flex>

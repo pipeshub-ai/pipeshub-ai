@@ -1,9 +1,10 @@
 'use client';
 
 import React, { useCallback, useEffect } from 'react';
-import { Flex, Box, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { useOnboardingStore } from '../store';
+import { StepCard } from './step-card';
 import { toast } from '@/lib/store/toast-store';
 import { ProviderGrid } from '@/app/(main)/workspace/ai-models/components';
 import type { AIModelProvider } from '@/app/(main)/workspace/ai-models/types';
@@ -85,72 +86,40 @@ export function StepEmbeddingModel({
 
   return (
     <>
-      <Box
-        style={{
-          backgroundColor: 'var(--gray-2)',
-          border: '1px solid var(--gray-4)',
-          borderRadius: 'var(--radius-3)',
-          width: 'min(1100px, 100%)',
-          maxHeight: '100%',
-          display: 'flex',
-          flexDirection: 'column',
-          overflow: 'hidden',
-        }}
-      >
-        <Box
-          style={{
-            flexShrink: 0,
-            padding: '12px 16px 12px',
-            borderBottom: '1px solid var(--gray-4)',
-          }}
-        >
-          <Text
-            as="div"
-            size="1"
-            style={{ color: 'var(--gray-11)', marginBottom: '4px', letterSpacing: '0.02em' }}
-          >
-            {t('onboarding.systemConfig')}
-          </Text>
-          <Text as="div" size="4" weight="bold" style={{ color: 'var(--gray-12)' }}>
-            {t('onboarding.stepHeading', { name: t('onboarding.steps.embeddingModel.title') })}
-          </Text>
-        </Box>
-
-        <Box style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '12px' }}>
-          <Flex direction="column" gap="5">
-            {!manager.isLoading && embedCount === 0 && (
-              <Text size="2" style={{ color: 'var(--gray-11)', display: 'block' }}>
-                {registryHasSystemDefaultEmbedding
-                  ? t('onboarding.embeddingStepHint')
-                  : t('onboarding.embeddingStepHintNoRegistryDefault')}
-              </Text>
-            )}
-            <ProviderGrid
-              layout="embedded"
-              hideCapabilityBadges
-              showEmbeddingBuiltinPlaceholder={false}
-              providers={manager.providers}
-              configuredModels={manager.configuredModels}
-              searchQuery={manager.searchQuery}
-              onSearchChange={manager.setSearchQuery}
-              mainSection={manager.mainSection}
-              onMainSectionChange={manager.setMainSection}
-              capabilitySection={manager.capabilitySection}
-              onCapabilitySectionChange={manager.setCapabilitySection}
-              onAdd={manager.openAdd}
-              onEdit={manager.openEdit}
-              onSetDefault={manager.handleSetDefault}
-              onDelete={manager.openDelete}
-              onRotate={manager.openRotate}
-              isLoading={manager.isLoading}
-              onRefresh={() => {
-                void manager.loadProviders();
-                void manager.loadModels();
-              }}
-            />
-          </Flex>
-        </Box>
-      </Box>
+      <StepCard title={t('onboarding.stepHeading', { name: t('onboarding.steps.embeddingModel.title') })}>
+        <Flex direction="column" gap="5">
+          {!manager.isLoading && embedCount === 0 && (
+            <Text size="2" style={{ color: 'var(--text-secondary)', display: 'block' }}>
+              {registryHasSystemDefaultEmbedding
+                ? t('onboarding.embeddingStepHint')
+                : t('onboarding.embeddingStepHintNoRegistryDefault')}
+            </Text>
+          )}
+          <ProviderGrid
+            layout="embedded"
+            hideCapabilityBadges
+            showEmbeddingBuiltinPlaceholder={false}
+            providers={manager.providers}
+            configuredModels={manager.configuredModels}
+            searchQuery={manager.searchQuery}
+            onSearchChange={manager.setSearchQuery}
+            mainSection={manager.mainSection}
+            onMainSectionChange={manager.setMainSection}
+            capabilitySection={manager.capabilitySection}
+            onCapabilitySectionChange={manager.setCapabilitySection}
+            onAdd={manager.openAdd}
+            onEdit={manager.openEdit}
+            onSetDefault={manager.handleSetDefault}
+            onDelete={manager.openDelete}
+            onRotate={manager.openRotate}
+            isLoading={manager.isLoading}
+            onRefresh={() => {
+              void manager.loadProviders();
+              void manager.loadModels();
+            }}
+          />
+        </Flex>
+      </StepCard>
       {manager.dialogs}
     </>
   );

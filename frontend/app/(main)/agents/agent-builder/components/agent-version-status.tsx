@@ -1,16 +1,10 @@
 'use client';
 
 import React from 'react';
-import { Badge, Flex } from '@radix-ui/themes';
+import { Flex } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
 import { useTranslation } from 'react-i18next';
 import type { AgentVersioning } from '../../types';
-
-const dot = (
-  <span
-    aria-hidden
-    style={{ width: 6, height: 6, borderRadius: '50%', background: 'currentColor', display: 'inline-block' }}
-  />
-);
 
 /**
  * Where the agent stands against its published versions (OWD-14): the version chats run, and whether there are
@@ -28,8 +22,7 @@ export function AgentVersionStatus({
   const { t } = useTranslation();
   if (!editing) {
     return (
-      <Badge size="1" color="gray" variant="soft" data-testid="agent-version-status" style={{ gap: 6 }}>
-        {dot}
+      <Badge dot data-testid="agent-version-status">
         {t('agentVersions.notPublishedYet')}
       </Badge>
     );
@@ -37,13 +30,11 @@ export function AgentVersionStatus({
   if (!versioning) return null;
   return (
     <Flex align="center" gap="2" wrap="wrap" data-testid="agent-version-status">
-      <Badge size="1" color="green" variant="soft" style={{ gap: 6 }}>
-        {dot}
+      <Badge tone="success" dot>
         {t('agentVersions.liveVersion', { version: versioning.latestVersion })}
       </Badge>
       {unpublished ? (
-        <Badge size="1" color="amber" variant="soft" style={{ gap: 6 }}>
-          {dot}
+        <Badge tone="warning" dot>
           {t('agentVersions.unpublishedChanges')}
         </Badge>
       ) : null}

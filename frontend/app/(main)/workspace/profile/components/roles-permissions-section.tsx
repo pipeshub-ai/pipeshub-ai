@@ -22,7 +22,7 @@ export function RolesPermissionsSection({ role }: RolesPermissionsSectionProps) 
           readOnly
           variant="soft"
           color="gray"
-          style={{ color: 'var(--gray-11)' }}
+          style={{ color: 'var(--text-secondary)' }}
         />
       </SettingsRow>
     </SettingsSection>

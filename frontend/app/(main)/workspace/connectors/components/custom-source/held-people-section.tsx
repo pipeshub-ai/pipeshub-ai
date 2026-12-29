@@ -2,11 +2,12 @@
 
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertDialog, Badge, Button, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
 import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
 import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
 import { useToastStore } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { CustomSourceApi, type HeldEmail } from './api';
@@ -50,7 +51,7 @@ export function HeldPeopleSection({ sourceId, readOnly = false }: { sourceId: st
       ) : !list.items ? (
         <ListSkeleton variant="two-line" count={2} />
       ) : list.items.length === 0 && !list.hasMore ? (
-        <Text size="2" style={{ color: 'var(--gray-11)' }}>
+        <Text size="2" style={{ color: 'var(--text-secondary)' }}>
           {t('workspace.customSources.held.none')}
         </Text>
       ) : (
@@ -61,15 +62,14 @@ export function HeldPeopleSection({ sourceId, readOnly = false }: { sourceId: st
                 <Text size="2" style={{ overflowWrap: 'anywhere' }}>
                   {held.email}
                 </Text>
-                <Badge color={held.released ? 'amber' : 'gray'} variant="soft">
+                <Badge tone={held.released ? 'warning' : 'neutral'}>
                   {t(held.released ? 'workspace.customSources.held.needsConfirmation' : 'workspace.customSources.held.notJoined')}
                 </Badge>
               </Flex>
               {held.released && !readOnly ? (
                 <Button
-                  size="1"
-                  variant="soft"
-                  className="touch-hit"
+                  size="sm"
+                  intent="accent"
                   disabled={busy}
                   aria-label={t('workspace.customSources.held.confirmNamed', { email: held.email })}
                   onClick={() => setAsking(held)}
@@ -81,9 +81,9 @@ export function HeldPeopleSection({ sourceId, readOnly = false }: { sourceId: st
           ))}
           {list.hasMore ? (
             <Flex>
-              <LoadingButton size="1" variant="soft" color="gray" className="touch-hit" loading={list.busy} onClick={list.more}>
+              <Button size="sm" intent="secondary" loading={list.busy} onClick={list.more}>
                 {t('workspace.customSources.showMore')}
-              </LoadingButton>
+              </Button>
             </Flex>
           ) : null}
           {list.error ? (
@@ -99,12 +99,7 @@ export function HeldPeopleSection({ sourceId, readOnly = false }: { sourceId: st
           if (!open && !busy) setAsking(null);
         }}
         title={t('workspace.customSources.held.confirmTitle')}
-        // An address has no place to break, and a long one would push the dialog off a phone's screen.
-        message={
-          <AlertDialog.Description size="2" style={{ overflowWrap: 'anywhere' }}>
-            {t('workspace.customSources.held.confirmMessage', { email: asking?.email ?? '' })}
-          </AlertDialog.Description>
-        }
+        message={t('workspace.customSources.held.confirmMessage', { email: asking?.email ?? '' })}
         confirmLabel={t('workspace.customSources.held.confirm')}
         confirmLoadingLabel={t('action.processing')}
         confirmVariant="primary"

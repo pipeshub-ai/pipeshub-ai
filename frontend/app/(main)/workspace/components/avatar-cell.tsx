@@ -54,7 +54,7 @@ export function AvatarCell({
           weight="medium"
           title={displayName}
           style={{
-            color: 'var(--slate-12)',
+            color: 'var(--text-primary)',
             whiteSpace: 'nowrap',
             overflow: 'hidden',
             textOverflow: 'ellipsis',
@@ -67,7 +67,7 @@ export function AvatarCell({
             size="1"
             title={email}
             style={{
-              color: 'var(--slate-11)',
+              color: 'var(--text-secondary)',
               whiteSpace: 'nowrap',
               overflow: 'hidden',
               textOverflow: 'ellipsis',

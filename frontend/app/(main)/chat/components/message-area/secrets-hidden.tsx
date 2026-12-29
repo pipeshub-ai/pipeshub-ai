@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useId, useState } from 'react';
-import { Box, Button, Text } from '@radix-ui/themes';
+import { Box, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -68,12 +69,11 @@ export function SecretsHiddenLine({ hidden }: { hidden: SecretsHiddenView | unde
   const words = secretsHiddenWords(t, hidden, i18n.language);
   if (words === null) return null;
   return (
-    <Box data-testid="secrets-hidden" style={{ marginTop: 'var(--space-2)', borderLeft: '2px solid var(--olive-5)', paddingLeft: 'var(--space-3)' }}>
+    <Box data-testid="secrets-hidden" style={{ marginTop: 'var(--space-2)', borderLeft: '2px solid var(--border-strong)', paddingLeft: 'var(--space-3)' }}>
       <Button
+        intent="quiet"
+        size="sm"
         type="button"
-        variant="ghost"
-        color="gray"
-        size="1"
         aria-expanded={open}
         aria-controls={detailId}
         onClick={() => setOpen((v) => !v)}
@@ -84,7 +84,7 @@ export function SecretsHiddenLine({ hidden }: { hidden: SecretsHiddenView | unde
         {words.title}
       </Button>
       <Fold open={open}>
-        <Text as="p" id={detailId} size="1" style={{ color: 'var(--slate-11)', margin: 'var(--space-1) 0 0' }}>
+        <Text as="p" id={detailId} size="1" style={{ color: 'var(--text-secondary)', margin: 'var(--space-1) 0 0' }}>
           {words.detail}
         </Text>
       </Fold>

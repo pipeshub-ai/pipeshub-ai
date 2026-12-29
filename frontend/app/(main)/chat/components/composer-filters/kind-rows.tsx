@@ -2,7 +2,8 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, IconButton, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 
 /** One kind of filter on the home view: what it is, what it holds in words, and how to clear it. */
@@ -60,7 +61,7 @@ export function KindRows({ rows, activeId, onOpen, onHover }: {
               minHeight: 'var(--space-7)',
               padding: '0 var(--space-2)',
               borderTop: i === 0 ? undefined : '1px solid var(--gray-a4)',
-              backgroundColor: active ? 'var(--gray-a3)' : undefined,
+              backgroundColor: active ? 'var(--fill-ghost-hover)' : undefined,
             }}
           >
             <button
@@ -77,31 +78,26 @@ export function KindRows({ rows, activeId, onOpen, onHover }: {
               style={{ position: 'absolute', inset: 0, border: 0, padding: 0, background: 'none', cursor: 'pointer', borderRadius: 'var(--radius-3)' }}
             />
             <Flex align="center" gap="2" aria-hidden style={{ flex: 1, minWidth: 0, pointerEvents: 'none' }}>
-              <MaterialIcon name={row.icon} size={16} color="var(--gray-11)" />
-              <Text size="2" truncate style={{ width: LABEL_WIDTH, flexShrink: 0, color: 'var(--gray-11)' }}>
+              <MaterialIcon name={row.icon} size={16} color="var(--text-secondary)" />
+              <Text size="2" truncate style={{ width: LABEL_WIDTH, flexShrink: 0, color: 'var(--text-secondary)' }}>
                 {row.label}
               </Text>
-              <Text size="2" truncate style={{ minWidth: 0, flex: 1, color: row.value ? 'var(--gray-12)' : 'var(--gray-11)' }}>
+              <Text size="2" truncate style={{ minWidth: 0, flex: 1, color: row.value ? 'var(--text-primary)' : 'var(--text-secondary)' }}>
                 {row.value ?? row.any}
               </Text>
             </Flex>
             {row.value ? (
               <IconButton
+                icon="close"
                 type="button"
-                size="1"
-                variant="ghost"
-                color="gray"
-                className="touch-hit"
                 aria-label={t('filterDropdown.clear', { label: row.label })}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={row.clear}
-                style={{ position: 'relative', zIndex: 1, margin: 0, cursor: 'pointer' }}
-              >
-                <MaterialIcon name="close" size={16} color="currentColor" />
-              </IconButton>
+                style={{ position: 'relative', zIndex: 1 }}
+               />
             ) : null}
             <span aria-hidden style={{ display: 'inline-flex', pointerEvents: 'none' }}>
-              <MaterialIcon name="chevron_right" size={16} color="var(--gray-11)" />
+              <MaterialIcon name="chevron_right" size={16} color="var(--text-secondary)" />
             </span>
           </Flex>
         );

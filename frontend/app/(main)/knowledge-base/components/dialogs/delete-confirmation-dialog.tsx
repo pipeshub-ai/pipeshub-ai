@@ -1,6 +1,7 @@
 'use client';
 
-import { Callout } from '@radix-ui/themes';
+
+import { Notice } from '@/app/components/ui/notice';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { TypedDeleteDialog } from '@/app/components/ui/typed-delete-dialog';
@@ -48,12 +49,9 @@ export function DeleteConfirmationDialog({
       isDeleting={isDeleting}
     >
       {warningMessage && (
-        <Callout.Root color="amber" size="1">
-          <Callout.Icon>
-            <MaterialIcon name="warning_amber" size={16} />
-          </Callout.Icon>
-          <Callout.Text size="1">{warningMessage}</Callout.Text>
-        </Callout.Root>
+        <Notice tone="warning">
+          {warningMessage}
+        </Notice>
       )}
     </TypedDeleteDialog>
   );

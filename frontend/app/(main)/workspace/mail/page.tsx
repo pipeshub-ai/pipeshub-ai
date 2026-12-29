@@ -5,19 +5,11 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
 import { useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
-import {
-  Box,
-  Flex,
-  Text,
-  Heading,
-  Button,
-  Badge,
-  Callout,
-  IconButton,
-  Switch,
-  Tooltip,
-} from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Box, Flex, Text, Switch, Tooltip } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { IconTile } from '@/app/components/ui/icon-tile';
+import { Notice } from '@/app/components/ui/notice';
 import { useToastStore } from '@/lib/store/toast-store';
 import { isProcessedError, toastApiFailure } from '@/lib/api';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
@@ -28,6 +20,9 @@ import { SmtpConfigurePanel } from './components/smtp-configure-panel';
 import type { SmtpConfig } from './types';
 import { LoadFailed } from '@/app/(main)/workspace/components/load-failed';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
+import { SettingsPageHeader } from '@/app/(main)/workspace/components/settings-page-header';
+import { SettingsItem, SettingsSection } from '@/app/(main)/workspace/components/settings-section';
+import { WorkspaceDocsButton } from '@/app/(main)/workspace/components/workspace-docs-button';
 import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
 
 // ============================================================
@@ -181,9 +176,7 @@ export default function MailPage() {
     return (
       <Box style={{ height: '100%', overflowY: 'auto' }}>
         <SettingsPageContainer>
-          <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
-            {t('workspace.mail.title')}
-          </Heading>
+          <SettingsPageHeader title={t('workspace.mail.title')} subtitle={t('workspace.mail.subtitle')} />
           <LoadFailed onRetry={() => void loadSmtpConfig()} />
         </SettingsPageContainer>
       </Box>
@@ -194,30 +187,11 @@ export default function MailPage() {
   return (
     <Box style={{ height: '100%', overflowY: 'auto' }}>
       <SettingsPageContainer>
-        {/* ── Page header ── */}
-        <Flex align="start" justify="between" wrap="wrap" gap="3" style={{ marginBottom: 'var(--space-6)' }}>
-          <Box style={{ flex: '1 1 240px', minWidth: 0 }}>
-            <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
-              {t('workspace.mail.title')}
-            </Heading>
-            <Text size="2" style={{ color: 'var(--slate-11)', marginTop: 'var(--space-1)', display: 'block' }}>
-              {t('workspace.mail.subtitle')}
-            </Text>
-          </Box>
-
-          <Button
-            variant="outline"
-            color="gray"
-            size="2"
-            onClick={() => window.open('https://docs.pipeshub.com/smtp', '_blank')}
-            style={{ cursor: 'pointer', flexShrink: 0, gap: 6 }}
-          >
-            <span className="material-icons-outlined" style={{ fontSize: 15 }}>
-              open_in_new
-            </span>
-            {t('workspace.bots.documentation')}
-          </Button>
-        </Flex>
+        <SettingsPageHeader
+          title={t('workspace.mail.title')}
+          subtitle={t('workspace.mail.subtitle')}
+          actions={<WorkspaceDocsButton href="https://docs.pipeshub.com/smtp" label={t('workspace.bots.documentation')} />}
+        />
 
         {/* In the content column, above the section it is about. */}
         {settingsError && (
@@ -236,147 +210,61 @@ export default function MailPage() {
           </Box>
         )}
 
-        {/* ── Server Configuration Section ── */}
-        <Flex
-          direction="column"
-          style={{
-            border: '1px solid var(--olive-3)',
-            borderRadius: 'var(--radius-1)',
-            background: 'var(--olive-2)',
-            marginBottom: 'var(--space-5)',
-          }}
+        <SettingsSection
+          title={t('workspace.mail.serverConfig')}
+          description={t('workspace.mail.serverConfigDescription')}
         >
-          {/* Section header */}
-          <Box style={{ padding: '14px 16px' }}>
-            <Text size="3" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
-              {t('workspace.mail.serverConfig')}
-            </Text>
-            <Text
-              size="1"
-              style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, fontWeight: 300 }}
-            >
-              {t('workspace.mail.serverConfigDescription')}
-            </Text>
-          </Box>
-          <Box px="4">
-            <Box style={{ height: 1, background: 'var(--olive-3)' }} />
-          </Box>
+          <SettingsItem
+            icon={<IconTile icon="mail" />}
+            title={t('workspace.mail.smtp')}
+            description={t('workspace.mail.subtitle')}
+          >
+            {settingsError === 'unreadable' ? (
+              <Badge tone="danger">{t('storedSettings.badge')}</Badge>
+            ) : !isConfigured ? (
+              <Badge tone="warning">{t('workspace.mail.notConfigured')}</Badge>
+            ) : isEnabled ? (
+              <Badge tone="success">{t('workspace.mail.configured')}</Badge>
+            ) : (
+              <Badge>{t('workspace.mail.turnedOff')}</Badge>
+            )}
 
-          {/* SMTP row */}
-          <Box style={{ padding: '12px 14px' }}>
-              <Flex
-                align="center"
-                gap="3"
-                style={{
-                  padding: '12px 14px',
-                  border: '1px solid var(--slate-3)',
-                  borderRadius: 'var(--radius-1)',
-                  background: 'var(--olive-2)',
-                  backdropFilter: 'var(--frost-filter)',
-                }}
-              >
-                {/* Mail icon box */}
-                <Flex
-                  align="center"
-                  justify="center"
-                  style={{
-                    padding: 'var(--space-2)',
-                    borderRadius: 'var(--radius-2)',
-                    backgroundColor: 'var(--slate-a2)',
-                    flexShrink: 0,
+            {canManage && (
+              <Tooltip content={t('workspace.mail.emailSending')}>
+                <Switch
+                  checked={isEnabled}
+                  disabled={isMutating}
+                  aria-label={t('workspace.mail.emailSending')}
+                  onCheckedChange={(checked) => {
+                    if (checked) void handleSetEnabled(true);
+                    else setTurnOffOpen(true);
                   }}
-                >
-                  <MaterialIcon name="mail" size={16} color="var(--slate-11)" />
-                </Flex>
+                />
+              </Tooltip>
+            )}
 
-                {/* Label + description */}
-                <Box style={{ flex: 1, minWidth: 0 }}>
-                  <Text
-                    size="2"
-                    weight="medium"
-                    style={{ color: 'var(--slate-12)', display: 'block' }}
-                  >
-                    {t('workspace.mail.smtp')}
-                  </Text>
-                  <Text
-                    size="1"
-                    style={{
-                      color: 'var(--slate-11)',
-                      display: 'block',
-                      marginTop: 2,
-                      fontWeight: 300,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {t('workspace.mail.subtitle')}
-                  </Text>
-                </Box>
+            <IconButton
+              icon="settings"
+              size="md"
+              tooltip
+              aria-label={t('workspace.mail.serverConfig')}
+              onClick={() => setPanelOpen(true)}
+              disabled={settingsError === 'unreadable'}
+            />
 
-                {/* Can't be read / Configured / Turned off / Not Configured badge */}
-                <Badge
-                  color={settingsError === 'unreadable' ? 'red' : !isConfigured ? 'orange' : isEnabled ? 'green' : 'gray'}
-                  variant="soft"
-                  size="1"
-                  style={{ flexShrink: 0 }}
-                >
-                  {settingsError === 'unreadable'
-                    ? t('storedSettings.badge')
-                    : !isConfigured
-                      ? t('workspace.mail.notConfigured')
-                      : isEnabled
-                        ? t('workspace.mail.configured')
-                        : t('workspace.mail.turnedOff')}
-                </Badge>
-
-                {canManage && (
-                  <Tooltip content={t('workspace.mail.emailSending')}>
-                    <Switch
-                      size="1"
-                      checked={isEnabled}
-                      disabled={isMutating}
-                      aria-label={t('workspace.mail.emailSending')}
-                      onCheckedChange={(checked) => {
-                        if (checked) void handleSetEnabled(true);
-                        else setTurnOffOpen(true);
-                      }}
-                      style={{ flexShrink: 0, cursor: 'pointer' }}
-                    />
-                  </Tooltip>
-                )}
-
-                {/* Settings / configure button */}
-                <IconButton
-                  variant="ghost"
-                  color="gray"
-                  size="2"
-                  className="touch-hit"
-                  aria-label={t('workspace.mail.serverConfig')}
-                  onClick={() => setPanelOpen(true)}
-                  disabled={settingsError === 'unreadable'}
-                  style={{ cursor: 'pointer', flexShrink: 0 }}
-                >
-                  <MaterialIcon name="settings" size={18} color="var(--slate-11)" />
-                </IconButton>
-
-                {canManage && (
-                  <IconButton
-                    variant="ghost"
-                    color="red"
-                    size="2"
-                    className="touch-hit"
-                    aria-label={t('workspace.mail.deleteSmtp')}
-                    disabled={isMutating}
-                    onClick={() => setDeleteOpen(true)}
-                    style={{ cursor: 'pointer', flexShrink: 0 }}
-                  >
-                    <MaterialIcon name="delete" size={18} color="var(--red-11)" />
-                  </IconButton>
-                )}
-              </Flex>
-          </Box>
-        </Flex>
+            {canManage && (
+              <IconButton
+                intent="dangerGhost"
+                icon="delete"
+                size="md"
+                tooltip
+                aria-label={t('workspace.mail.deleteSmtp')}
+                disabled={isMutating}
+                onClick={() => setDeleteOpen(true)}
+              />
+            )}
+          </SettingsItem>
+        </SettingsSection>
       </SettingsPageContainer>
 
       {/* ── SMTP Configure Panel ── */}
@@ -410,13 +298,10 @@ export default function MailPage() {
         title={t('workspace.mail.deleteDialog.title')}
         message={
           <Flex direction="column" gap="3">
-            <Callout.Root color="red" size="1">
-              <Callout.Icon>
-                <MaterialIcon name="warning" size={16} color="var(--red-11)" />
-              </Callout.Icon>
-              <Callout.Text>{t('workspace.mail.deleteDialog.warning')}</Callout.Text>
-            </Callout.Root>
-            <Text size="2" style={{ color: 'var(--slate-11)' }}>
+            <Notice tone="danger" icon="warning">
+              {t('workspace.mail.deleteDialog.warning')}
+            </Notice>
+            <Text size="2" style={{ color: 'var(--text-secondary)' }}>
               {t('workspace.mail.deleteDialog.message')}
             </Text>
           </Flex>

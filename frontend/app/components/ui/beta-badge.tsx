@@ -1,6 +1,7 @@
 'use client';
 
-import { Badge, Tooltip } from '@radix-ui/themes';
+import { Tooltip } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
 import { useTranslation } from 'react-i18next';
 
 export interface BetaBadgeProps {
@@ -20,7 +21,7 @@ export function BetaBadge({ tooltip }: BetaBadgeProps) {
   const { t } = useTranslation();
 
   const badge = (
-    <Badge size="1" variant="soft" color="amber">
+    <Badge tone="warning">
       {t('common.beta.label')}
     </Badge>
   );

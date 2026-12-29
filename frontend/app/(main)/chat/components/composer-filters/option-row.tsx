@@ -2,7 +2,8 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Checkbox, Flex, Text, VisuallyHidden } from '@radix-ui/themes';
+import { Box, Checkbox, Flex, Text, VisuallyHidden } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 export interface OptionRowProps {
@@ -36,7 +37,7 @@ export function OptionRow({ id, label, description, icon, checked, disabled, act
         padding: 'var(--space-1) var(--space-2)',
         borderRadius: 'var(--radius-2)',
         cursor: disabled ? 'default' : 'pointer',
-        backgroundColor: active ? 'var(--gray-a3)' : undefined,
+        backgroundColor: active ? 'var(--fill-ghost-hover)' : undefined,
         minWidth: 0,
       }}
     >
@@ -72,7 +73,7 @@ export function ShowAllRow({ id, label, active, onOpen, onHover }: { id: string;
         padding: 'var(--space-1) var(--space-2) var(--space-1) calc(var(--space-2) + var(--space-4) + var(--space-2) + var(--space-5) + var(--space-2))',
         borderRadius: 'var(--radius-2)',
         cursor: 'pointer',
-        backgroundColor: active ? 'var(--gray-a3)' : undefined,
+        backgroundColor: active ? 'var(--fill-ghost-hover)' : undefined,
       }}
     >
       <Text size="1" color="gray">
@@ -124,7 +125,7 @@ export function Message({ children, onRetry }: { children: React.ReactNode; onRe
         {children}
       </Text>
       {onRetry ? (
-        <Button type="button" size="1" variant="ghost" color="gray" onMouseDown={(e) => e.preventDefault()} onClick={onRetry} style={{ cursor: 'pointer' }}>
+        <Button intent="quiet" size="sm" type="button" onMouseDown={(e) => e.preventDefault()} onClick={onRetry}>
           {t('chat.composerFilters.tryAgain')}
         </Button>
       ) : null}

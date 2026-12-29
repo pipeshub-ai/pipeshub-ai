@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useRef, useState } from 'react';
-import { Badge, Box, Button, Flex, Popover, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Box, Flex, Popover, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -43,7 +45,7 @@ export function sharedByText(t: TFunction, command: CommandProvenance): string |
 export function OwnerBadge({ owner }: { owner: CommandOwner }) {
   const { t } = useTranslation();
   return (
-    <Badge size="1" variant="soft" color={owner === 'pipeshub' ? 'jade' : 'gray'} style={{ flexShrink: 0 }}>
+    <Badge tone={owner === 'pipeshub' ? 'accent' : 'neutral'} style={{ flexShrink: 0 }}>
       {ownerLabel(t, owner)}
     </Badge>
   );
@@ -236,7 +238,7 @@ export function SlashCommandMenu({
                   gap: 'var(--space-1)',
                 }}
               >
-                {group === 'sandbox' ? <MaterialIcon name="terminal" size={12} color="var(--gray-11)" /> : null}
+                {group === 'sandbox' ? <MaterialIcon name="terminal" size={12} color="var(--text-secondary)" /> : null}
                 {groupLabel(t, group)}
               </Text>
               {rows.map(({ entry, index }) => (
@@ -350,7 +352,7 @@ function MenuRow({
       ) : null}
       {disabled && entry.kind === 'builtin' && entry.reason ? (
         <Flex align="center" gap="1" id={reasonId} data-testid="slash-command-reason">
-          <MaterialIcon name="info" size={12} color="var(--gray-11)" />
+          <MaterialIcon name="info" size={12} color="var(--text-secondary)" />
           <Text size="1" color="gray">
             {builtinReasonText(t, entry.command, entry.reason, reasonValues)}
           </Text>
@@ -452,17 +454,17 @@ export function CommandArgsBar({ state }: { state: Extract<ComposerCommandState,
         <OwnerBadge owner={command.owner} />
         {preview?.ok ? (
           <Button
+            intent="quiet"
+            size="sm"
+            iconEnd={showPreview ? 'expand_less' : 'expand_more'}
             type="button"
-            variant="ghost"
-            size="1"
-            color="gray"
             aria-expanded={showPreview}
             aria-controls="slash-command-preview"
             onClick={() => setShowPreview((v) => !v)}
             style={{ marginLeft: 'auto' }}
           >
             {t('slashCommands.preview')}
-            <MaterialIcon name={showPreview ? 'expand_less' : 'expand_more'} size={14} />
+            
           </Button>
         ) : null}
       </Flex>
@@ -481,7 +483,7 @@ export function CommandArgsBar({ state }: { state: Extract<ComposerCommandState,
             style={{
               padding: 'var(--space-2)',
               borderRadius: 'var(--radius-2)',
-              backgroundColor: 'var(--slate-2)',
+              backgroundColor: 'var(--surface-subtle)',
               border: '1px solid var(--slate-a4)',
               maxHeight: 200,
               overflowY: 'auto',

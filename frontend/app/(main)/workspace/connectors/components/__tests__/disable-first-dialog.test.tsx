@@ -74,7 +74,7 @@ describe('DisableFirstDialog', () => {
 
   it('says that removing deletes the records for good, on a button that names it', async () => {
     const { onProceed } = renderDialog({ removes: true });
-    expect(screen.getByRole('dialog', { name: 'Remove connector instance?' })).toBeTruthy();
+    expect(screen.getByRole('alertdialog', { name: 'Remove connector instance?' })).toBeTruthy();
     expect(
       screen.getByText('This turns off "Jira (Engineering)" and deletes it with all its records. This cannot be undone.')
     ).toBeTruthy();

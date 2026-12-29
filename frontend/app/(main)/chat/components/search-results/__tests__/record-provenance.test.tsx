@@ -249,8 +249,8 @@ describe('provenance contrast', () => {
         .filter((el) => !el.closest('[aria-hidden="true"]'))
         .map((el) => (el as HTMLElement).style.color),
     );
-    // Names are neutral 12, everything else neutral 11: nothing lighter.
-    expect([...colours].sort()).toEqual(['var(--gray-11)', 'var(--gray-12)']);
+    // Names are primary text, everything else secondary: nothing lighter.
+    expect([...colours].sort()).toEqual(['var(--text-primary)', 'var(--text-secondary)']);
     // The theme's gray is olive.
     const [text11Light, text11Dark] = decl('olive-11');
     const [card2Light, card2Dark] = decl('olive-2');

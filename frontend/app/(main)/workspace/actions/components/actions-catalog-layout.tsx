@@ -1,16 +1,18 @@
 'use client';
 
-import { CardGridSkeleton } from '@/app/components/data-display/page-skeletons';
 import React, { useMemo } from 'react';
-import { Box, Flex, Grid, Heading, Text, TextField } from '@radix-ui/themes';
+import { useTranslation } from 'react-i18next';
+import { Flex, Text } from '@radix-ui/themes';
+import { EmptyState, NoResults } from '@/app/components/ui/empty-state';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { SearchField } from '@/app/components/ui/search-field';
+import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
+import { CatalogGrid, CatalogGridSkeleton, CatalogToolbar } from '@/app/(main)/workspace/components/catalog-card';
+import { LoadFailed } from '@/app/(main)/workspace/components/load-failed';
+import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
+import { SettingsPageHeader } from '@/app/(main)/workspace/components/settings-page-header';
 import type { ActionCatalogItem } from '../types';
 import { ActionCard, type ActionCardCta } from './action-card';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
-import { pagePaddingX } from '@/app/components/ui/responsive';
-import { PAGE_PADDING_TOP, usePagePaddingTop } from '@/app/(main)/workspace/components/settings-page-container';
-import { LoadFailed } from '@/app/(main)/workspace/components/load-failed';
-import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
 
 interface SegmentedTab {
   value: string;
@@ -61,7 +63,7 @@ export interface ActionsCatalogLayoutProps {
 export function ActionsCatalogLayout({
   title,
   subtitle,
-  searchPlaceholder = 'Search...',
+  searchPlaceholder,
   searchQuery,
   onSearchChange,
   tabs,
@@ -84,8 +86,7 @@ export function ActionsCatalogLayout({
   showQuickAddOnMergedCards = true,
   preFilteredCatalog = false,
 }: ActionsCatalogLayoutProps) {
-  const isMobile = useIsMobile();
-  const pagePaddingTop = usePagePaddingTop(PAGE_PADDING_TOP);
+  const { t } = useTranslation();
   const tabFiltered = useMemo(() => {
     if (preFilteredCatalog) return items;
     if (tabFilterMode === 'orgInstances') {
@@ -145,103 +146,72 @@ export function ActionsCatalogLayout({
   }, [items, searchQuery, tabCountsOverride]);
 
   return (
-    <Flex
-      direction="column"
-      gap="5"
-      style={{
-        width: '100%',
-        height: '100%',
-        paddingTop: pagePaddingTop,
-        paddingBottom: 64,
-        paddingInline: pagePaddingX(100),
-        overflowY: 'auto',
-      }}
-    >
-      <Flex justify="between" align="start" wrap="wrap" gap="3" style={{ width: '100%' }}>
-        <Flex direction="column" gap="2" style={{ flex: '1 1 240px', minWidth: 0 }}>
-          <Heading size="5" weight="medium" style={{ color: 'var(--gray-12)' }}>
-            {title}
-          </Heading>
-          <Text size="2" style={{ color: 'var(--gray-11)' }}>
-            {subtitle}
-          </Text>
+    <SettingsPageContainer>
+      <SettingsPageHeader title={title} subtitle={subtitle} actions={trailingAction} />
+      <Flex direction="column" gap="5">
+        <CatalogToolbar
+          tabs={
+            <SegmentedTabs
+              value={activeTab}
+              onValueChange={(value) => onTabChange(value)}
+              items={tabs.map((tab) => ({ value: tab.value, label: onRetry ? tab.label : `${tab.label} (${tabCounts[tab.value] ?? 0})` }))}
+              style={{ minWidth: 'max-content' }}
+            />
+          }
+          search={
+            <SearchField
+              placeholder={searchPlaceholder ?? t('form.searchPlaceholder')}
+              value={searchQuery}
+              onChange={onSearchChange}
+            />
+          }
+        />
+
+        {leadingSection}
+
+        <Flex direction="column" gap="3">
+          {leadingSection && itemsHeading ? (
+            <Text size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
+              {itemsHeading}
+            </Text>
+          ) : null}
+
+          {isLoading ? (
+            <CatalogGridSkeleton label={loadingLabel} />
+          ) : (
+            <CatalogGrid
+              empty={
+                onRetry ? (
+                  <LoadFailed onRetry={onRetry} />
+                ) : !emptyLabel ? null : searchQuery.trim() ? (
+                  <NoResults title={emptyLabel} description={t('workspace.users.noFilterResultsHint')} />
+                ) : (
+                  <EmptyState
+                    icon={<MaterialIcon name="extension" size={32} color="var(--text-secondary)" />}
+                    title={emptyLabel}
+                  />
+                )
+              }
+            >
+              {filtered.map((item) => {
+                const { cta, label } = resolveCta(item);
+                return (
+                  <ActionCard
+                    key={item.key}
+                    item={item}
+                    cta={cta}
+                    ctaLabel={label}
+                    showQuickAdd={showQuickAddOnMergedCards}
+                    onCta={onCta}
+                    onCardClick={onCardClick}
+                  />
+                );
+              })}
+            </CatalogGrid>
+          )}
         </Flex>
-
-        {/* Phones: the trailing link sits under the subtitle, above search */}
-        {isMobile && trailingAction && <Box width="100%">{trailingAction}</Box>}
-
-        <Box width={{ initial: '100%', sm: '224px' }} flexShrink="0">
-          <TextField.Root
-            size="2"
-            placeholder={searchPlaceholder}
-            value={searchQuery}
-            onChange={(e) => onSearchChange(e.target.value)}
-            style={{ width: '100%' }}
-          >
-            <TextField.Slot>
-              <MaterialIcon name="search" size={16} color="var(--gray-11)" />
-            </TextField.Slot>
-          </TextField.Root>
-        </Box>
+        {!isLoading ? footer : null}
       </Flex>
-
-      <Flex align="center" justify="between" wrap="wrap" gap="3" style={{ width: '100%' }}>
-        {/* Phones: scroll the tab row sideways instead of pushing it off-screen */}
-        <Box className="no-scrollbar tab-scroll-fade" style={{ maxWidth: '100%', overflowX: 'auto' }}>
-          <SegmentedTabs
-            value={activeTab}
-            onValueChange={(value) => onTabChange(value)}
-            items={tabs.map((tab) => ({ value: tab.value, label: onRetry ? tab.label : `${tab.label} (${tabCounts[tab.value] ?? 0})` }))}
-            style={{ minWidth: 'max-content' }}
-          />
-        </Box>
-        {!isMobile && trailingAction}
-      </Flex>
-
-      {leadingSection}
-
-      {leadingSection && itemsHeading ? (
-        <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
-          {itemsHeading}
-        </Text>
-      ) : null}
-
-      {isLoading ? (
-        <CardGridSkeleton columns={{ initial: '1', sm: '2', md: '3', lg: '3' }}  label={loadingLabel} />
-      ) : filtered.length === 0 && onRetry ? (
-        <LoadFailed onRetry={onRetry} />
-      ) : filtered.length === 0 && !emptyLabel ? null : filtered.length === 0 ? (
-        <Flex
-          direction="column"
-          align="center"
-          justify="center"
-          gap="2"
-          style={{ width: '100%', paddingTop: 80 }}
-        >
-          <MaterialIcon name="extension" size={48} color="var(--gray-11)" />
-          <Text size="2" style={{ color: 'var(--gray-11)' }}>
-            {emptyLabel}
-          </Text>
-        </Flex>
-      ) : (
-        <Grid columns={{ initial: '1', sm: '2', md: '3', lg: '3' }} gap="4" style={{ width: '100%' }}>
-          {filtered.map((item) => {
-            const { cta, label } = resolveCta(item);
-            return (
-              <ActionCard
-                key={item.key}
-                item={item}
-                cta={cta}
-                ctaLabel={label}
-                showQuickAdd={showQuickAddOnMergedCards}
-                onCta={onCta}
-                onCardClick={onCardClick}
-              />
-            );
-          })}
-        </Grid>
-      )}
-      {!isLoading ? footer : null}
-    </Flex>
+    </SettingsPageContainer>
   );
 }

@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useCallback, useEffect, useId, useState } from 'react';
-import { Badge, Box, Button, Flex, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { ChatApi } from '../../api';
 import { failureReason, withReason } from '../../utils/failure-reason';
@@ -118,14 +120,14 @@ export function WorkspaceVersionsPanel({ session }: WorkspaceVersionsPanelProps)
                       </Text>
                     ) : null}
                     {current ? (
-                      <Badge size="1" variant="soft" color="green" highContrast>
+                      <Badge tone="success">
                         {t('durableRun.versions.current')}
                       </Badge>
                     ) : confirming === version.revision ? (
                       <Flex align="center" gap="2" role="group" aria-label={t('durableRun.versions.confirm', { revision: version.revision })}>
                         <Text size="1">{t('durableRun.versions.confirm', { revision: version.revision })}</Text>
                         <Button
-                          size="1"
+                          size="sm"
                           disabled={busy}
                           onClick={() => void restore(version.revision)}
                           style={{ minHeight: '28px' }}
@@ -133,9 +135,8 @@ export function WorkspaceVersionsPanel({ session }: WorkspaceVersionsPanelProps)
                           {t('durableRun.versions.confirmYes')}
                         </Button>
                         <Button
-                          size="1"
-                          variant="soft"
-                          color="gray"
+                          intent="secondary"
+                          size="sm"
                           disabled={busy}
                           onClick={() => setConfirming(null)}
                           style={{ minHeight: '28px' }}
@@ -145,8 +146,8 @@ export function WorkspaceVersionsPanel({ session }: WorkspaceVersionsPanelProps)
                       </Flex>
                     ) : (
                       <Button
-                        size="1"
-                        variant="ghost"
+                        intent="link"
+                        size="sm"
                         onClick={() => setConfirming(version.revision)}
                         aria-label={t('durableRun.versions.restoreLabel', { revision: version.revision })}
                         style={{ minHeight: '28px' }}

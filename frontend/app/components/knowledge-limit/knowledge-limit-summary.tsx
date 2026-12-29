@@ -9,7 +9,7 @@ import { limitSize, type KnowledgeLimit } from './knowledge-limit';
 export function KnowledgeLimitSummary({ limit, everything }: { limit?: KnowledgeLimit | null; everything?: string }) {
   const { t } = useTranslation();
   return (
-    <Text size="1" style={{ color: 'var(--slate-11)' }}>
+    <Text size="1" style={{ color: 'var(--text-secondary)' }}>
       {limit ? t('knowledgeLimit.canSeeSome', { count: limitSize(limit) }) : (everything ?? t('knowledgeLimit.canSeeEverything'))}
     </Text>
   );

@@ -4,9 +4,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import NextLink from 'next/link';
 import useSWR from 'swr';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Callout, Code, Flex, IconButton, Link, Text } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Box, Code, Flex, Link, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Fold } from '@/app/components/ui/fold';
+import { PageBanner } from '@/app/components/ui/page-banner';
 import { apiClient } from '@/lib/api';
+import { useCopyText } from '@/lib/hooks/use-copy-text';
 import { SWR_NS, SWR_POLICY } from '@/lib/api/swr-cache';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 
@@ -71,7 +74,7 @@ export function UpdateBanner() {
   }, [data]);
   const [dismissed, setDismissed] = useState(readDismissed);
   const [showSteps, setShowSteps] = useState(false);
-  const [copiedCommand, setCopiedCommand] = useState<string | null>(null);
+  const { copied, copy } = useCopyText();
   const [confirming, setConfirming] = useState(false);
   const [requestFailed, setRequestFailed] = useState(false);
   // From the click until the status refresh: the cached status still reads idle, so no second request meanwhile.
@@ -95,28 +98,16 @@ export function UpdateBanner() {
       : null;
   if (isAdmin && finishing && dismissed !== finishing.version) {
     return (
-      <Callout.Root color="blue" size="1" role="status" data-testid="update-banner" style={{ borderRadius: 0, flexShrink: 0 }}>
-        <Callout.Icon>
-          <MaterialIcon name="system_update_alt" size={16} />
-        </Callout.Icon>
-        <Flex align="start" justify="between" gap="2" style={{ width: '100%' }}>
-          <Text size="2">
-            {t(finishing.state === 'running' ? 'updateNotice.upgrading' : 'updateNotice.upgradeFailed', {
-              latest: finishing.version,
-            })}
-          </Text>
-          <IconButton
-            size="1"
-            variant="ghost"
-            color="gray"
-            className="touch-hit"
-            onClick={() => remember(finishing.version)}
-            aria-label={t('updateNotice.dismiss')}
-          >
-            <MaterialIcon name="close" size={16} />
-          </IconButton>
-        </Flex>
-      </Callout.Root>
+      <PageBanner
+        icon="system_update_alt"
+        data-testid="update-banner"
+        onDismiss={() => remember(finishing.version)}
+        dismissLabel={t('updateNotice.dismiss')}
+      >
+        {t(finishing.state === 'running' ? 'updateNotice.upgrading' : 'updateNotice.upgradeFailed', {
+          latest: finishing.version,
+        })}
+      </PageBanner>
     );
   }
 
@@ -157,79 +148,65 @@ export function UpdateBanner() {
   else if (report?.state === 'failed') progress = t('updateNotice.upgradeFailed', { latest: latest.version });
   else if (report?.state === 'refused') progress = t('updateNotice.upgradeRefused', { latest: latest.version });
 
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(command);
-      setCopiedCommand(command);
-    } catch {
-      // The command stays on screen to copy by hand.
-    }
-  };
-
   return (
-    <Callout.Root color="blue" size="1" role="status" data-testid="update-banner" style={{ borderRadius: 0, flexShrink: 0 }}>
-      <Callout.Icon>
-        <MaterialIcon name="system_update_alt" size={16} />
-      </Callout.Icon>
-      <Flex align="start" justify="between" gap="2" style={{ width: '100%' }}>
-        <Box style={{ minWidth: 0 }}>
-          <Text size="2" as="div">
-            {t('updateNotice.available', { latest: latest.version, current: data?.current ?? '' })}{' '}
-            <Link href={latest.url} target="_blank" rel="noopener noreferrer" size="2" weight="medium">
-              {t('updateNotice.whatsNew')}
-            </Link>
-            {' · '}
-            <Link asChild size="2" weight="medium">
-              <button type="button" onClick={() => setShowSteps((v) => !v)} aria-expanded={showSteps}>
-                {showSteps ? t('updateNotice.hideSteps') : t('updateNotice.howToUpgrade')}
-              </button>
-            </Link>
-            {' · '}
-            <Link asChild size="2" weight="medium">
-              <NextLink href={PLANS_PAGE}>{t('updateNotice.comparePlans')}</NextLink>
-            </Link>
+    <PageBanner
+      icon="system_update_alt"
+      data-testid="update-banner"
+      onDismiss={dismiss}
+      dismissLabel={t('updateNotice.dismiss')}
+    >
+      <Text size="2" as="div">
+        {t('updateNotice.available', { latest: latest.version, current: data?.current ?? '' })}{' '}
+        <Link href={latest.url} target="_blank" rel="noopener noreferrer" size="2" weight="medium">
+          {t('updateNotice.whatsNew')}
+        </Link>
+        {' · '}
+        <Link asChild size="2" weight="medium">
+          <button type="button" onClick={() => setShowSteps((v) => !v)} aria-expanded={showSteps}>
+            {showSteps ? t('updateNotice.hideSteps') : t('updateNotice.howToUpgrade')}
+          </button>
+        </Link>
+        {' · '}
+        <Link asChild size="2" weight="medium">
+          <NextLink href={PLANS_PAGE}>{t('updateNotice.comparePlans')}</NextLink>
+        </Link>
+      </Text>
+      {oneClick?.available && (
+        <Flex align="center" gap="2" mt="2" wrap="wrap" data-testid="update-one-click">
+          {progress !== null && <Text size="2">{progress}</Text>}
+          {requestFailed && <Text size="2">{t('updateNotice.requestFailed')}</Text>}
+          {!busy(data) && !submitting && !confirming && (
+            <Button size="sm" onClick={() => setConfirming(true)}>
+              {t('updateNotice.upgradeNow')}
+            </Button>
+          )}
+          {!busy(data) && confirming && (
+            <>
+              <Text size="2">{t('updateNotice.confirmUpgrade')}</Text>
+              <Button size="sm" onClick={upgrade}>
+                {t('updateNotice.confirm', { latest: latest.version })}
+              </Button>
+              <Button intent="secondary" size="sm" onClick={() => setConfirming(false)}>
+                {t('updateNotice.cancel')}
+              </Button>
+            </>
+          )}
+        </Flex>
+      )}
+      <Fold open={showSteps}>
+        <Box pt="2">
+          <Text size="2" as="div">{t('updateNotice.composeSteps')}</Text>
+          <Flex align="center" gap="2" mt="1" wrap="wrap">
+            <Code size="2" variant="ghost" data-testid="update-command">{command}</Code>
+            <Button intent="accent" size="sm" onClick={() => void copy(command)}>
+              {copied ? t('updateNotice.copied') : t('updateNotice.copy')}
+            </Button>
+          </Flex>
+          <Text size="1" as="div" mt="1" style={{ color: 'var(--text-secondary)' }}>
+            {t('updateNotice.otherInstalls')}
           </Text>
-          {oneClick?.available && (
-            <Flex align="center" gap="2" mt="2" wrap="wrap" data-testid="update-one-click">
-              {progress !== null && <Text size="2">{progress}</Text>}
-              {requestFailed && <Text size="2">{t('updateNotice.requestFailed')}</Text>}
-              {!busy(data) && !submitting && !confirming && (
-                <Button size="1" className="touch-hit" onClick={() => setConfirming(true)}>
-                  {t('updateNotice.upgradeNow')}
-                </Button>
-              )}
-              {!busy(data) && confirming && (
-                <>
-                  <Text size="2">{t('updateNotice.confirmUpgrade')}</Text>
-                  <Button size="1" className="touch-hit" onClick={upgrade}>
-                    {t('updateNotice.confirm', { latest: latest.version })}
-                  </Button>
-                  <Button size="1" variant="soft" color="gray" className="touch-hit" onClick={() => setConfirming(false)}>
-                    {t('updateNotice.cancel')}
-                  </Button>
-                </>
-              )}
-            </Flex>
-          )}
-          {showSteps && (
-            <Box mt="2">
-              <Text size="2" as="div">{t('updateNotice.composeSteps')}</Text>
-              <Flex align="center" gap="2" mt="1" wrap="wrap">
-                <Code size="2" variant="ghost" data-testid="update-command">{command}</Code>
-                <Button size="1" variant="soft" className="touch-hit" onClick={copy}>
-                  {copiedCommand === command ? t('updateNotice.copied') : t('updateNotice.copy')}
-                </Button>
-              </Flex>
-              <Text size="1" as="div" mt="1" style={{ color: 'var(--slate-11)' }}>
-                {t('updateNotice.otherInstalls')}
-              </Text>
-            </Box>
-          )}
         </Box>
-        <IconButton size="1" variant="ghost" color="gray" className="touch-hit" onClick={dismiss} aria-label={t('updateNotice.dismiss')}>
-          <MaterialIcon name="close" size={16} />
-        </IconButton>
-      </Flex>
-    </Callout.Root>
+      </Fold>
+    </PageBanner>
   );
 }

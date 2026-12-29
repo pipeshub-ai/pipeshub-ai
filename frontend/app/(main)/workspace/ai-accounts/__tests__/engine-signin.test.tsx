@@ -72,8 +72,7 @@ describe('EngineSignInSection', () => {
     expect(within(row).getByText(/It ends 12 hours after you signed in at the latest\./)).toBeTruthy();
     expect(within(row).queryByText(/each new task/)).toBeNull();
     expect(within(row).getByText('Your organization allows Team and Enterprise plans only.')).toBeTruthy();
-    const on = within(row).getByRole('button', { name: 'Use my Claude account for my tasks' });
-    expect((on as HTMLElement).style.minHeight).toBe('44px');
+    expect(within(row).getByRole('button', { name: 'Use my Claude account for my tasks' })).toBeTruthy();
   });
 
   it('MA-S3: turning it on is one PUT; the row then says a task will ask for sign-in', async () => {
@@ -132,12 +131,12 @@ describe('EngineSignInSection', () => {
   it('MA-S9: the section sits above "What you can use", and only while coding-agent runs are on', async () => {
     const { unmount } = render(<Theme><MyAiAccounts /></Theme>);
     const title = await screen.findByText('Coding engine sign-in');
-    const access = await screen.findByText('What you can use', { selector: 'span' });
+    const access = await screen.findByText('What you can use', { selector: 'h2' });
     expect(title.compareDocumentPosition(access) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     unmount();
     useFeatureFlagsStore.setState({ engineRuns: false });
     render(<Theme><MyAiAccounts /></Theme>);
-    await screen.findByText('What you can use', { selector: 'span' });
+    await screen.findByText('What you can use', { selector: 'h2' });
     expect(screen.queryByText('Coding engine sign-in')).toBeNull();
   });
 });

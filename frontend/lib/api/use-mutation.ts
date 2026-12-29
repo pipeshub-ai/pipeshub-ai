@@ -66,7 +66,7 @@ export interface UseMutationResult {
  *     }
  *   );
  *
- *   return <LoadingButton loading={isPending} onClick={onSubmit}>Create</LoadingButton>;
+ *   return <Button loading={isPending} onClick={onSubmit}>Create</Button>;
  */
 export function useMutation(): UseMutationResult {
   const [isPending, setIsPending] = useState(false);

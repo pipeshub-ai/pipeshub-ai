@@ -47,7 +47,7 @@ export function ExternalLinksSection({ onDialogOpen }: ExternalLinksSectionProps
           <MaterialIcon
             name="open_in_new"
             size={ICON_SIZE_DEFAULT}
-            color="var(--slate-11)"
+            color="var(--text-secondary)"
           />
         }
         href={docsUrl}
@@ -59,7 +59,7 @@ export function ExternalLinksSection({ onDialogOpen }: ExternalLinksSectionProps
           <MaterialIcon
             name="support_agent"
             size={ICON_SIZE_DEFAULT}
-            color="var(--slate-11)"
+            color="var(--text-secondary)"
           />
         }
         label={t('support.menuLabel')}
@@ -74,7 +74,7 @@ export function ExternalLinksSection({ onDialogOpen }: ExternalLinksSectionProps
           <MaterialIcon
             name="feedback"
             size={ICON_SIZE_DEFAULT}
-            color="var(--slate-11)"
+            color="var(--text-secondary)"
           />
         }
         label={t('feedback.menuLabel')}
@@ -100,26 +100,26 @@ export function ExternalLinksSection({ onDialogOpen }: ExternalLinksSectionProps
             <span
               style={{
                 whiteSpace: 'nowrap',
-                fontSize: 14,
+                fontSize: 'var(--font-size-2)',
                 fontWeight: 400,
                 lineHeight: '20px',
-                color: 'var(--slate-11)',
+                color: 'var(--text-secondary)',
               }}
             >
               GitHub
             </span>
             {stars && (
               <>
-                <Text size="2" style={{ color: 'var(--slate-11)' }}>•</Text>
+                <Text size="2" style={{ color: 'var(--text-secondary)' }}>•</Text>
                 <span
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: 2,
-                    fontSize: 14,
+                    fontSize: 'var(--font-size-2)',
                     fontWeight: 500,
                     lineHeight: '20px',
-                    color: 'var(--slate-11)',
+                    color: 'var(--text-secondary)',
                     whiteSpace: 'nowrap',
                   }}
                 >
@@ -127,7 +127,7 @@ export function ExternalLinksSection({ onDialogOpen }: ExternalLinksSectionProps
                   <MaterialIcon
                     name="star"
                     size={12}
-                    color="var(--slate-11)"
+                    color="var(--text-secondary)"
                   />
                 </span>
               </>
@@ -138,7 +138,7 @@ export function ExternalLinksSection({ onDialogOpen }: ExternalLinksSectionProps
           <MaterialIcon
             name="open_in_new"
             size={ICON_SIZE_DEFAULT}
-            color="var(--slate-11)"
+            color="var(--text-secondary)"
           />
         }
         href={githubUrl}

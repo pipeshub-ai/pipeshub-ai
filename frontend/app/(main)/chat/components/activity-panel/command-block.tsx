@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { Badge, Box, Button, Flex, Spinner, Text, Theme } from '@radix-ui/themes';
+import { Box, Flex, Spinner, Text, Theme } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { formatBytes, formatDuration } from '../../activity';
 import { skillReadLabel } from '../../utils/tool-display';
@@ -15,25 +17,25 @@ function StatusBadge({ command }: { command: ActivityCommand }) {
   switch (command.status) {
     case 'running':
       return (
-        <Badge color="blue" variant="soft">
+        <Badge tone="info">
           <Spinner size="1" />
           {t('activityPanel.command.running')}
         </Badge>
       );
     case 'timed_out':
-      return <Badge color="amber" variant="soft" highContrast>{t('activityPanel.command.timedOut')}</Badge>;
+      return <Badge tone="warning">{t('activityPanel.command.timedOut')}</Badge>;
     case 'cancelled':
-      return <Badge color="gray" variant="soft">{t('activityPanel.command.cancelled')}</Badge>;
+      return <Badge>{t('activityPanel.command.cancelled')}</Badge>;
     default:
       if (command.exitCode === null) {
         return (
-          <Badge color={command.status === 'failed' ? 'red' : 'green'} variant="soft">
+          <Badge tone={command.status === 'failed' ? 'danger' : 'success'}>
             {command.status === 'failed' ? t('activityPanel.command.failed') : t('activityPanel.command.done')}
           </Badge>
         );
       }
       return (
-        <Badge color={command.exitCode === 0 ? 'green' : 'red'} variant="soft">
+        <Badge tone={command.exitCode === 0 ? 'success' : 'danger'}>
           {t('activityPanel.command.exit', { code: command.exitCode })}
         </Badge>
       );
@@ -63,14 +65,14 @@ export function CommandBlock({ command, onOpenLog }: { command: ActivityCommand;
           background: 'none',
           border: 'none',
           cursor: 'pointer',
-          color: 'var(--gray-12)',
+          color: 'var(--text-primary)',
           font: 'inherit',
           fontSize: 'var(--font-size-1)',
           textAlign: 'left',
         }}
       >
-        <MaterialIcon name={open ? 'expand_more' : 'chevron_right'} size={14} color="var(--gray-11)" />
-        <MaterialIcon name="auto_stories" size={14} color="var(--gray-11)" />
+        <MaterialIcon name={open ? 'expand_more' : 'chevron_right'} size={14} color="var(--text-secondary)" />
+        <MaterialIcon name="auto_stories" size={14} color="var(--text-secondary)" />
         <span style={{ flex: 1, minWidth: 0 }}>{skillReadLabel(command.skills, command.status === 'running')}</span>
       </button>
       <Fold open={open}>
@@ -107,7 +109,7 @@ function TerminalBlock({ command, onOpenLog }: { command: ActivityCommand; onOpe
               minWidth: 0,
               color: TERMINAL_COLORS.text,
               fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-              fontSize: 12,
+              fontSize: 'var(--font-size-1)',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
@@ -151,10 +153,8 @@ function TerminalBlock({ command, onOpenLog }: { command: ActivityCommand; onOpe
         {command.hasLog ? (
           <Flex justify="end" style={{ marginTop: 'var(--space-2)' }}>
             <Button
-              size="1"
-              variant="soft"
-              color="gray"
-              highContrast
+              intent="secondary"
+              size="sm"
               onClick={onOpenLog}
               aria-label={t('activityPanel.command.fullLogLabel', { command: label })}
             >

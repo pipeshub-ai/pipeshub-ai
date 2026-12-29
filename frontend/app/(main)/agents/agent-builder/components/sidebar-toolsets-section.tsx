@@ -364,7 +364,7 @@ export function AgentBuilderToolsetsSection(props: {
 
       {!loading && visibleToolsets.length === 0 ? (
         <Box pl="3" py="2">
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {searching
             ? t('agentBuilder.noToolsetsMatch', { query: search.trim() })
             : t('agentBuilder.noToolsetsAvailable')}

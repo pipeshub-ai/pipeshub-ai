@@ -3,11 +3,11 @@
 import React, { useState } from 'react';
 import useSWR from 'swr';
 import { useTranslation } from 'react-i18next';
-import { Button, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
 import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
 import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { Button } from '@/app/components/ui/button';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { SWR_NS } from '@/lib/api/swr-cache';
 import { formatDateTime } from '@/lib/utils/formatters';
@@ -71,13 +71,13 @@ export function CredentialSection({ sourceId, readOnly = false }: { sourceId: st
         <ListSkeleton variant="two-line" count={1} />
       ) : data.length === 0 ? (
         <Flex direction="column" gap="3" align="start">
-          <Text size="2" style={{ color: 'var(--gray-11)' }}>
+          <Text size="2" style={{ color: 'var(--text-secondary)' }}>
             {t('workspace.customSources.credential.none')}
           </Text>
           {readOnly ? null : (
-            <LoadingButton loading={busy} onClick={() => void create(false)}>
+            <Button loading={busy} onClick={() => void create(false)}>
               {t('workspace.customSources.credential.create')}
-            </LoadingButton>
+            </Button>
           )}
         </Flex>
       ) : (
@@ -88,24 +88,23 @@ export function CredentialSection({ sourceId, readOnly = false }: { sourceId: st
                 <Text size="2" weight="medium" style={{ overflowWrap: 'anywhere' }}>
                   {credential.clientId}
                 </Text>
-                <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                   {t('workspace.customSources.credential.createdAt', { date: formatDateTime(credential.createdAt) })}
                 </Text>
                 {credential.lastUsedAt ? (
-                  <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                  <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                     {t('workspace.customSources.credential.lastUsedAt', { date: formatDateTime(credential.lastUsedAt) })}
                   </Text>
                 ) : null}
               </Flex>
               <Flex gap="2">
                 {readOnly ? null : (
-                  <Button variant="soft" color="gray" disabled={busy} onClick={() => setAsking({ kind: 'renew' })}>
+                  <Button intent="secondary" disabled={busy} onClick={() => setAsking({ kind: 'renew' })}>
                     {t('workspace.customSources.credential.renew')}
                   </Button>
                 )}
                 <Button
-                  variant="soft"
-                  color="red"
+                  intent="dangerQuiet"
                   disabled={busy}
                   onClick={() => setAsking({ kind: 'revoke', clientId: credential.clientId })}
                 >

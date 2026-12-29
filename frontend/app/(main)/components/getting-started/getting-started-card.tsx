@@ -4,8 +4,12 @@ import { useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import useSWR from 'swr';
-import { Box, Button, Flex, IconButton, Popover, Text, VisuallyHidden } from '@radix-ui/themes';
+import { Box, Flex, Popover, Text, VisuallyHidden } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
+import { IconTile } from '@/app/components/ui/icon-tile';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { ProgressLine } from '@/app/components/ui/progress-line';
 import { gettingStartedExtraSteps, useUserPermission } from '@/config';
 import { ChatApi } from '@/chat/api';
 import { ConnectorsApi } from '@/app/(main)/workspace/connectors/api';
@@ -21,6 +25,7 @@ import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { SWR_NS, SWR_POLICY } from '@/lib/api/swr-cache';
 import { GOALS, GOAL_PAGES, GUIDES, STEPS, pageOf, type GoalId, type Step } from './steps';
 import { useGettingStartedStore, type GuideId } from './store';
+import { StepTick } from '../step-tick';
 
 /** How long the card stays up to show a step ticking, and how long the step waits before it ticks in front of you. */
 const SHOW_TICK_MS = 2600;
@@ -38,7 +43,7 @@ function GoalRing({ share }: { share: number }) {
         width: 18,
         height: 18,
         flexShrink: 0,
-        borderRadius: '50%',
+        borderRadius: 'var(--radius-full)',
         background: `conic-gradient(var(--accent-9) ${share * 360}deg, var(--slate-8) 0)`,
       }}
     >
@@ -46,7 +51,7 @@ function GoalRing({ share }: { share: number }) {
         style={{
           width: 14,
           height: 14,
-          borderRadius: '50%',
+          borderRadius: 'var(--radius-full)',
           background: 'var(--color-panel-solid)',
         }}
       />
@@ -185,7 +190,7 @@ export function GettingStartedCard() {
   const complete = doneCount === steps.length;
   const shown = expanded ?? next?.id;
   // Never empty: a little is filled from the start.
-  const percent = 8 + Math.round((doneCount / steps.length) * 92);
+  const share = 0.08 + (doneCount / steps.length) * 0.92;
 
   const go = (step: Step, withBubble: boolean) => {
     const spec = step.spec ?? (step.guide ? GUIDES[step.guide as GuideId] : undefined);
@@ -217,40 +222,32 @@ export function GettingStartedCard() {
         <Popover.Trigger>
           <button
             type="button"
+            className="card interactive"
+            data-surface="subtle"
             style={{
               display: 'block',
               width: '100%',
               padding: 'var(--space-2) var(--space-3)',
-              border: '1px solid var(--olive-3)',
-              borderRadius: 'var(--radius-2)',
-              background: 'var(--olive-2)',
-              cursor: 'pointer',
+              font: 'inherit',
               textAlign: 'left',
             }}
           >
             <Flex justify="between" align="center">
-              <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+              <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
                 {t(complete ? 'gettingStarted.complete' : 'gettingStarted.title')}
               </Text>
-              <MaterialIcon name={open ? 'expand_more' : 'expand_less'} size={18} color="var(--slate-11)" />
-            </Flex>
-            <Box
-              style={{
-                height: 4,
-                marginTop: 'var(--space-2)',
-                borderRadius: 2,
-                background: 'var(--olive-4)',
-              }}
-            >
-              <Box
+              <MaterialIcon
+                name="expand_less"
+                size={18}
+                color="var(--text-secondary)"
                 style={{
-                  height: '100%',
-                  width: `${percent}%`,
-                  borderRadius: 2,
-                  background: 'var(--accent-9)',
-                  transition: 'width 400ms',
+                  transform: open ? 'rotate(180deg)' : undefined,
+                  transition: 'transform var(--motion-control) var(--motion-ease)',
                 }}
               />
+            </Flex>
+            <Box mt="2">
+              <ProgressLine share={share} />
             </Box>
           </button>
         </Popover.Trigger>
@@ -274,13 +271,10 @@ export function GettingStartedCard() {
           <Flex justify="between" align="start" gap="2" mb="2">
             {goal && (
               <IconButton
-                variant="ghost"
-                color="gray"
+                icon="arrow_back"
                 aria-label={t('gettingStarted.back')}
                 onClick={() => setGoal(null)}
-              >
-                <MaterialIcon name="arrow_back" size={16} color="var(--slate-11)" />
-              </IconButton>
+              />
             )}
             <Box style={{ flex: 1 }}>
               <Text as="div" size="2" weight="medium">
@@ -299,24 +293,13 @@ export function GettingStartedCard() {
             </Box>
             {/* Always: someone who does not want the guide can send it away before finishing it. */}
             <IconButton
-              variant="ghost"
-              color="gray"
+              icon="close"
               aria-label={t('gettingStarted.hide')}
               onClick={() => save({ on: false, done: progress.done })}
-            >
-              <MaterialIcon name="close" size={16} color="var(--slate-11)" />
-            </IconButton>
+            />
           </Flex>
           {!goal && (
-            <ul
-              style={{
-                listStyle: 'none',
-                margin: 0,
-                padding: 0,
-                display: 'grid',
-                gap: 'var(--space-1)',
-              }}
-            >
+            <ul key="goals" className="enter-fade" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
               {GOALS.map(({ id, icon }) => {
                 const own = steps.filter((step) => step.goal === id);
                 if (own.length === 0) return null;
@@ -325,6 +308,7 @@ export function GettingStartedCard() {
                   <li key={id}>
                     <button
                       type="button"
+                      className="hover-row"
                       onClick={() => {
                         peek.current = false;
                         setExpanded(null);
@@ -335,29 +319,14 @@ export function GettingStartedCard() {
                         alignItems: 'center',
                         gap: 'var(--space-2)',
                         width: '100%',
-                        minHeight: 44,
+                        minHeight: 40,
                         padding: 'var(--space-2)',
-                        border: '1px solid var(--olive-4)',
                         borderRadius: 'var(--radius-2)',
-                        background: 'var(--olive-2)',
-                        cursor: 'pointer',
+                        font: 'inherit',
                         textAlign: 'left',
                       }}
                     >
-                      <span
-                        aria-hidden
-                        style={{
-                          display: 'grid',
-                          placeItems: 'center',
-                          width: 26,
-                          height: 26,
-                          flexShrink: 0,
-                          borderRadius: 'var(--radius-2)',
-                          background: 'var(--olive-4)',
-                        }}
-                      >
-                        <MaterialIcon name={icon} size={16} color="var(--slate-11)" />
-                      </span>
+                      <IconTile size="sm" icon={icon} />
                       <Text size="2" style={{ flex: 1 }}>
                         {t(`gettingStarted.goals.${id}`)}
                         <VisuallyHidden>
@@ -366,7 +335,7 @@ export function GettingStartedCard() {
                         </VisuallyHidden>
                       </Text>
                       <GoalRing share={count / own.length} />
-                      <MaterialIcon name="chevron_right" size={16} color="var(--slate-11)" />
+                      <MaterialIcon name="chevron_right" size={16} color="var(--text-secondary)" />
                     </button>
                   </li>
                 );
@@ -374,12 +343,13 @@ export function GettingStartedCard() {
             </ul>
           )}
           {goal && (
-            <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+            <ul key={goal} className="enter" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
               {inGoal.map((step) => (
                 <li key={step.id}>
                   <Flex align="center" gap="1">
                     <button
                       type="button"
+                      className="hover-row"
                       aria-expanded={shown === step.id}
                       onClick={() => {
                         peek.current = false;
@@ -391,17 +361,13 @@ export function GettingStartedCard() {
                         gap: 'var(--space-2)',
                         width: '100%',
                         minHeight: 36,
-                        border: 'none',
-                        background: 'transparent',
-                        cursor: 'pointer',
+                        padding: '0 var(--space-1)',
+                        borderRadius: 'var(--radius-2)',
+                        font: 'inherit',
                         textAlign: 'left',
                       }}
                     >
-                      <MaterialIcon
-                        name={done.has(step.id) ? 'check_circle' : 'radio_button_unchecked'}
-                        size={18}
-                        color={done.has(step.id) ? 'var(--accent-11)' : 'var(--slate-11)'}
-                      />
+                      <StepTick done={done.has(step.id)} />
                       <Text
                         size="2"
                         color={done.has(step.id) ? 'gray' : undefined}
@@ -415,15 +381,12 @@ export function GettingStartedCard() {
                     </button>
                     {step.action && !done.has(step.id) && (
                       <IconButton
-                        variant="ghost"
-                        color="gray"
-                        size="1"
                         aria-label={t('gettingStarted.open', {
                           step: t(`gettingStarted.steps.${step.id}.label`),
                         })}
                         onClick={() => go(step, false)}
                       >
-                        <MaterialIcon name="add" size={16} color="var(--slate-11)" />
+                        <MaterialIcon name="add" size={16} color="var(--text-secondary)" />
                       </IconButton>
                     )}
                   </Flex>
@@ -438,8 +401,7 @@ export function GettingStartedCard() {
                         {t(`gettingStarted.steps.${step.id}.description`)}
                       </Text>
                       {step.guide && (
-                        <Button size="1" onClick={() => go(step, true)}>
-                          <MaterialIcon name="play_arrow" size={14} color="currentColor" />
+                        <Button size="sm" icon="play_arrow" onClick={() => go(step, true)}>
                           {t('gettingStarted.startTour')}
                         </Button>
                       )}

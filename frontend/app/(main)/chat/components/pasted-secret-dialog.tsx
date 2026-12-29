@@ -1,6 +1,8 @@
 'use client';
 
-import { Button, Dialog, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 
@@ -26,30 +28,31 @@ interface PastedSecretDialogProps {
 export function PastedSecretDialog({ open, onSendWithout, onSaveAsCredential, onKeepEditing }: PastedSecretDialogProps) {
   const { t } = useTranslation();
   return (
-    <Dialog.Root open={open} onOpenChange={(next) => !next && onKeepEditing()}>
-      <Dialog.Content style={{ maxWidth: '30rem', width: '100%', padding: 'var(--space-5)' }}>
-        <Flex align="center" gap="2" mb="2">
+    <AppDialog
+      open={open}
+      onOpenChange={(next) => !next && onKeepEditing()}
+      title={
+        <Flex align="center" gap="2">
           <MaterialIcon name="key" size={20} color="var(--amber-11)" />
-          <Dialog.Title style={{ margin: 0 }}>{t('chat.pastedSecret.title')}</Dialog.Title>
+          {t('chat.pastedSecret.title')}
         </Flex>
-        <Dialog.Description size="2" style={{ color: 'var(--slate-11)' }}>
-          {t('chat.pastedSecret.description')}
-        </Dialog.Description>
-        <Text as="p" size="2" mt="3" style={{ color: 'var(--slate-11)' }}>
-          {t('chat.pastedSecret.credentialHint')}
-        </Text>
-        <Flex gap="3" mt="5" justify="end" wrap="wrap">
-          <Button variant="soft" color="gray" onClick={onKeepEditing} style={{ minHeight: 44 }}>
+      }
+      description={t('chat.pastedSecret.description')}
+      footer={
+        <>
+          <Button intent="secondary" onClick={onKeepEditing}>
             {t('chat.pastedSecret.keepEditing')}
           </Button>
-          <Button variant="soft" onClick={onSaveAsCredential} style={{ minHeight: 44 }}>
+          <Button intent="secondary" onClick={onSaveAsCredential}>
             {t('chat.pastedSecret.saveAsCredential')}
           </Button>
-          <Button onClick={onSendWithout} style={{ minHeight: 44 }}>
-            {t('chat.pastedSecret.sendWithout')}
-          </Button>
-        </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
+          <Button onClick={onSendWithout}>{t('chat.pastedSecret.sendWithout')}</Button>
+        </>
+      }
+    >
+      <Text as="p" size="2" style={{ color: 'var(--text-secondary)' }}>
+        {t('chat.pastedSecret.credentialHint')}
+      </Text>
+    </AppDialog>
   );
 }

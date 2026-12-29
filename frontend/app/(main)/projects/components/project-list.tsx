@@ -2,19 +2,19 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import {
-  Box,
-  DropdownMenu,
-  Flex,
-  Heading,
-  SegmentedControl,
-  Text,
-  TextField,
-} from '@radix-ui/themes';
+import { Box, DropdownMenu, Flex, Heading, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Card } from '@/app/components/ui/card';
+import { EmptyState, NoResults } from '@/app/components/ui/empty-state';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { IconTile } from '@/app/components/ui/icon-tile';
+import { Notice } from '@/app/components/ui/notice';
+import { pressable } from '@/app/components/ui/pressable';
+import { SearchField } from '@/app/components/ui/search-field';
+import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { IconMenuItem } from '@/app/components/ui/icon-menu-item';
-import { LoadingButton } from '@/app/components/ui/loading-button';
 import { ProjectApi } from '@/chat/project-api';
 import type { ProjectSummary } from '@/chat/project-types';
 import { useChatStore } from '@/chat/store';
@@ -24,15 +24,11 @@ import { toast } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { formatRelativeTime } from '@/lib/utils/formatters';
 import { SidebarExpandButton } from '@/app/components/sidebar/sidebar-expand-button';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
-import { pageInlinePadding } from '@/app/(main)/workspace/components/settings-page-container';
+import { PAGE_INSET } from '@/app/components/ui/responsive';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 const PROJECT_LIST_PAGE_SIZE = 30;
 type ProjectListTab = 'active' | 'archived';
-
-const HEADER_ROW_HEIGHT = 32;
-const MENU_TRIGGER_SIZE = 22;
 
 export type ProjectCardAction = 'pin' | 'unpin' | 'archive' | 'unarchive' | 'delete' | 'leave';
 
@@ -76,82 +72,53 @@ interface ProjectCardProps {
 function ProjectCard({ project, onOpen, onAction, isBusy = false }: ProjectCardProps) {
   const { t } = useTranslation();
   const actions = projectCardActions(project);
-  const [isHovered, setIsHovered] = useState(false);
-  const [isTriggerFocused, setIsTriggerFocused] = useState(false);
-  const [isMenuOpen, setIsMenuOpen] = useState(false);
 
   // The opener and the restore menu are siblings: a button nested inside a
   // `role="button"` element is exposed inconsistently by assistive tech.
   return (
-    <Box
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      style={{
-        position: 'relative',
-        display: 'flex',
-        background: 'var(--olive-2)',
-        border: '1px solid var(--olive-4)',
-        borderRadius: 'var(--radius-3)',
-        minHeight: 130,
-      }}
+    <Card
+      padding="none"
+      surface="subtle"
+      interactive
+      style={{ position: 'relative', display: 'flex', minHeight: 130 }}
     >
       <Box
-        role="button"
-        tabIndex={0}
-        onClick={onOpen}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            onOpen();
-          }
-        }}
+        {...pressable(onOpen)}
         style={{
           flex: 1,
           minWidth: 0,
           borderRadius: 'inherit',
           padding: 'var(--space-4)',
-          cursor: 'pointer',
           display: 'flex',
           flexDirection: 'column',
           gap: 'var(--space-2)',
         }}
       >
         <Flex align="center" justify="between">
-          <Box
-            style={{
-              width: HEADER_ROW_HEIGHT,
-              height: HEADER_ROW_HEIGHT,
-              borderRadius: 'var(--radius-2)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              background: 'var(--accent-3)',
-              border: '1px solid var(--accent-6)',
-              flexShrink: 0,
-            }}
-          >
+          <IconTile tone="accent">
             <MaterialIcon name="folder" size={18} color={project.color || 'var(--accent-11)'} />
-          </Box>
+          </IconTile>
           <Flex align="center" gap="2">
             {project.isPinned && <MaterialIcon name="keep" variant="filled" size={16} color="var(--text-secondary)" />}
-            <Text size="1" style={{ color: 'var(--slate-11)' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
               {t(`chat.projects.roles.${project.role === 'none' ? 'viewer' : project.role}`)}
             </Text>
             {/* Reserves the slot the absolutely-positioned menu trigger sits over. */}
-            {actions.length > 0 && <Box style={{ width: MENU_TRIGGER_SIZE, height: MENU_TRIGGER_SIZE, flexShrink: 0 }} />}
+            {actions.length > 0 && <Box style={{ width: 'var(--space-5)', flexShrink: 0 }} />}
           </Flex>
         </Flex>
         <Text
           size="3"
-          weight="bold"
-          style={{ color: 'var(--slate-12)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+          weight="medium"
+          truncate
+          style={{ color: 'var(--text-primary)' }}
         >
           {project.name}
         </Text>
         <Text
           size="2"
           style={{
-            color: 'var(--slate-11)',
+            color: 'var(--text-secondary)',
             overflow: 'hidden',
             textOverflow: 'ellipsis',
             display: '-webkit-box',
@@ -163,53 +130,23 @@ function ProjectCard({ project, onOpen, onAction, isBusy = false }: ProjectCardP
           {project.description?.trim() || t('chat.projects.workspace.noDescription')}
         </Text>
         <Flex align="center" justify="between" style={{ marginTop: 'auto' }}>
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {t(
               project.conversationCount === 1 ? 'projects.chatCount_one' : 'projects.chatCount_other',
               { count: project.conversationCount },
             )}
           </Text>
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {t('projects.lastActive', { date: formatRelativeTime(project.lastActivityAt) })}
           </Text>
         </Flex>
       </Box>
       {actions.length > 0 && (
-        <Box
-          style={{
-            position: 'absolute',
-            // Vertically centred on the header row.
-            top: `calc(var(--space-4) + ${(HEADER_ROW_HEIGHT - MENU_TRIGGER_SIZE) / 2}px)`,
-            right: 'var(--space-4)',
-            width: MENU_TRIGGER_SIZE,
-            height: MENU_TRIGGER_SIZE,
-          }}
-        >
-          <DropdownMenu.Root open={isMenuOpen} onOpenChange={setIsMenuOpen} modal={false}>
+        // Centred on the 32px header row; the glyph lines up with the card's text edge.
+        <Box style={{ position: 'absolute', top: 'calc(var(--space-4) + 2px)', right: 'var(--space-3)' }}>
+          <DropdownMenu.Root modal={false}>
             <DropdownMenu.Trigger>
-              {/* Always mounted: revealing it on hover alone hid it from keyboard and touch users. */}
-              <button
-                type="button"
-                className="touch-hit"
-                aria-label={t('projects.cardActionsLabel', { name: project.name })}
-                onFocus={() => setIsTriggerFocused(true)}
-                onBlur={() => setIsTriggerFocused(false)}
-                style={{
-                  appearance: 'none',
-                  border: 'none',
-                  background: isMenuOpen ? 'var(--olive-5)' : 'transparent',
-                  borderRadius: 'var(--radius-1)',
-                  padding: 2,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                  opacity: isHovered || isTriggerFocused || isMenuOpen ? 1 : 0.5,
-                  transition: 'opacity 0.15s ease',
-                }}
-              >
-                <MaterialIcon name="more_horiz" size={18} color="var(--slate-11)" />
-              </button>
+              <IconButton icon="more_horiz" aria-label={t('projects.cardActionsLabel', { name: project.name })} />
             </DropdownMenu.Trigger>
             <DropdownMenu.Content side="bottom" align="end" sideOffset={4} style={{ minWidth: 170 }}>
               {actions.map((action) => (
@@ -227,7 +164,7 @@ function ProjectCard({ project, onOpen, onAction, isBusy = false }: ProjectCardP
           </DropdownMenu.Root>
         </Box>
       )}
-    </Box>
+    </Card>
   );
 }
 
@@ -235,12 +172,10 @@ function ProjectCard({ project, onOpen, onAction, isBusy = false }: ProjectCardP
  * `/projects` (no `projectId`) — grid of the user's projects (owned + shared),
  * with search and create. Clicking a card navigates to `/projects?projectId=…`.
  */
-const PROJECTS_MAX_WIDTH = 1100;
 
 export function ProjectList() {
   const router = useRouter();
   const { t } = useTranslation();
-  const isMobile = useIsMobile();
 
   const upsertProjectInList = useChatStore((s) => s.upsertProjectInList);
   const bumpProjectsVersion = useChatStore((s) => s.bumpProjectsVersion);
@@ -409,48 +344,36 @@ export function ProjectList() {
         width: '100%',
         paddingTop: 'var(--space-6)',
         paddingBottom: 'var(--space-6)',
-        paddingInline: pageInlinePadding(PROJECTS_MAX_WIDTH),
+        paddingInline: PAGE_INSET,
       }}
     >
       <Flex align="center" justify="between" wrap="wrap" gap="3">
         <Flex align="center" gap="3" style={{ minWidth: 0 }}>
           <SidebarExpandButton placement="inline" />
-          <Heading as="h1" size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
+          <Heading as="h1" size="5" weight="medium" style={{ color: 'var(--text-primary)' }}>
             {t('projects.pageTitle')}
           </Heading>
         </Flex>
-        <LoadingButton data-tour="new-project" color="jade" className="touch-hit" onClick={() => setCreateOpen(true)}>
-          <Flex align="center" gap="2">
-            <MaterialIcon name="add" size={16} />
-            {t('chat.projects.newProject')}
-          </Flex>
-        </LoadingButton>
+        <Button data-tour="new-project" icon="add" onClick={() => setCreateOpen(true)}>
+          {t('chat.projects.newProject')}
+        </Button>
       </Flex>
 
-      <SegmentedControl.Root
-        value={activeTab}
-        onValueChange={(value) => setActiveTab(value as ProjectListTab)}
-        size={isMobile ? '3' : '2'}
-        style={{ alignSelf: 'flex-start', ...(isMobile ? { height: 44 } : {}) }}
-      >
-        <SegmentedControl.Item value="active">
-          {t('projects.tabYourProjects')}
-        </SegmentedControl.Item>
-        <SegmentedControl.Item value="archived">
-          {t('projects.tabArchived')}
-        </SegmentedControl.Item>
-      </SegmentedControl.Root>
-
-      <TextField.Root
-        placeholder={t('projects.searchPlaceholder')}
-        value={search}
-        onChange={(e) => setSearch(e.target.value)}
-        style={{ maxWidth: 360 }}
-      >
-        <TextField.Slot>
-          <MaterialIcon name="search" size={16} color="var(--slate-11)" />
-        </TextField.Slot>
-      </TextField.Root>
+      <Flex align="center" justify="between" wrap="wrap" gap="3">
+        <SegmentedTabs<ProjectListTab>
+          size="2"
+          aria-label={t('projects.pageTitle')}
+          value={activeTab}
+          onValueChange={setActiveTab}
+          items={[
+            { value: 'active', label: t('projects.tabYourProjects') },
+            { value: 'archived', label: t('projects.tabArchived') },
+          ]}
+        />
+        <Box style={{ flex: '0 1 320px', minWidth: 220 }}>
+          <SearchField placeholder={t('projects.searchPlaceholder')} value={search} onChange={setSearch} />
+        </Box>
+      </Flex>
 
       {isLoading ? (
         <ListSkeleton
@@ -461,44 +384,36 @@ export function ProjectList() {
           cardGap="var(--space-4)"
         />
       ) : hasError ? (
-        <Text size="2" style={{ color: 'var(--red-11)' }}>
+        <Notice
+          tone="danger"
+          role="alert"
+          action={
+            <Button intent="secondary" size="sm" onClick={() => void load(search, 1, activeTab)}>
+              {t('common.retry')}
+            </Button>
+          }
+        >
           {t('projects.failedToLoad')}
-        </Text>
+        </Notice>
       ) : sorted.length === 0 && search.trim() ? (
-        <Flex direction="column" align="center" gap="2" role="status" style={{ padding: 'var(--space-8) 0' }}>
-          <MaterialIcon name="search_off" size={40} color="var(--slate-11)" />
-          <Text size="3" weight="medium" style={{ color: 'var(--slate-11)', textAlign: 'center', overflowWrap: 'anywhere' }}>
-            {t('projects.noSearchResults', { query: search.trim() })}
-          </Text>
-          <Text size="2" style={{ color: 'var(--slate-11)' }}>
-            {t('projects.noSearchResultsHint')}
-          </Text>
-          <LoadingButton variant="soft" color="gray" onClick={() => setSearch('')}>
-            {t('projects.clearSearch')}
-          </LoadingButton>
+        <Flex role="status">
+          <NoResults
+            title={t('projects.noSearchResults', { query: search.trim() })}
+            description={t('projects.noSearchResultsHint')}
+            style={{ overflowWrap: 'anywhere' }}
+          />
         </Flex>
       ) : sorted.length === 0 ? (
-        <Flex direction="column" align="center" gap="2" style={{ padding: 'var(--space-8) 0' }}>
-          <MaterialIcon name="folder_open" size={40} color="var(--slate-11)" />
-          <Text size="3" weight="medium" style={{ color: 'var(--slate-11)' }}>
-            {t(
-              activeTab === 'archived'
-                ? 'projects.archivedEmptyState'
-                : 'projects.emptyState',
-            )}
-          </Text>
-          <Text size="2" style={{ color: 'var(--slate-11)' }}>
-            {t(
-              activeTab === 'archived'
-                ? 'projects.archivedEmptyStateHint'
-                : 'projects.emptyStateHint',
-            )}
-          </Text>
-        </Flex>
+        <EmptyState
+          icon={<MaterialIcon name="folder_open" size={40} color="var(--text-secondary)" />}
+          title={t(activeTab === 'archived' ? 'projects.archivedEmptyState' : 'projects.emptyState')}
+          description={t(activeTab === 'archived' ? 'projects.archivedEmptyStateHint' : 'projects.emptyStateHint')}
+        />
       ) : (
         <Flex direction="column" gap="4">
           <Box
             data-tour="project-list"
+            className="stagger"
             style={{
               display: 'grid',
               gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
@@ -517,9 +432,9 @@ export function ProjectList() {
           </Box>
           {hasMore && (
             <Flex justify="center">
-              <LoadingButton variant="outline" loading={isLoadingMore} onClick={loadMore}>
+              <Button intent="secondary" loading={isLoadingMore} onClick={loadMore}>
                 {t('projects.loadMore')}
-              </LoadingButton>
+              </Button>
             </Flex>
           )}
         </Flex>

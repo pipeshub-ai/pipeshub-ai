@@ -56,7 +56,7 @@ describe('ConfigSuccessDialog', () => {
 
   it('says why the last start failed and keeps the start button to try again', () => {
     const { onStartSyncing } = renderDialog({ error: 'Check the server address.' });
-    expect(screen.getByRole('alert').textContent).toBe('Check the server address.');
+    expect(screen.getByRole('alert').textContent).toContain('Check the server address.');
     fireEvent.click(screen.getByRole('button', { name: 'Start syncing now' }));
     expect(onStartSyncing).toHaveBeenCalledTimes(1);
   });

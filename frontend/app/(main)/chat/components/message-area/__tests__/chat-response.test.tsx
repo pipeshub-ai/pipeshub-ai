@@ -175,7 +175,7 @@ describe('ChatResponse — text selected in the answer', () => {
     } as unknown as Selection);
     fireEvent.pointerUp(answer);
     const bar = screen.queryByTestId('quote-selection-toolbar');
-    return bar && within(bar).getAllByRole('button').map((b) => b.querySelector('.rt-Text')?.textContent ?? undefined);
+    return bar && within(bar).getAllByRole('button').map((b) => b.querySelector('.button-label')?.lastChild?.textContent ?? undefined);
   }
 
   beforeEach(() => {

@@ -23,13 +23,16 @@ import {
   ProjectApi,
   type ProjectConversationSection,
   type ProjectConversationsResult,
+  projectDetailKey,
 } from '@/chat/project-api';
+import { revalidateSwrKey } from '@/lib/api/swr-cache';
 import { useOpenProjectDetail, useProjectDetail } from '@/chat/hooks/use-project-detail';
 import type { ChatSlot, Conversation } from '@/chat/types';
 import { ChatSidebarHeader } from './header';
 import { ChatSidebarFooter } from '@/config';
 import { Link } from '@/lib/navigation';
 import { SidebarItem } from './sidebar-item';
+import { ListFailed } from './list-failed';
 import { ChatItemSkeleton } from './chat-section-element';
 import { ChatSection } from './chat-section';
 import { capRows, useRailMoreMark } from './chat-sections';
@@ -494,7 +497,7 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
     return (
       <Flex direction="column" gap="3" style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
         {backItem}
-        <Text size="1" style={{ padding: 'var(--space-2) var(--space-3)', color: 'var(--slate-11)' }}>
+        <Text size="1" style={{ padding: 'var(--space-2) var(--space-3)', color: 'var(--text-secondary)' }}>
           {t('chat.projects.unavailable')}
         </Text>
       </Flex>
@@ -527,7 +530,7 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
           size="2"
           weight="bold"
           style={{
-            color: 'var(--slate-12)',
+            color: 'var(--text-primary)',
             overflow: 'hidden',
             textOverflow: 'ellipsis',
             whiteSpace: 'nowrap',
@@ -547,9 +550,12 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
 
       <Flex direction="column" className="no-scrollbar" style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
         {hasError ? (
-          <Text size="1" style={{ padding: 'var(--space-2) var(--space-3)', color: 'var(--red-11)' }}>
-            {t('chat.failedToLoad')}
-          </Text>
+          <ListFailed
+            onRetry={() => {
+              if (projectUnavailable) revalidateSwrKey(projectDetailKey(projectId));
+              useChatStore.getState().bumpConversationsVersion();
+            }}
+          />
         ) : isLoading || !viewerKnown || !project ? (
           <ChatItemSkeleton count={YOUR_CHATS_SKELETON_COUNT} />
         ) : (

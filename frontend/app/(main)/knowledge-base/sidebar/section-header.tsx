@@ -1,11 +1,10 @@
 'use client';
 
-import React, { useState } from 'react';
 import { Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { pressable } from '@/app/components/ui/pressable';
 import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
-import { SECTION_HEADER_PADDING, ELEMENT_HEIGHT, HOVER_BACKGROUND } from '@/app/components/sidebar';
+import { SECTION_HEADER_PADDING, ELEMENT_HEIGHT } from '@/app/components/sidebar';
 import type { ConnectorType } from '../types';
 
 interface KBSectionHeaderProps {
@@ -23,37 +22,29 @@ interface KBSectionHeaderProps {
  * Used for Collections, connector groups, and app sections.
  */
 export function KBSectionHeader({ title, icon, connectorType, isExpanded, onToggle, height = ELEMENT_HEIGHT }: KBSectionHeaderProps) {
-  const [isHovered, setIsHovered] = useState(false);
-
   return (
     <Flex
       align="center"
       gap="2"
+      className="sidebar-row-hoverable"
       style={{
         height: `${height}px`,
         padding: SECTION_HEADER_PADDING,
         cursor: 'pointer',
         borderRadius: 'var(--radius-2)',
-        backgroundColor: isHovered ? HOVER_BACKGROUND : 'transparent',
       }}
       {...pressable(onToggle)} aria-expanded={isExpanded}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
     >
-      <MaterialIcon
-        name={isExpanded ? 'expand_more' : 'chevron_right'}
-        size={16}
-        color="var(--slate-11)"
-      />
+      <MaterialIcon name="chevron_right" className="disclosure-chevron" size={16} color="var(--text-secondary)" />
       {connectorType ? (
-        <ConnectorIcon type={connectorType} size={16} color="var(--slate-11)" />
+        <ConnectorIcon type={connectorType} size={16} color="var(--text-secondary)" />
       ) : icon ? (
-        <MaterialIcon name={icon} size={16} color="var(--slate-11)" />
+        <MaterialIcon name={icon} size={16} color="var(--text-secondary)" />
       ) : null}
       <Text
         size="2"
         weight="medium"
-        style={{ color: 'var(--slate-12)', flex: 1 }}
+        style={{ color: 'var(--text-primary)', flex: 1 }}
       >
         {title}
       </Text>

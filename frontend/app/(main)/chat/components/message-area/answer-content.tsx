@@ -10,7 +10,9 @@ import rehypeSanitize from 'rehype-sanitize';
 import type { Schema } from 'hast-util-sanitize';
 import type { PluggableList } from 'unified';
 import 'katex/dist/katex.min.css';
-import { Box, Button, Flex, Heading, Popover, Text } from '@radix-ui/themes';
+import { Box, Flex, Heading, Popover, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { IconSwap } from '@/app/components/ui/icon-swap';
 import { oneLight, oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import { InlineCitationBadge, InlineCitationGroup } from './response-tabs/citations';
 import type {
@@ -403,7 +405,7 @@ function Callout({ type, children }: { type: string; children?: React.ReactNode 
         <MaterialIcon name={v.icon} size={15} color={accent} />
         <Text size="2" weight="bold" style={{ color: accent }}>{label}</Text>
       </Flex>
-      <Box style={{ color: 'var(--slate-12)', fontSize: '14px', lineHeight: 1.6 }}>
+      <Box style={{ color: 'var(--text-primary)', fontSize: '14px', lineHeight: 1.6 }}>
         {content}
       </Box>
     </Box>
@@ -466,7 +468,6 @@ function AnchorHeading({
   ruled?: boolean;
   children?: React.ReactNode;
 }) {
-  const [showAnchor, setShowAnchor] = useState(false);
   const canHover = useCanHover();
   const id = slugify(extractNodeText(children));
   const Tag = `h${level}` as 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6';
@@ -481,19 +482,17 @@ function AnchorHeading({
         position: 'relative',
         cursor: 'default',
       }}
-      onMouseEnter={() => setShowAnchor(true)}
-      onMouseLeave={() => setShowAnchor(false)}
+      className={canHover ? 'hover-host' : undefined}
     >
       {children}
       {id && (
         <a
           href={`#${id}`}
           aria-label={`Link to section`}
+          className={canHover ? 'hover-show' : undefined}
           style={{
             marginLeft: '8px',
-            opacity: showAnchor || !canHover ? 0.55 : 0,
-            transition: 'opacity 0.15s ease',
-            color: 'var(--slate-11)',
+            color: 'var(--text-tertiary)',
             textDecoration: 'none',
             fontWeight: 400,
             fontSize: '0.75em',
@@ -517,19 +516,7 @@ function AnchorHeading({
 
 /** Table row with a subtle hover highlight. */
 function TableRow({ children }: { children?: React.ReactNode }) {
-  const [isHovered, setIsHovered] = useState(false);
-  return (
-    <tr
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      style={{
-        backgroundColor: isHovered ? 'var(--slate-3)' : 'transparent',
-        transition: 'background-color 0.12s ease',
-      }}
-    >
-      {children}
-    </tr>
-  );
+  return <tr className="hover-fill">{children}</tr>;
 }
 
 function MarkdownImage({ src, alt }: { src?: string | Blob; alt?: string }) {
@@ -542,7 +529,7 @@ function MarkdownImage({ src, alt }: { src?: string | Blob; alt?: string }) {
           maxWidth: '100%',
           height: 'auto',
           borderRadius: 'var(--radius-2)',
-          border: '1px solid var(--slate-5)',
+          border: '1px solid var(--border-strong)',
           display: 'inline-block',
         }}
       />
@@ -550,7 +537,7 @@ function MarkdownImage({ src, alt }: { src?: string | Blob; alt?: string }) {
         <Text
           size="1"
           as="span"
-          style={{ color: 'var(--slate-11)', marginTop: 'var(--space-1)', fontStyle: 'italic', display: 'block' }}
+          style={{ color: 'var(--text-secondary)', marginTop: 'var(--space-1)', fontStyle: 'italic', display: 'block' }}
         >
           {alt}
         </Text>
@@ -569,7 +556,6 @@ function DataLink({ href, host, children }: { href: string; host: string; childr
   const { t } = useTranslation();
   const isMobile = useIsMobile();
   const [open, setOpen] = useState(false);
-  const target = isMobile ? { minHeight: 44 } : undefined;
 
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
@@ -593,16 +579,16 @@ function DataLink({ href, host, children }: { href: string; host: string; childr
       <Popover.Content size="1" maxWidth="320px" side="top" align="start">
         <Flex direction="column" gap="2">
           <Text size="2" weight="bold">{t('chatStream.linkDataTitle')}</Text>
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {t('chatStream.linkDataBody', { host })}
           </Text>
           <Flex gap="2" justify="end">
             <Popover.Close>
-              <Button type="button" size="1" variant="soft" color="gray" style={target}>
+              <Button intent="secondary" size="sm" type="button">
                 {t('action.cancel')}
               </Button>
             </Popover.Close>
-            <Button asChild size="1" style={target}>
+            <Button size="sm" asChild>
               <a href={href} target="_blank" rel="noopener noreferrer" onClick={() => setOpen(false)}>
                 {t('chatStream.linkDataOpen')}
               </a>
@@ -611,52 +597,6 @@ function DataLink({ href, host, children }: { href: string; host: string; childr
         </Flex>
       </Popover.Content>
     </Popover.Root>
-  );
-}
-
-/** An icon-and-text button in a code block's header bar. `active` shows the confirmed state. */
-function CodeHeaderButton({
-  icon,
-  label,
-  active = false,
-  onClick,
-}: {
-  icon: string;
-  label: string;
-  active?: boolean;
-  onClick: () => void;
-}) {
-  const [isHovered, setIsHovered] = useState(false);
-  const isMobile = useIsMobile();
-  const color = active ? 'var(--accent-11)' : 'var(--slate-11)';
-
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: '4px',
-        background: isHovered ? 'var(--slate-4)' : 'transparent',
-        border: 'none',
-        cursor: 'pointer',
-        padding: '3px 8px',
-        borderRadius: 'var(--radius-1)',
-        fontFamily: 'inherit',
-        color,
-        transition: 'background 0.15s ease, color 0.15s ease',
-        ...touchTarget(isMobile),
-      }}
-    >
-      <MaterialIcon name={icon} size={13} color={color} />
-      <Text size="1" style={{ color: 'inherit' }}>
-        {label}
-      </Text>
-    </button>
   );
 }
 
@@ -682,6 +622,7 @@ export function CodeBlock({
   actions?: boolean;
 }) {
   const { copied, copy } = useCopyText();
+  const isMobile = useIsMobile();
   const { appearance } = useThemeAppearance();
   const theme = appearance === 'dark' ? CODE_DARK : CODE_LIGHT;
   const { t } = useTranslation();
@@ -690,7 +631,7 @@ export function CodeBlock({
   const headerBg = 'var(--slate-2)';
   const headerBorder = 'var(--slate-6)';
   const bodyBg = 'var(--slate-1)';
-  const labelColor = 'var(--slate-11)';
+  const labelColor = 'var(--text-secondary)';
 
   return (
     <Box
@@ -726,17 +667,20 @@ export function CodeBlock({
         </Text>
         {actions && (
           <Flex align="center" gap="1">
-            <CodeHeaderButton
+            <Button
+              intent="quiet"
+              size="sm"
+              type="button"
               icon="download"
-              label={t('action.download')}
               onClick={() => downloadCode(codeText, language)}
-            />
-            <CodeHeaderButton
-              icon={copied ? 'check' : 'content_copy'}
-              label={copied ? t('chatStream.copiedCode') : t('chatStream.copyCode')}
-              active={copied}
-              onClick={() => void copy(codeText)}
-            />
+              style={touchTarget(isMobile)}
+            >
+              {t('action.download')}
+            </Button>
+            <Button intent="quiet" size="sm" type="button" onClick={() => void copy(codeText)} style={touchTarget(isMobile)}>
+              <IconSwap from="content_copy" to="check" swapped={copied} />
+              {copied ? t('chatStream.copiedCode') : t('chatStream.copyCode')}
+            </Button>
           </Flex>
         )}
       </Flex>
@@ -1028,7 +972,7 @@ export function createMarkdownComponents(
               marginTop: '3px',
               cursor: 'default',
               flexShrink: 0,
-              transition: 'background-color 0.1s ease, border-color 0.1s ease',
+              transition: 'background-color var(--motion-micro) var(--motion-ease), border-color var(--motion-micro) var(--motion-ease)',
             }}
           >
             {checked && <MaterialIcon name="check" size={10} color="white" />}
@@ -1115,7 +1059,7 @@ export function createMarkdownComponents(
                         tableLayout: 'auto',
                       }}
                     >
-                      <thead style={{ backgroundColor: 'var(--slate-3)' }}>
+                      <thead style={{ backgroundColor: 'var(--fill-muted)' }}>
                         <tr style={{ borderBottom: '1px solid var(--slate-6)' }}>
                           {header.map((cell, i) => (
                             <th
@@ -1124,14 +1068,14 @@ export function createMarkdownComponents(
                                 padding: 'var(--space-2) var(--space-3)',
                                 textAlign: 'left',
                                 fontWeight: 600,
-                                color: 'var(--slate-12)',
+                                color: 'var(--text-primary)',
                                 maxWidth: 'var(--table-cell-max-width, 350px)',
                                 wordBreak: 'break-word',
                                 overflowWrap: 'anywhere',
                                 position: 'sticky',
                                 top: 0,
                                 zIndex: 2,
-                                backgroundColor: 'var(--slate-3)',
+                                backgroundColor: 'var(--fill-muted)',
                                 boxShadow: '0 1px 0 var(--slate-6)',
                               }}
                             >
@@ -1157,7 +1101,7 @@ export function createMarkdownComponents(
                                 key={cellIdx}
                                 style={{
                                   padding: 'var(--space-2) var(--space-3)',
-                                  color: 'var(--slate-12)',
+                                  color: 'var(--text-primary)',
                                   lineHeight: 1.5,
                                   maxWidth: 'var(--table-cell-max-width, 350px)',
                                   wordBreak: 'break-word',
@@ -1198,15 +1142,15 @@ export function createMarkdownComponents(
         <pre
           className="no-scrollbar"
           style={{
-            backgroundColor: 'var(--slate-2)',
+            backgroundColor: 'var(--surface-subtle)',
             padding: 'var(--space-4)',
             borderRadius: 'var(--radius-2)',
             overflowX: 'auto',
             overflowY: 'auto',
             marginBottom: 'var(--space-3)',
             maxHeight: '420px',
-            border: '1px solid var(--slate-5)',
-            color: 'var(--slate-12)',
+            border: '1px solid var(--border-strong)',
+            color: 'var(--text-primary)',
             fontFamily: '"Fira Code", "Cascadia Code", Consolas, "Courier New", monospace',
             fontSize: '13px',
             lineHeight: 1.7,
@@ -1232,7 +1176,7 @@ export function createMarkdownComponents(
             marginLeft: 0,
             marginTop: 'var(--space-1)',
             marginBottom: 'var(--space-3)',
-            color: 'var(--slate-11)',
+            color: 'var(--text-secondary)',
             fontSize: 'var(--font-size-2)',
             lineHeight: 1.6,
           }}
@@ -1248,7 +1192,7 @@ export function createMarkdownComponents(
       <hr
         style={{
           border: 'none',
-          borderTop: '1px solid var(--slate-5)',
+          borderTop: '1px solid var(--border-strong)',
           margin: 'var(--space-4) 0',
         }}
       />
@@ -1295,7 +1239,7 @@ export function createMarkdownComponents(
             overflowY: 'auto',
             maxHeight: 'var(--table-wrapper-max-height, 55vh)',
             borderRadius: 'var(--radius-2)',
-            border: '1px solid var(--slate-5)',
+            border: '1px solid var(--border-strong)',
           }}
         >
           <table
@@ -1315,7 +1259,7 @@ export function createMarkdownComponents(
     thead: ({ children }: { children?: React.ReactNode }) => (
       <thead
         style={{
-          backgroundColor: 'var(--slate-4)',
+          backgroundColor: 'var(--fill-hover)',
           borderBottom: '1px solid var(--slate-6)',
         }}
       >
@@ -1334,17 +1278,17 @@ export function createMarkdownComponents(
           padding: '8px 12px',
           textAlign: 'left',
           fontWeight: 600,
-          color: 'var(--slate-11)',
+          color: 'var(--text-secondary)',
           maxWidth: 'var(--table-cell-max-width, 320px)',
           position: 'sticky',
           top: 0,
           zIndex: 2,
-          backgroundColor: 'var(--slate-4)',
+          backgroundColor: 'var(--fill-hover)',
           fontSize: '11px',
           letterSpacing: '0.06em',
           textTransform: 'uppercase',
           whiteSpace: 'nowrap',
-          borderRight: '1px solid var(--slate-5)',
+          borderRight: '1px solid var(--border-strong)',
           borderBottom: '2px solid var(--slate-6)',
         }}
       >
@@ -1355,15 +1299,15 @@ export function createMarkdownComponents(
       <td
         style={{
           padding: '7px 12px',
-          color: 'var(--slate-12)',
+          color: 'var(--text-primary)',
           lineHeight: 1.6,
           maxWidth: 'var(--table-cell-max-width, 320px)',
           wordBreak: 'break-word',
           overflowWrap: 'anywhere',
           fontSize: '13px',
           verticalAlign: 'middle',
-          borderBottom: '1px solid var(--slate-5)',
-          borderRight: '1px solid var(--slate-5)',
+          borderBottom: '1px solid var(--border-strong)',
+          borderRight: '1px solid var(--border-strong)',
         }}
       >
         {processChildren(children, citationMapsRef.current, citationCallbacksRef.current)}

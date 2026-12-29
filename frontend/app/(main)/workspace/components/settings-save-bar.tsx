@@ -2,12 +2,8 @@
 
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, Button } from '@radix-ui/themes';
-import { LoadingButton } from '@/app/components/ui/loading-button';
-
-// ========================================
-// Types
-// ========================================
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 
 export interface SettingsSaveBarProps {
   /** Whether the bar is visible (form has unsaved changes) */
@@ -22,24 +18,9 @@ export interface SettingsSaveBarProps {
   saveLabel?: string;
 }
 
-// ========================================
-// Component
-// ========================================
-
 /**
- * SettingsSaveBar — floating bottom bar shown when a settings form has
- * unsaved changes.
- *
- * Mirrors the positioning pattern of EntityBulkActionBar (absolute, centered
- * at bottom of its positioned container).
- *
- * Usage:
- * - Wrap the page in `position: relative; height: 100%; overflow-y: auto`
- * - Render <SettingsSaveBar> as a direct child of that wrapper
- * - Pass `visible={isDirty}` to toggle visibility
- *
- * Reusable across: General, Profile, Authentication, AI Models, and any
- * other settings screen that has an editable form.
+ * The floating bar of a settings form with unsaved changes. Render it as a direct child of the page's
+ * `position: relative; height: 100%; overflow-y: auto` wrapper and pass `visible={isDirty}`.
  */
 export function SettingsSaveBar({
   visible,
@@ -73,42 +54,44 @@ export function SettingsSaveBar({
         position: 'fixed',
         bottom: 'var(--space-4)',
         left: '50%',
-        transform: visible ? 'translateX(-50%) translateY(0)' : 'translateX(-50%) translateY(100%)',
+        translate: visible ? '-50% 0' : '-50% 16px',
         opacity: visible ? 1 : 0,
         pointerEvents: visible ? 'auto' : 'none',
-        transition: 'transform 0.3s ease, opacity 0.3s ease',
-        width: 'fit-content',
+        // Leaves faster than it arrives.
+        transition: visible
+          ? 'translate var(--motion-surface) var(--motion-ease-settle), opacity var(--motion-surface) var(--motion-ease)'
+          : 'translate var(--motion-control) var(--motion-ease), opacity var(--motion-control) var(--motion-ease)',
+        width: 'max-content',
+        maxWidth: 'calc(100vw - var(--space-6))',
         background: 'var(--frost-bg-strong)',
         backdropFilter: 'var(--frost-filter)',
-        border: '1px solid var(--olive-3)',
-        borderRadius: 'var(--radius-1)',
+        border: '1px solid var(--border-default)',
+        borderRadius: 'var(--radius-4)',
         padding: 'var(--space-2)',
-        zIndex: 20,
-        boxShadow: '0 20px 28px 0 rgba(0, 0, 0, 0.15)',
+        zIndex: 'var(--z-float)',
+        boxShadow: 'var(--shadow-slab)',
         whiteSpace: 'nowrap',
       }}
     >
+      <Box display={{ initial: 'none', sm: 'block' }} px="2">
+        <Text size="2" style={{ color: 'var(--text-secondary)' }}>
+          {t('message.unsavedChanges')}
+        </Text>
+      </Box>
       <Button
-        size="2"
-        variant="outline"
-        color="gray"
+        intent="secondary"
         onClick={onDiscard}
         disabled={isActuallySaving}
-        style={{ cursor: 'pointer' }}
       >
         {t('common.discardChanges')}
       </Button>
-      <LoadingButton
-        size="2"
-        variant="solid"
+      <Button
         onClick={handleSave}
         loading={isActuallySaving}
         loadingLabel={t('common.saving')}
       >
         {saveLabel ?? t('common.save')}
-      </LoadingButton>
+      </Button>
     </Flex>
   );
 }
-
-

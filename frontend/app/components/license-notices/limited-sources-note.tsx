@@ -18,8 +18,8 @@ export function LimitedSourcesNote() {
   const { limited, restoring } = notice.connectors;
   if (limited + restoring === 0) return null;
   return (
-    <Flex align="start" gap="1" role="status" style={{ marginBottom: 'var(--space-3)', color: 'var(--slate-11)' }}>
-      <MaterialIcon name="info" size={14} color="var(--slate-11)" />
+    <Flex align="start" gap="1" role="status" style={{ marginBottom: 'var(--space-3)', color: 'var(--text-secondary)' }}>
+      <MaterialIcon name="info" size={14} color="var(--text-secondary)" />
       <Text size="1">{limited > 0 ? t('licenseNotices.memberLimited') : t('licenseNotices.memberRestoring')}</Text>
     </Flex>
   );

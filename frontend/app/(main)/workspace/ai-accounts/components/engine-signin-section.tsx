@@ -2,7 +2,10 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Box, Button, Flex, Link, Text } from '@radix-ui/themes';
+import { Box, Flex, Link, Separator, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
+import { Card } from '@/app/components/ui/card';
 import { useToastStore } from '@/lib/store/toast-store';
 import { ConfirmationDialog } from '../../components/confirmation-dialog';
 import { SettingsSection } from '../../components/settings-section';
@@ -37,15 +40,6 @@ export function planKey(plan: string | null): string {
   }
 }
 
-function Chip({ tone, children }: { tone: 'ok' | 'wait' | 'bad' | 'none'; children: React.ReactNode }) {
-  const color = tone === 'ok' ? 'green' : tone === 'wait' ? 'amber' : tone === 'bad' ? 'red' : 'gray';
-  return (
-    <Badge color={color} variant="soft" radius="full">
-      {children}
-    </Badge>
-  );
-}
-
 function Lines({ heading, items }: { heading: string; items: string[] }) {
   return (
     <Box>
@@ -56,7 +50,7 @@ function Lines({ heading, items }: { heading: string; items: string[] }) {
         <ul>
           {items.map((item) => (
             <li key={item}>
-              <Text size="2" style={{ color: 'var(--slate-11)' }}>
+              <Text size="2" style={{ color: 'var(--text-secondary)' }}>
                 {item}
               </Text>
             </li>
@@ -75,23 +69,21 @@ export function ClaudeConsent({ keep = SIGNIN_KEEP_DEFAULT }: { keep?: SignInKee
   const { t } = useTranslation();
   const lasts = `${t(`${K}.cannot.keep`, { count: keep.idleMinutes })} ${t(`${K}.cannot.keepMax`, { count: keep.maxHours })}`;
   return (
-    <Flex
-      direction="column"
-      gap="2"
-      style={{ background: 'var(--olive-3)', borderRadius: 'var(--radius-2)', padding: 'var(--space-3)' }}
-    >
-      <Lines heading={t(`${K}.can.heading`)} items={[t(`${K}.can.run`), t(`${K}.can.plan`)]} />
-      <Lines
-        heading={t(`${K}.cannot.heading`)}
-        items={[t(`${K}.cannot.see`), t(`${K}.cannot.others`), lasts]}
-      />
-      <Text size="1" style={{ color: 'var(--slate-11)' }}>
-        {t(`${K}.consent.limits`)}
-      </Text>
-      <Text size="1" style={{ color: 'var(--slate-11)' }}>
-        {t(`${K}.consent.operator`)}
-      </Text>
-    </Flex>
+    <Card padding="sm">
+      <Flex direction="column" gap="2">
+        <Lines heading={t(`${K}.can.heading`)} items={[t(`${K}.can.run`), t(`${K}.can.plan`)]} />
+        <Lines
+          heading={t(`${K}.cannot.heading`)}
+          items={[t(`${K}.cannot.see`), t(`${K}.cannot.others`), lasts]}
+        />
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
+          {t(`${K}.consent.limits`)}
+        </Text>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
+          {t(`${K}.consent.operator`)}
+        </Text>
+      </Flex>
+    </Card>
   );
 }
 
@@ -102,7 +94,7 @@ export function ClaudeConsent({ keep = SIGNIN_KEEP_DEFAULT }: { keep?: SignInKee
 export function SignInAddonReason({ member = false }: { member?: boolean }) {
   const { t } = useTranslation();
   return (
-    <Text as="p" size="2" data-testid="signin-addon-reason" style={{ color: 'var(--slate-11)', margin: 0 }}>
+    <Text as="p" size="2" data-testid="signin-addon-reason" style={{ color: 'var(--text-secondary)', margin: 0 }}>
       {t(`${K}.unavailable.reason`)}
       {member ? ` ${t(`${K}.unavailable.member`)}` : ''}{' '}
       <Link href={SIGNIN_ADDON_GUIDE} target="_blank" rel="noopener noreferrer">
@@ -147,55 +139,55 @@ function ClaudeRow({ view, onChange }: { view: EngineSignInView; onChange: (view
   switch (claude.state) {
     case 'not_allowed':
       if (claude.reason === 'engine_signin_unavailable') {
-        chip = <Chip tone="none">{t(`${K}.state.unavailable`)}</Chip>;
+        chip = <Badge>{t(`${K}.state.unavailable`)}</Badge>;
         body = <SignInAddonReason member />;
         // Greyed, not hidden: the person sees what they could turn on once the server can carry it.
         actions = (
-          <Button type="button" style={{ minHeight: 44 }} disabled>
+          <Button type="button" disabled>
             {t(`${K}.action.useMine`)}
           </Button>
         );
         break;
       }
-      chip = <Chip tone="none">{t(`${K}.state.notAllowed`)}</Chip>;
+      chip = <Badge>{t(`${K}.state.notAllowed`)}</Badge>;
       body = (
-        <Text size="2" style={{ color: 'var(--slate-11)' }}>
+        <Text size="2" style={{ color: 'var(--text-secondary)' }}>
           {claude.reason === 'account_requires_interactive' ? t(`${K}.notAllowed.service`) : t(`${K}.notAllowed.org`)}
         </Text>
       );
       break;
     case 'connected':
-      chip = <Chip tone="ok">{t(`${K}.state.connected`)}</Chip>;
+      chip = <Badge tone="success">{t(`${K}.state.connected`)}</Badge>;
       body = (
         <Flex direction="column" gap="1">
           <Text size="2" data-testid="claude-signed-in-as">
             {t(`${K}.connected.as`, { email: claude.email ?? '', plan: t(planKey(claude.plan)) })}
           </Text>
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {t(`${K}.connected.when`, { date: date(claude.signedInAt) })}
           </Text>
         </Flex>
       );
       break;
     case 'disconnected':
-      chip = <Chip tone="none">{t(`${K}.state.disconnected`)}</Chip>;
+      chip = <Badge>{t(`${K}.state.disconnected`)}</Badge>;
       body = (
-        <Text size="2" style={{ color: 'var(--slate-11)' }}>
+        <Text size="2" style={{ color: 'var(--text-secondary)' }}>
           {t(`${K}.disconnected.body`, { date: date(claude.disconnectedAt) })}{' '}
-          <a href={CLAUDE_SETTINGS_URL} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--accent-11)' }}>
+          <Link href={CLAUDE_SETTINGS_URL} target="_blank" rel="noopener noreferrer">
             {t(`${K}.revokeAtClaude`)}
-          </a>
+          </Link>
         </Text>
       );
       break;
     default:
       chip = claude.enabled ? (
-        <Chip tone="wait">{t(`${K}.state.onWaiting`)}</Chip>
+        <Badge tone="warning">{t(`${K}.state.onWaiting`)}</Badge>
       ) : (
-        <Chip tone="none">{t(`${K}.state.available`)}</Chip>
+        <Badge>{t(`${K}.state.available`)}</Badge>
       );
       body = claude.enabled ? (
-        <Text size="2" style={{ color: 'var(--slate-11)' }}>
+        <Text size="2" style={{ color: 'var(--text-secondary)' }}>
           {t(`${K}.available.onBody`)}
         </Text>
       ) : (
@@ -205,11 +197,9 @@ function ClaudeRow({ view, onChange }: { view: EngineSignInView; onChange: (view
   if (claude.state !== 'not_allowed') {
     actions = claude.enabled ? (
       <Button
+        intent="dangerQuiet"
         type="button"
-        color="red"
-        variant="soft"
-        style={{ minHeight: 44 }}
-        disabled={busy}
+        loading={busy}
         onClick={() => setConfirming(true)}
       >
         {t(`${K}.action.disconnect`)}
@@ -217,8 +207,7 @@ function ClaudeRow({ view, onChange }: { view: EngineSignInView; onChange: (view
     ) : (
       <Button
         type="button"
-        style={{ minHeight: 44 }}
-        disabled={busy}
+        loading={busy}
         onClick={() => void run(() => EngineSignInApi.setClaude(true), `${K}.toast.on`)}
       >
         {claude.state === 'disconnected' ? t(`${K}.action.connectAgain`) : t(`${K}.action.useMine`)}
@@ -234,12 +223,12 @@ function ClaudeRow({ view, onChange }: { view: EngineSignInView; onChange: (view
         </Text>
         {chip}
       </Flex>
-      <Text size="1" style={{ color: 'var(--slate-11)' }}>
+      <Text size="1" style={{ color: 'var(--text-secondary)' }}>
         {t(`${K}.claude.engine`)}
       </Text>
       {body}
       {claude.state !== 'not_allowed' && (
-        <Text size="1" style={{ color: 'var(--slate-11)' }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
           {claude.consumerPlans ? t(`${K}.plans.any`) : t(`${K}.plans.workOnly`)}
         </Text>
       )}
@@ -271,13 +260,13 @@ function ChatGptRow() {
         <Text size="2" weight="medium" style={{ flex: '1 1 auto' }}>
           {t(`${K}.chatgpt.title`)}
         </Text>
-        <Chip tone="none">{t(`${K}.state.waitingVendor`)}</Chip>
+        <Badge>{t(`${K}.state.waitingVendor`)}</Badge>
       </Flex>
-      <Text size="2" style={{ color: 'var(--slate-11)' }}>
+      <Text size="2" style={{ color: 'var(--text-secondary)' }}>
         {t(`${K}.chatgpt.body`)}
       </Text>
       <Flex>
-        <Button type="button" disabled style={{ minHeight: 44 }}>
+        <Button type="button" disabled>
           {t(`${K}.action.connect`)}
         </Button>
       </Flex>
@@ -309,7 +298,7 @@ export function EngineSignInSection() {
         {(view) => (
           <Flex direction="column" gap="4">
             <ClaudeRow view={view} onChange={(next) => setLoad({ status: 'ready', data: next })} />
-            <Box style={{ borderTop: '1px solid var(--olive-4)' }} />
+            <Separator size="4" />
             <ChatGptRow />
           </Flex>
         )}

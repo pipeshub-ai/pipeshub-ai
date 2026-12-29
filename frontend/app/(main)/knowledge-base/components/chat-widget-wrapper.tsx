@@ -80,7 +80,8 @@ export function ChatWidgetWrapper({
   // Dynamic placeholder — comes from the parent page
   const widgetPlaceholder = useMemo(() => {
     const title = currentTitle || (isAllRecordsMode ? t('nav.allRecords') : t('nav.collections'));
-    return t('chat.askInContext', { title: ellipsize(title, maxTitleChars) });
+    // A cut title brings its own "…", and some languages end the sentence with one.
+    return t('chat.askInContext', { title: ellipsize(title, maxTitleChars) }).replace('……', '…');
   }, [currentTitle, isAllRecordsMode, maxTitleChars, t]);
 
   const expandedPlaceholder = useMemo(() => {

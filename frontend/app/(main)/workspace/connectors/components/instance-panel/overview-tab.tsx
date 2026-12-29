@@ -340,10 +340,10 @@ export function OverviewTab({
             />
             {localSyncStatus && (
               <Flex align="center" justify="between">
-                <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                   {t('workspace.connectors.overview.localWatcherLabel')}
                 </Text>
-                <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                   {t('workspace.connectors.overview.localWatcherStatus', {
                     state: localSyncStatus.watcherState,
                     pending: localSyncStatus.pendingCount,

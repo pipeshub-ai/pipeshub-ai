@@ -52,7 +52,7 @@ export function CutShortNotice({
           {scoped !== null ? scoped.stopped : t(CUT_SHORT_KEYS[reason])}
         </Text>
       </Flex>
-      <Text size="1" style={{ color: 'var(--slate-11)' }}>
+      <Text size="1" style={{ color: 'var(--text-secondary)' }}>
         {scoped !== null ? scoped.hint : t(cutShortHintKey(reason))}
       </Text>
     </Flex>

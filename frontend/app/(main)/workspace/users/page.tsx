@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useCallback, useRef, useState, Suspense } from 'react';
 import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
 import { keepHeldQuestion } from '@/app/(main)/chat/utils/queued-send';
-import { pagePaddingX } from '@/app/components/ui/responsive';
+import { PAGE_INSET } from '@/app/components/ui/responsive';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { Box, Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
@@ -18,11 +18,11 @@ import { resolveOpener } from '@/lib/hooks/use-focus-return';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { formatDate } from '@/lib/utils/formatters';
 import { FilterDropdown, DateRangePicker } from '@/app/components/ui';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import {
   EntityPageHeader,
   EntityFilterBar,
   EntityDataTable,
+  EntityTableFrame,
   EntityPagination,
   EntityRowActionMenu,
   EntityBulkActionBar,
@@ -51,6 +51,7 @@ import {
   userStatus,
   type AccountSwitch,
 } from './components/deactivate-user-dialog';
+import { NoResults } from '@/app/components/ui/empty-state';
 import { LoadFailed } from '@/app/(main)/workspace/components/load-failed';
 import { PAGE_PADDING_TOP } from '@/app/(main)/workspace/components/settings-page-container';
 
@@ -746,7 +747,7 @@ function UsersPageContent() {
         label: t('workspace.users.columns.role'),
         width: '112px',
         render: (user) => (
-          <Text size="2" style={{ color: 'var(--slate-12)' }}>
+          <Text size="2" style={{ color: 'var(--text-primary)' }}>
             {userRoleLabel(user.role, t)}
           </Text>
         ),
@@ -765,7 +766,7 @@ function UsersPageContent() {
         label: t('workspace.users.columns.lastActive'),
         width: '130px',
         render: (user) => (
-          <Text size="2" style={{ color: 'var(--slate-11)' }}>
+          <Text size="2" style={{ color: 'var(--text-secondary)' }}>
             {/* An invitation nobody accepted has no activity or join date yet. */}
             {user.lastActiveTimestamp ? formatDate(user.lastActiveTimestamp) : '—'}
           </Text>
@@ -777,7 +778,7 @@ function UsersPageContent() {
         label: t('workspace.users.columns.dateJoined'),
         width: '130px',
         render: (user) => (
-          <Text size="2" style={{ color: 'var(--slate-11)' }}>
+          <Text size="2" style={{ color: 'var(--text-secondary)' }}>
             {user.hasLoggedIn && user.createdAtTimestamp ? formatDate(user.createdAtTimestamp) : '—'}
           </Text>
         ),
@@ -1171,7 +1172,7 @@ function UsersPageContent() {
       style={{
         height: '100%',
         width: '100%',
-        paddingInline: pagePaddingX(40),
+        paddingInline: PAGE_INSET,
         // Same gap below the table frame as above the page title
         paddingBottom: PAGE_PADDING_TOP,
         boxSizing: 'border-box',
@@ -1191,17 +1192,7 @@ function UsersPageContent() {
       />
 
       {/* Content: filter bar + table + pagination */}
-      <Flex
-        ref={tableRef}
-        direction="column"
-        style={{
-          flex: 1,
-          overflow: 'hidden',
-          border: '1px solid var(--olive-3)',
-          borderRadius: 'var(--radius-1)',
-          backgroundColor: 'var(--olive-1)',
-        }}
-      >
+      <EntityTableFrame ref={tableRef}>
         {/* Filter bar */}
         <EntityFilterBar filters={filterChips} renderFilter={renderFilter} />
 
@@ -1210,36 +1201,22 @@ function UsersPageContent() {
             <LoadFailed onRetry={() => void fetchUsers()} />
           </Box>
         ) : isEmptyFiltered ? (
-          <Flex
-            direction="column"
-            align="center"
-            justify="center"
-            gap="2"
-            style={{ flex: 1, padding: 'var(--space-6)' }}
-          >
-            <MaterialIcon name="filter_list_off" size={32} color="var(--slate-11)" />
-            <Text size="2" weight="medium" style={{ color: 'var(--slate-11)' }}>
-              {t('workspace.users.noFilterResults', 'No users match the applied filters')}
-            </Text>
-            <Text size="1" style={{ color: 'var(--slate-11)' }}>
-              {t('workspace.users.noFilterResultsHint', 'Try adjusting or clearing the filters above')}
-            </Text>
-          </Flex>
+          <NoResults
+            title={t('workspace.users.noFilterResults')}
+            description={t('workspace.users.noFilterResultsHint')}
+          />
         ) : (
-          <>
-            {/* Data table */}
-            <EntityDataTable<User>
-              columns={columns}
-              data={paginatedUsers}
-              getItemId={(u) => u.id}
-              selectedIds={selectedUsers}
-              onSelectionChange={setSelectedUsers}
-              renderRowActions={renderRowActions}
-              isLoading={isLoading}
-              onRowClick={(user) => navigateToProfilePanel(user)}
-              ariaLabel={t('workspace.users.title')}
-            />
-          </>
+          <EntityDataTable<User>
+            columns={columns}
+            data={paginatedUsers}
+            getItemId={(u) => u.id}
+            selectedIds={selectedUsers}
+            onSelectionChange={setSelectedUsers}
+            renderRowActions={renderRowActions}
+            isLoading={isLoading}
+            onRowClick={(user) => navigateToProfilePanel(user)}
+            ariaLabel={t('workspace.users.title')}
+          />
         )}
 
         {/* Footer: pagination + bulk action bar */}
@@ -1270,7 +1247,7 @@ function UsersPageContent() {
             visible={selectedUsers.size > 0 && bulkActions.length > 0}
           />
         </Flex>
-      </Flex>
+      </EntityTableFrame>
 
       {/* Invite Users Sidebar */}
       <InviteUsersSidebar onInviteSuccess={fetchUsers} isSmtpConfigured={isSmtpConfigured === true} />
@@ -1384,13 +1361,13 @@ function UsersPageContent() {
         })}
         body={
           <>
-            <Text size="2" style={{ color: 'var(--slate-12)', lineHeight: '20px' }}>
+            <Text size="2" style={{ color: 'var(--text-primary)', lineHeight: '20px' }}>
               {t('workspace.users.actions.unblockTypedConfirmBodyLine1', {
                 name: unblockTarget?.name || unblockTarget?.email || '',
                 defaultValue: 'This will restore sign-in access for {{name}}.',
               })}
             </Text>
-            <Text size="2" style={{ color: 'var(--slate-12)', lineHeight: '20px' }}>
+            <Text size="2" style={{ color: 'var(--text-primary)', lineHeight: '20px' }}>
               {t(
                 'workspace.users.actions.unblockTypedConfirmBodyLine2',
                 'Type the user\'s display name exactly to confirm.'

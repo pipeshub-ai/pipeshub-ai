@@ -29,7 +29,7 @@ const LINE_STYLE: Record<DiffLineKind, React.CSSProperties> = {
   added: { backgroundColor: 'var(--green-3)', color: 'var(--green-11)' },
   removed: { backgroundColor: 'var(--red-3)', color: 'var(--red-11)' },
   hunk: { color: 'var(--blue-11)' },
-  header: { color: 'var(--olive-11)', fontWeight: 600 },
+  header: { color: 'var(--text-secondary)', fontWeight: 600 },
   context: {},
 };
 
@@ -71,8 +71,8 @@ export function CodeTaskDiff({ file }: CodeTaskDiffProps) {
           margin: 0,
           padding: 'var(--space-2)',
           borderRadius: 'var(--radius-2)',
-          backgroundColor: 'var(--olive-2)',
-          border: '1px solid var(--olive-5)',
+          backgroundColor: 'var(--surface-subtle)',
+          border: '1px solid var(--border-strong)',
           maxHeight: '320px',
           overflow: 'auto',
           fontFamily: 'monospace',

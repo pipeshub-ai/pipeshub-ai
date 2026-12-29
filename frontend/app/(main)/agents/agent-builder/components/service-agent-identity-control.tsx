@@ -1,7 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Box, Button, Dialog, Flex, Select, Text, Tooltip } from '@radix-ui/themes';
+import { Box, Flex, Select, Text, Tooltip } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ServiceAccountsApi } from '../../../workspace/service-accounts/api';
@@ -123,26 +125,13 @@ export function ServiceAgentIdentityControl({
   const trigger = (
     <Button
       type="button"
-      variant="soft"
-      color="gray"
-      size="2"
+      intent="secondary"
+      icon="badge"
       disabled={disabled}
       onClick={openDialog}
       style={{ flexShrink: 0, maxWidth: 260 }}
     >
-      <Flex align="center" gap="2" style={{ minWidth: 0 }}>
-        <MaterialIcon name="badge" size={16} />
-        <Text
-          size="2"
-          style={{
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-          }}
-        >
-          {t('agentBuilder.identitySearchesAs', { identity: current })}
-        </Text>
-      </Flex>
+      <Text truncate>{t('agentBuilder.identitySearchesAs', { identity: current })}</Text>
     </Button>
   );
 
@@ -150,15 +139,26 @@ export function ServiceAgentIdentityControl({
     <>
       <Tooltip content={t('agentBuilder.identityTooltip')}>{trigger}</Tooltip>
 
-      <Dialog.Root open={open} onOpenChange={setOpen}>
-        <Dialog.Content style={{ maxWidth: 520 }}>
-          <Dialog.Title>{t('agentBuilder.identityDialogTitle')}</Dialog.Title>
-          <Dialog.Description size="2" mb="4" color="gray">
-            {t('agentBuilder.identityDialogBody')}
-          </Dialog.Description>
-
+      <AppDialog
+        open={open}
+        onOpenChange={setOpen}
+        title={t('agentBuilder.identityDialogTitle')}
+        description={t('agentBuilder.identityDialogBody')}
+        footer={
+          <>
+            <Button intent="secondary" type="button" onClick={() => setOpen(false)}>
+              {t(permissionDenied ? 'common.close' : 'common.cancel')}
+            </Button>
+            {permissionDenied ? null : (
+              <Button type="button" onClick={confirm} disabled={accounts === null && loadError === null}>
+                {t('agentBuilder.identityChoose')}
+              </Button>
+            )}
+          </>
+        }
+      >
           {permissionDenied ? (
-            <Text size="2" color="gray">
+            <Text size="2" style={{ color: 'var(--text-secondary)' }}>
               {t('agentBuilder.identityAdminOnly')}
             </Text>
           ) : loadError !== null ? (
@@ -167,8 +167,8 @@ export function ServiceAgentIdentityControl({
                 {loadError}
               </Text>
               <Button
-                size="1"
-                variant="soft"
+                size="sm"
+                intent="secondary"
                 type="button"
                 onClick={() => {
                   setLoadError(null);
@@ -179,7 +179,7 @@ export function ServiceAgentIdentityControl({
               </Button>
             </Flex>
           ) : accounts === null ? (
-            <Text size="2" color="gray">
+            <Text size="2" style={{ color: 'var(--text-secondary)' }}>
               {t('agentBuilder.identityLoading')}
             </Text>
           ) : (
@@ -203,31 +203,14 @@ export function ServiceAgentIdentityControl({
                 </Select.Content>
               </Select.Root>
               {accounts.length === 0 ? (
-                <Text size="1" color="gray" as="p" mt="2">
+                <Text size="1" style={{ color: 'var(--text-secondary)' }} as="p" mt="2">
                   {t('agentBuilder.identityNone')}
                 </Text>
               ) : null}
             </Box>
           )}
 
-          <Flex gap="2" mt="4" justify="end">
-            <Dialog.Close>
-              <Button variant="soft" color="gray" type="button">
-                {t(permissionDenied ? 'common.close' : 'common.cancel')}
-              </Button>
-            </Dialog.Close>
-            {permissionDenied ? null : (
-              <Button
-                type="button"
-                onClick={confirm}
-                disabled={accounts === null && loadError === null}
-              >
-                {t('agentBuilder.identityChoose')}
-              </Button>
-            )}
-          </Flex>
-        </Dialog.Content>
-      </Dialog.Root>
+      </AppDialog>
     </>
   );
 }

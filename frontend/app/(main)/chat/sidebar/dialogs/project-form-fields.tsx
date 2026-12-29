@@ -19,7 +19,7 @@ export function CharCount({ id, length, max }: { id?: string; length: number; ma
       id={id}
       size="1"
       aria-live={nearLimit ? 'polite' : undefined}
-      style={{ color: nearLimit ? 'var(--amber-11)' : 'var(--slate-11)', flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}
+      style={{ color: nearLimit ? 'var(--amber-11)' : 'var(--text-secondary)', flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}
     >
       {t('chat.projects.charCount', { length, max })}
     </Text>
@@ -40,7 +40,7 @@ export function LabeledField({ id, label, error, errorId, counter, children }: L
   return (
     <Flex direction="column" gap="1">
       <Flex align="end" justify="between" gap="2">
-        <Text as="label" htmlFor={id} size="2" weight="medium" style={{ color: 'var(--olive-12)' }}>
+        <Text as="label" htmlFor={id} size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
           {label}
         </Text>
         {counter}

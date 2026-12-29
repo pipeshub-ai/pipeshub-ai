@@ -2,8 +2,8 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Callout, Flex, Text } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Flex, Text } from '@radix-ui/themes';
+import { Notice } from '@/app/components/ui/notice';
 import type { AuthMethodType, SignInRemovalStatus } from '../types';
 
 /** How many people the notice lists before summing up the rest. */
@@ -46,17 +46,14 @@ export function SignInRemovalNotice({ status, enabledMethods }: SignInRemovalNot
   const hiddenCount = status.peopleWithoutPassword.length - shown.length;
 
   return (
-    <Callout.Root color="amber" variant="surface" style={{ marginBottom: 'var(--space-5)' }}>
-      <Callout.Icon>
-        <MaterialIcon name="warning_amber" size={16} />
-      </Callout.Icon>
+    <Notice
+      tone="warning"
+      title={t('workspace.authentication.signInRemoval.title', {
+        methods: removed,
+        count: status.removedMethods.length,
+      })}
+    >
       <Flex direction="column" gap="2">
-        <Text size="2" weight="medium">
-          {t('workspace.authentication.signInRemoval.title', {
-            methods: removed,
-            count: status.removedMethods.length,
-          })}
-        </Text>
         <Text size="2">
           {enabledMethods.length > 0 &&
             `${t('workspace.authentication.signInRemoval.nowSignsInWith', { methods: enabled })} `}
@@ -85,6 +82,6 @@ export function SignInRemovalNotice({ status, enabledMethods }: SignInRemovalNot
         </ul>
         <Text size="2">{t('workspace.authentication.signInRemoval.howToSetPassword')}</Text>
       </Flex>
-    </Callout.Root>
+    </Notice>
   );
 }

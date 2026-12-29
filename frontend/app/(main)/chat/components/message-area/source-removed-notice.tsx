@@ -1,7 +1,8 @@
 'use client';
 
 import React from 'react';
-import { Button, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 
@@ -32,13 +33,13 @@ export function SourceRemovedNotice({
       style={{ marginBottom: 'var(--space-3)', maxWidth: '100%' }}
     >
       <Flex align="start" gap="1">
-        <MaterialIcon name="info" size={14} color="var(--slate-11)" style={{ marginTop: 2, flexShrink: 0 }} />
-        <Text size="2" style={{ color: 'var(--slate-11)' }}>
+        <MaterialIcon name="info" size={14} color="var(--text-secondary)" style={{ marginTop: 2, flexShrink: 0 }} />
+        <Text size="2" style={{ color: 'var(--text-secondary)' }}>
           {t('chat.sourceRemoved.notice')}
         </Text>
       </Flex>
       {onAskAgain && (
-        <Button size="1" variant="soft" className="touch-size" disabled={askAgainDisabled} onClick={onAskAgain}>
+        <Button intent="accent" size="sm" className="touch-size" disabled={askAgainDisabled} onClick={onAskAgain}>
           {t('chat.answerHidden.askAgain')}
         </Button>
       )}

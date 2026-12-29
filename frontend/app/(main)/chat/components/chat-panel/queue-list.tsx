@@ -1,7 +1,9 @@
 'use client';
 
 import { useId, useState } from 'react';
-import { Button, Flex, IconButton, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { chatExtension, chatSlots } from '@/config';
@@ -50,13 +52,11 @@ export function QueueList({ slotId }: { slotId: string | null }) {
           {view.hint ?? t('chat.queue.hint')}
         </Text>
         <Flex align="center" gap="2" style={{ marginLeft: 'auto' }}>
-          <Button size="1" variant="ghost" color="gray" onClick={clearAll} data-testid="queue-clear" style={FLUSH}>
+          <Button intent="quiet" size="sm" onClick={clearAll} data-testid="queue-clear" style={FLUSH}>
             {t('chat.queue.clearAll')}
           </Button>
           <IconButton
-            size="1"
-            variant="ghost"
-            color="gray"
+            icon={open ? 'expand_more' : 'expand_less'}
             aria-expanded={open}
             aria-controls={listId}
             aria-label={open ? t('chat.queue.collapse') : t('chat.queue.expand')}
@@ -64,9 +64,7 @@ export function QueueList({ slotId }: { slotId: string | null }) {
             onClick={() => setOpen((was) => !was)}
             data-testid="queue-toggle"
             style={FLUSH}
-          >
-            <MaterialIcon name={open ? 'expand_more' : 'expand_less'} size={16} />
-          </IconButton>
+           />
         </Flex>
       </Flex>
       <ul id={listId} hidden={!open} aria-label={t('chat.queue.listLabel')} style={LIST}>
@@ -115,28 +113,22 @@ function QueueRow({ item, text, paired, rowTags, boxHasText, onEdit, onRemove, o
           files: files > 0 ? <QueueTag icon="attach_file" text={String(files)} label={t('chat.queue.files', { count: files })} /> : null,
         })}
         <span title={editLabel} style={{ display: 'inline-flex' }}>
-          <IconButton size="1" variant="ghost" color="gray" aria-label={editLabel} disabled={boxHasText} onClick={onEdit} style={FLUSH}>
-            <MaterialIcon name="edit" size={14} />
-          </IconButton>
+          <IconButton icon="edit" aria-label={editLabel} disabled={boxHasText} onClick={onEdit} style={FLUSH} />
         </span>
         <IconButton
-          size="1"
-          variant="ghost"
-          color="gray"
+          icon="close"
           aria-label={t('chat.queue.remove')}
           title={t('chat.queue.remove')}
           onClick={onRemove}
           style={FLUSH}
-        >
-          <MaterialIcon name="close" size={14} />
-        </IconButton>
+         />
       </Flex>
       {item.failed && (
         <Flex align="center" gap="2" wrap="wrap">
           <Text size="1" color="red" role="alert" style={{ flex: '1 1 12rem', minWidth: 0 }}>
             {item.failed}
           </Text>
-          <Button size="1" variant="soft" color="gray" onClick={onRetry}>
+          <Button intent="secondary" size="sm" onClick={onRetry}>
             {t('chat.queue.retry')}
           </Button>
         </Flex>

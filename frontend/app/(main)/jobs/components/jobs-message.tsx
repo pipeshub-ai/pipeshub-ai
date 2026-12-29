@@ -1,6 +1,7 @@
 'use client';
 
-import { Button, Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { EmptyState } from '@/app/components/ui/empty-state';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { Link } from '@/lib/navigation';
 
@@ -28,20 +29,21 @@ export function JobsMessage({
     );
   }
   return (
-    <Flex direction="column" align="center" justify="center" gap="3" style={{ flex: 1, padding: 'var(--space-8) var(--space-4)', textAlign: 'center' }}>
-      <Text size="2" color="gray" style={{ maxWidth: 420 }}>
-        {text}
-      </Text>
-      {action && (
-        <Button size="2" variant="soft" color="gray" onClick={action.onClick}>
-          {action.label}
-        </Button>
-      )}
-      {link && (
-        <Button asChild size="2" variant="soft" color="gray">
-          <Link href={link.href}>{link.label}</Link>
-        </Button>
-      )}
-    </Flex>
+    <EmptyState
+      title={text}
+      action={
+        action ? (
+          <Button intent="secondary" onClick={action.onClick}>
+            {action.label}
+          </Button>
+        ) : (
+          link && (
+            <Button intent="secondary" asChild>
+              <Link href={link.href}>{link.label}</Link>
+            </Button>
+          )
+        )
+      }
+    />
   );
 }

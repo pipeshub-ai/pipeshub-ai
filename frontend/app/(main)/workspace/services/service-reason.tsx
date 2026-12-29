@@ -7,7 +7,7 @@ import { Text } from '@radix-ui/themes';
 export function ServiceReason({ text }: { text?: string | null }) {
   if (!text) return null;
   return (
-    <Text size="1" style={{ color: 'var(--slate-11)', display: 'block', marginTop: 6, lineHeight: '16px' }}>
+    <Text as="div" size="1" mt="1" style={{ color: 'var(--text-secondary)' }}>
       {text}
     </Text>
   );

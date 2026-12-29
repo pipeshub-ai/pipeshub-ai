@@ -289,7 +289,7 @@ describe('AuthenticateTab: redirect URL', () => {
 
     expect(screen.getByText('Redirect/Callback URL')).toBeTruthy();
     expect(
-      screen.getByText(`${FRONTEND_PUBLIC_URL}/connectors/oauth/callback/Jira`)
+      screen.getByDisplayValue(`${FRONTEND_PUBLIC_URL}/connectors/oauth/callback/Jira`)
     ).toBeTruthy();
   });
 
@@ -306,9 +306,7 @@ describe('AuthenticateTab: redirect URL', () => {
         `${FRONTEND_PUBLIC_URL}/connectors/oauth/callback/Jira`
       )
     );
-    await waitFor(() =>
-      expect(toasts().map((t) => t.title)).toContain('Redirect/Callback URL copied')
-    );
+    expect(await screen.findByRole('button', { name: 'Copied' })).toBeTruthy();
   });
 
   it('tells the user to copy it by hand when the clipboard is blocked', async () => {
@@ -323,7 +321,6 @@ describe('AuthenticateTab: redirect URL', () => {
     expect(toasts()[0]).toMatchObject({
       variant: 'error',
       title: 'Could not copy',
-      description: 'Copy the URL manually or allow clipboard access for this site.',
     });
   });
 

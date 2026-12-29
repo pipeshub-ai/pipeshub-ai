@@ -2,7 +2,8 @@
 
 import React, { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { FilterDropdown, type FilterOption } from '@/app/components/ui/filter-dropdown';
 import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
@@ -73,7 +74,7 @@ export function SearchFilterRow({ results, value, onChange, extras }: SearchFilt
       wrap="wrap"
       style={{ padding: '0 var(--space-2)', rowGap: 'var(--space-2)' }}
     >
-      <MaterialIcon name="filter_list" size={16} color="var(--gray-11)" />
+      <MaterialIcon name="filter_list" size={16} color="var(--text-secondary)" />
       <FilterDropdown
         label={t('filter.source')}
         icon="hub"
@@ -104,21 +105,19 @@ export function SearchFilterRow({ results, value, onChange, extras }: SearchFilt
       />
       {extras?.controls}
       {atPeopleLimit && (
-        <Text size="1" role="status" style={{ color: 'var(--gray-11)' }}>
+        <Text size="1" role="status" style={{ color: 'var(--text-secondary)' }}>
           {t('search.filters.peopleLimit', { count: MAX_PEOPLE_PER_CLAUSE })}
         </Text>
       )}
       {active >= 2 && (
         <Button
-          size="1"
-          variant="outline"
-          color="gray"
-          className="touch-hit"
+          intent="secondary"
+          size="sm"
           onClick={() => {
             onChange(EMPTY_NARROWING);
             if (extras?.active) extras.clear();
           }}
-          style={{ height: 28, cursor: 'pointer' }}
+          style={{ height: 28 }}
         >
           {t('search.filters.clearAll')}
         </Button>

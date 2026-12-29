@@ -2,7 +2,11 @@
 
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Flex, IconButton, Text, TextArea } from '@radix-ui/themes';
+import { Box, Flex, Text, TextArea } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Card } from '@/app/components/ui/card';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { IconTile } from '@/app/components/ui/icon-tile';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import type { RecentError } from '@/lib/support/recent-errors';
 import {
@@ -88,57 +92,34 @@ export function DetailsStep({
   };
 
   return (
-    <Flex direction="column" px="5" style={{ gap: 20 }}>
+    <Flex direction="column" gap="4">
       {!smtpConfigured && <SmtpNotice supportEmail={supportEmail} isAdmin={isAdmin} />}
 
-      <Flex
-        align="center"
-        gap="3"
-        style={{
-          padding: 'var(--space-3)',
-          borderRadius: 'var(--radius-4)',
-          border: '1px solid var(--olive-a4)',
-          background: 'var(--gray-a2)',
-        }}
-      >
-        <Flex
-          aria-hidden="true"
-          align="center"
-          justify="center"
-          flexShrink="0"
-          style={{
-            width: 36,
-            height: 36,
-            borderRadius: 'var(--radius-3)',
-            background: 'var(--accent-a3)',
-            color: 'var(--accent-11)',
-          }}
-        >
-          <MaterialIcon name={SUPPORT_AREA_META[area].icon} size={20} />
+      <Card padding="sm" surface="subtle">
+        <Flex align="center" gap="3">
+          <IconTile icon={SUPPORT_AREA_META[area].icon} tone="accent" />
+          <Box style={{ flex: 1, minWidth: 0 }}>
+            <Text as="div" size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
+              {t(`support.areas.${area}.label`)}
+            </Text>
+            <Text as="div" size="1" style={{ color: 'var(--text-secondary)' }}>
+              {t(`support.areas.${area}.hint`)}
+            </Text>
+          </Box>
+          <Button
+            intent="link"
+            type="button"
+            aria-label={t('support.changeArea')}
+            onClick={onChangeArea}
+            disabled={disabled}
+          >
+            {t('support.change')}
+          </Button>
         </Flex>
-        <Box style={{ flex: 1, minWidth: 0 }}>
-          <Text as="div" size="2" weight="bold" style={{ color: 'var(--slate-12)', lineHeight: '18px' }}>
-            {t(`support.areas.${area}.label`)}
-          </Text>
-          <Text as="div" size="1" style={{ color: 'var(--slate-11)', lineHeight: '16px', marginTop: 2 }}>
-            {t(`support.areas.${area}.hint`)}
-          </Text>
-        </Box>
-        <Button
-          type="button"
-          variant="ghost"
-          size="2"
-          aria-label={t('support.changeArea')}
-          onClick={onChangeArea}
-          disabled={disabled}
-          style={{ margin: 0, fontWeight: 600 }}
-        >
-          {t('support.change')}
-        </Button>
-      </Flex>
+      </Card>
 
       <Flex direction="column" gap="2">
-        <Text as="label" htmlFor="support-description" size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+        <Text as="label" htmlFor="support-description" size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
           {t('support.details.descriptionLabel')}
           <Text aria-hidden="true" style={{ color: 'var(--red-11)', marginLeft: 2 }}>
             *
@@ -146,7 +127,7 @@ export function DetailsStep({
         </Text>
         <Box
           style={{
-            borderRadius: 'var(--radius-4)',
+            borderRadius: 'var(--radius-2)',
             border: '1px solid var(--gray-a7)',
             background: 'var(--color-surface)',
             overflow: 'hidden',
@@ -184,30 +165,24 @@ export function DetailsStep({
                     height: 28,
                     padding: '0 4px 0 8px',
                     borderRadius: 'var(--radius-2)',
-                    background: 'var(--gray-a4)',
+                    background: 'var(--fill-muted)',
                     maxWidth: '100%',
                   }}
                 >
-                  <MaterialIcon name="image" size={14} color="var(--slate-11)" />
+                  <MaterialIcon name="image" size={14} color="var(--text-secondary)" />
                   <Text size="1" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 220 }}>
                     {file.name}
                   </Text>
                   <IconButton
-                    className="touch-hit"
+                    icon="close"
                     type="button"
-                    size="1"
-                    variant="ghost"
-                    color="gray"
                     disabled={disabled}
                     aria-label={t('support.details.removeFile', { name: file.name })}
                     onClick={() => {
                       setFileError(null);
                       onChange({ files: draft.files.filter((_, i) => i !== index) });
                     }}
-                    style={{ margin: 0 }}
-                  >
-                    <MaterialIcon name="close" size={12} />
-                  </IconButton>
+                  />
                 </Flex>
               ))}
             </Flex>
@@ -218,16 +193,16 @@ export function DetailsStep({
             gap="3"
             style={{
               padding: 'var(--space-2) var(--space-2) var(--space-2) var(--space-3)',
-              borderTop: '1px solid var(--gray-a4)',
-              background: 'var(--gray-a2)',
+              borderTop: '1px solid var(--border-subtle)',
+              background: 'var(--surface-subtle)',
             }}
           >
             {descriptionHint ? (
-              <Text id="support-description-hint" size="1" style={{ color: 'var(--slate-11)' }}>
+              <Text id="support-description-hint" size="1" style={{ color: 'var(--text-secondary)' }}>
                 {descriptionHint}
               </Text>
             ) : (
-              <Text size="1" style={{ color: 'var(--slate-11)', fontVariantNumeric: 'tabular-nums' }}>
+              <Text size="1" style={{ color: 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums' }}>
                 {draft.description.length} / {MAX_DESCRIPTION}
               </Text>
             )}
@@ -240,15 +215,13 @@ export function DetailsStep({
               onChange={(event) => addFiles(event.target.files)}
             />
             <Button
+              intent="secondary"
+              size="sm"
+              icon="attach_file"
               type="button"
-              variant="soft"
-              color="gray"
-              size="1"
               disabled={disabled || draft.files.length >= MAX_ATTACHMENTS}
               onClick={() => fileInput.current?.click()}
-              style={{ flexShrink: 0 }}
             >
-              <MaterialIcon name="attach_file" size={14} />
               {t('support.details.attach')}
             </Button>
           </Flex>

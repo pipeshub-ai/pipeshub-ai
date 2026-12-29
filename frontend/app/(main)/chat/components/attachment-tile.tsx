@@ -1,10 +1,10 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Flex, IconButton, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useTranslation } from 'react-i18next';
 import { FileIcon } from '@/app/components/ui/file-icon';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Spinner } from '@/app/components/ui/spinner';
 import { getMimeTypeExtension } from '@/lib/utils/file-icon-utils';
 import { KnowledgeBaseApi } from '@/knowledge-base/api';
@@ -61,18 +61,14 @@ export function useImageUrl(file: File | null, recordId: string | null): string 
 function CornerButton({ icon, label, onClick, tone = 'neutral' }: { icon: string; label: string; onClick: () => void; tone?: 'neutral' | 'danger' }) {
   return (
     <IconButton
+      intent="secondary"
+      icon={icon}
       type="button"
-      size="1"
-      variant="soft"
-      color="gray"
       className="attachment-tile-corner touch-hit"
       aria-label={label}
       title={label}
       onClick={onClick}
-      style={{ margin: 0 }}
-    >
-      <MaterialIcon name={icon} size={14} color={tone === 'danger' ? 'var(--red-11)' : 'currentColor'} />
-    </IconButton>
+     />
   );
 }
 

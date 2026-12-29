@@ -8,8 +8,6 @@ import {
   Box,
   Flex,
   Text,
-  Heading,
-  TextField,
   Avatar,
 } from '@radix-ui/themes';
 import {
@@ -17,7 +15,9 @@ import {
   SettingsSaveBar,
   AvatarUploadWidget,
   SettingsSection,
+  SettingsPageHeader,
   SettingsRow,
+  SettingsRowTextField,
 } from '../components';
 import { useToastStore } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
@@ -57,14 +57,7 @@ function ReadOnlyGeneralPage({ form, logoUrl }: ReadOnlyGeneralPageProps) {
   return (
     <Box style={{ height: '100%', overflowY: 'auto' }}>
       <SettingsPageContainer>
-        <Box style={{ marginBottom: 'var(--space-6)' }}>
-          <Heading size="5" weight="medium" style={{ color: 'var(--gray-12)' }}>
-            {t('workspace.sidebar.nav.general')}
-          </Heading>
-          <Text size="2" style={{ color: 'var(--gray-11)', marginTop: 'var(--space-1)', display: 'block' }}>
-            {t('workspace.general.subtitle')}
-          </Text>
-        </Box>
+        <SettingsPageHeader title={t('workspace.sidebar.nav.general')} subtitle={t('workspace.general.subtitle')} />
 
         <SettingsSection title={t('workspace.general.companyProfile')}>
           <SettingsRow label={t('workspace.general.logoLabel')} description={t('workspace.general.logoDescription')}>
@@ -78,21 +71,21 @@ function ReadOnlyGeneralPage({ form, logoUrl }: ReadOnlyGeneralPageProps) {
           </SettingsRow>
 
           <SettingsRow label={t('workspace.general.registeredName')} description={t('workspace.general.registeredNameDescription')}>
-            <TextField.Root value={form.registeredName} readOnly />
+            <SettingsRowTextField value={form.registeredName} readOnly />
           </SettingsRow>
 
           <SettingsRow
             label={t('workspace.general.displayName')}
             description={t('workspace.general.displayNameDescription')}
           >
-            <TextField.Root value={form.displayName} readOnly />
+            <SettingsRowTextField value={form.displayName} readOnly />
           </SettingsRow>
 
           <SettingsRow
             label={t('workspace.general.contactEmail')}
             description={t('workspace.general.contactEmailDescription')}
           >
-            <TextField.Root value={form.contactEmail} readOnly />
+            <SettingsRowTextField value={form.contactEmail} readOnly />
           </SettingsRow>
         </SettingsSection>
       </SettingsPageContainer>
@@ -364,9 +357,7 @@ export default function GeneralPage() {
     return (
       <Box style={{ height: '100%', overflowY: 'auto' }}>
         <SettingsPageContainer>
-          <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
-            {t('workspace.sidebar.nav.general')}
-          </Heading>
+          <SettingsPageHeader title={t('workspace.sidebar.nav.general')} subtitle={t('workspace.general.subtitle')} />
           <LoadFailed
             onRetry={() => {
               setLoadFailed(false);
@@ -397,15 +388,7 @@ export default function GeneralPage() {
 
       {/* Page content */}
       <SettingsPageContainer>
-        {/* Page header */}
-        <Box style={{ marginBottom: 'var(--space-6)' }}>
-          <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
-            {t('workspace.sidebar.nav.general')}
-          </Heading>
-          <Text size="2" style={{ color: 'var(--slate-11)', marginTop: 'var(--space-1)', display: 'block' }}>
-           {t('workspace.general.manageSubtitle')}
-          </Text>
-        </Box>
+        <SettingsPageHeader title={t('workspace.sidebar.nav.general')} subtitle={t('workspace.general.manageSubtitle')} />
 
         {/* ── Company Profile Section ── */}
         <Box style={{ marginBottom: 'var(--space-5)' }}>
@@ -429,7 +412,7 @@ export default function GeneralPage() {
 
             {/* Registered Name */}
             <SettingsRow label={t('workspace.general.registeredName')} description={t('workspace.general.registeredNameDescription')}>
-              <TextField.Root
+              <SettingsRowTextField
                 placeholder={t('workspace.general.registeredNamePlaceholder')}
                 value={form.registeredName}
                 onChange={(e) => setField('registeredName', e.target.value)}
@@ -441,7 +424,7 @@ export default function GeneralPage() {
               label={t('workspace.general.displayName')}
               description={t('workspace.general.displayNameDescription')}
             >
-              <TextField.Root
+              <SettingsRowTextField
                 placeholder={t('workspace.general.displayNamePlaceholder')}
                 value={form.displayName}
                 onChange={(e) => setField('displayName', e.target.value)}
@@ -454,14 +437,14 @@ export default function GeneralPage() {
               description={t('workspace.general.contactEmailDescription')}
             >
               <Flex direction="column" gap="1">
-                <TextField.Root
+                <SettingsRowTextField
                   placeholder={t('workspace.general.contactEmailPlaceholder')}
                   value={form.contactEmail}
                   onChange={(e) => setField('contactEmail', e.target.value)}
                   color={errors.contactEmail ? 'red' : undefined}
                 />
                 {errors.contactEmail && (
-                  <Text size="1" style={{ color: 'var(--red-a11)' }}>
+                  <Text size="1" role="alert" style={{ color: 'var(--red-11)' }}>
                     {errors.contactEmail}
                   </Text>
                 )}
@@ -475,7 +458,7 @@ export default function GeneralPage() {
           <SettingsSection title={t('workspace.general.companyAddress')}>
             {/* Street Address */}
             <SettingsRow label={t('workspace.general.streetAddress')} description={t('workspace.general.streetAddressDescription')}>
-              <TextField.Root
+              <SettingsRowTextField
                 placeholder={t('workspace.general.streetAddressPlaceholder')}
                 value={form.streetAddress}
                 onChange={(e) => setField('streetAddress', e.target.value)}
@@ -484,7 +467,7 @@ export default function GeneralPage() {
 
             {/* Country */}
             <SettingsRow label={t('workspace.general.country')} description={t('workspace.general.countryDescription')}>
-              <TextField.Root
+              <SettingsRowTextField
                 placeholder={t('workspace.general.countryPlaceholder')}
                 value={form.country}
                 onChange={(e) => setField('country', e.target.value)}
@@ -493,7 +476,7 @@ export default function GeneralPage() {
 
             {/* State/Province */}
             <SettingsRow label={t('workspace.general.stateProvince')} description={t('workspace.general.stateProvinceDescription')}>
-              <TextField.Root
+              <SettingsRowTextField
                 placeholder={t('workspace.general.stateProvincePlaceholder')}
                 value={form.state}
                 onChange={(e) => setField('state', e.target.value)}
@@ -502,7 +485,7 @@ export default function GeneralPage() {
 
             {/* City */}
             <SettingsRow label={t('workspace.general.city')} description={t('workspace.general.cityDescription')}>
-              <TextField.Root
+              <SettingsRowTextField
                 placeholder={t('workspace.general.cityPlaceholder')}
                 value={form.city}
                 onChange={(e) => setField('city', e.target.value)}
@@ -515,14 +498,14 @@ export default function GeneralPage() {
               description={t('workspace.general.postalCodeDescription')}
             >
               <Flex direction="column" gap="1">
-                <TextField.Root
+                <SettingsRowTextField
                   placeholder={t('workspace.general.postalCodePlaceholder')}
                   value={form.zipCode}
                   onChange={(e) => setField('zipCode', e.target.value)}
                   color={errors.zipCode ? 'red' : undefined}
                 />
                 {errors.zipCode && (
-                  <Text size="1" style={{ color: 'var(--red-a11)' }}>
+                  <Text size="1" role="alert" style={{ color: 'var(--red-11)' }}>
                     {errors.zipCode}
                   </Text>
                 )}

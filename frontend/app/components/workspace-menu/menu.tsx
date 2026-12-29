@@ -160,11 +160,12 @@ export function WorkspaceMenu({ isOpen, onClose, onOpen, trigger, triggerRef }: 
                 maxWidth: 'none',
                 minWidth: 0,
                 padding: 'var(--space-4) var(--space-2)',
-                borderRadius: 'var(--radius-1)',
+                borderRadius: 'var(--radius-3)',
                 border: '1px solid var(--border-subtle)',
-                backgroundColor: 'var(--frost-bg-strong)',
-                backdropFilter: 'var(--frost-filter)',
-                WebkitBackdropFilter: 'var(--frost-filter)',
+                // Solid, as its side panels are: it opens over the chat list, whose titles showed through the rows.
+                backgroundColor: 'var(--color-panel-solid)',
+                backdropFilter: 'none',
+                WebkitBackdropFilter: 'none',
                 // The side sub-panels hang outside the box; Radix's popover scrolls by default.
                 overflow: 'visible',
               }

@@ -1,12 +1,12 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Flex, Button, IconButton, VisuallyHidden } from '@radix-ui/themes';
+import { Flex, VisuallyHidden } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { PermissionLockIcon } from '@/config';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
-import { touchTarget } from '@/app/components/ui/responsive';
 import { KbSelectionActions } from '@/config';
 import type { PageViewMode } from '../types';
 import type { KbTableItem } from '../utils/kb-table-item-actions';
@@ -80,7 +80,7 @@ export function SelectionActionBar({
   const label = t('table.selected', { count });
   // The number rolls on its own; the words around it stay put (their order differs by language)
   const at = label.indexOf(String(count));
-  const action = { className: 'selection-tray-action', size: isMobile ? '3' : '1', variant: 'ghost', style: touchTarget(isMobile) } as const;
+  const action = { className: 'selection-tray-action', size: isMobile ? 'md' : 'sm', intent: 'quiet' } as const;
 
   return (
     <Flex justify="center" className="selection-tray-dock">
@@ -109,14 +109,12 @@ export function SelectionActionBar({
 
         <span aria-hidden="true" className="selection-tray-divider" />
 
-        <Button {...action} data-tone="accent" onClick={onChat} aria-label={t('kb.chatWithSelection')}>
-          <MaterialIcon name="assistant" size={16} />
+        <Button icon="assistant" {...action} data-tone="accent" onClick={onChat} aria-label={t('kb.chatWithSelection')}>
           {!isMobile && t('kb.chatWithSelection')}
         </Button>
 
         {onReindex && (
-          <Button {...action} color="gray" onClick={onReindex} aria-label={t('menu.reindex')}>
-            <MaterialIcon name="refresh" size={16} />
+          <Button icon="refresh" {...action} onClick={onReindex} aria-label={t('menu.reindex')}>
             {!isMobile && t('menu.reindex')}
           </Button>
         )}
@@ -124,8 +122,8 @@ export function SelectionActionBar({
         {/* Delete - hidden only in all-records mode */}
         {pageViewMode !== 'all-records' && onDelete && (
           <Button
+            icon="delete"
             {...action}
-            color="red"
             data-tone="danger"
             disabled={deletePermissionDenied}
             aria-label={t('action.delete')}
@@ -134,7 +132,6 @@ export function SelectionActionBar({
               onDelete();
             }}
           >
-            <MaterialIcon name="delete" size={16} />
             {!isMobile && t('action.delete')}
             {deletePermissionDenied && <PermissionLockIcon />}
           </Button>
@@ -145,16 +142,12 @@ export function SelectionActionBar({
         <span aria-hidden="true" className="selection-tray-divider" />
 
         <IconButton
-          size={isMobile ? '3' : '1'}
-          variant="ghost"
-          color="gray"
+          size={isMobile ? 'md' : 'sm'}
+          icon="close"
           className="selection-tray-action"
           onClick={onDeselectAll}
           aria-label={t('table.clearSelection')}
-          style={touchTarget(isMobile)}
-        >
-          <MaterialIcon name="close" size={16} />
-        </IconButton>
+        />
       </Flex>
     </Flex>
   );

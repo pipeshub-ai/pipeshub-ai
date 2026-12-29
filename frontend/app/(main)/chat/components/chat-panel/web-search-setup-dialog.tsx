@@ -3,7 +3,9 @@
 import React from 'react';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
-import { Button, Dialog, Flex, Text } from '@radix-ui/themes';
+import { Text } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Button } from '@/app/components/ui/button';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 
 /**
@@ -36,23 +38,18 @@ export function WebSearchSetupDialog({
       };
 
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Content maxWidth="420px" data-testid="web-search-setup-dialog">
-        <Dialog.Title>{copy.title}</Dialog.Title>
-        <Dialog.Description size="2" color="gray">
-          {copy.body}
-        </Dialog.Description>
-        {isAdmin || switchedOff ? null : (
-          <Text as="p" size="1" color="gray" mt="3">
-            {t('chat.webSearchSetup.memberHint')}
-          </Text>
-        )}
-        <Flex gap="3" mt="4" justify="end" wrap="wrap">
-          <Dialog.Close>
-            <Button variant="soft" color="gray">
-              {isAdmin ? t('chat.webSearchSetup.notNow') : t('chat.webSearchSetup.gotIt')}
-            </Button>
-          </Dialog.Close>
+    <AppDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      width="sm"
+      data-testid="web-search-setup-dialog"
+      title={copy.title}
+      description={copy.body}
+      footer={
+        <>
+          <Button intent="secondary" onClick={() => onOpenChange(false)}>
+            {isAdmin ? t('chat.webSearchSetup.notNow') : t('chat.webSearchSetup.gotIt')}
+          </Button>
           {isAdmin && (
             <Button
               onClick={() => {
@@ -63,8 +60,14 @@ export function WebSearchSetupDialog({
               {copy.action}
             </Button>
           )}
-        </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
+        </>
+      }
+    >
+      {isAdmin || switchedOff ? null : (
+        <Text as="p" size="1" style={{ color: 'var(--text-secondary)' }}>
+          {t('chat.webSearchSetup.memberHint')}
+        </Text>
+      )}
+    </AppDialog>
   );
 }

@@ -2,9 +2,10 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertDialog, Box, Button, Flex, Text } from '@radix-ui/themes';
+import { AlertDialog, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { DIALOG_WIDTHS, type DialogWidth } from '@/app/components/ui/design-config';
 import { AlertDialog as AlertDialogPrimitive } from 'radix-ui';
-import { LoadingButton } from '@/app/components/ui/loading-button';
 import { useFocusReturn } from '@/lib/hooks/use-focus-return';
 
 // ========================================
@@ -29,7 +30,7 @@ export interface ConfirmationDialogProps {
   cancelLabel?: string;
 
   /** Visual style of the confirm button */
-  confirmVariant?: 'danger' | 'primary' | 'success';
+  confirmVariant?: 'danger' | 'primary';
 
   /** Whether the confirm action is in-progress */
   isLoading?: boolean;
@@ -51,12 +52,6 @@ export interface ConfirmationDialogProps {
   container?: HTMLElement | null;
 
   /**
-   * `compact` is the short "are you sure?" confirm: 380px wide, a 16px title
-   * and one line or two of consequence. `default` keeps the wider dialog.
-   */
-  size?: 'default' | 'compact';
-
-  /**
    * When true, closing returns focus to the element that opened the dialog,
    * or to its menu's trigger when it was opened from a menu item.
    */
@@ -64,10 +59,10 @@ export interface ConfirmationDialogProps {
 
   /** With `returnFocus`: where focus goes when the opener is gone. */
   returnFocusFallback?: () => HTMLElement | null;
-}
 
-// 380px: the width of the short confirm.
-const COMPACT_MAX_WIDTH = 'calc(var(--space-9) * 6 - var(--space-1))';
+  /** Wider only when the message holds a form or a preview. Default: `sm`. */
+  width?: DialogWidth;
+}
 
 // ========================================
 // Component
@@ -93,66 +88,48 @@ export function ConfirmationDialog({
   hideConfirm = false,
   onConfirm,
   container,
-  size = 'default',
   returnFocus = false,
   returnFocusFallback,
+  width = 'sm',
 }: ConfirmationDialogProps) {
   const { t } = useTranslation();
   const resolvedCancelLabel = cancelLabel ?? t('common.cancel');
   const resolvedConfirmLoadingLabel = confirmLoadingLabel ?? t('common.confirm');
   const focusReturn = useFocusReturn({ fallback: returnFocusFallback });
-  const compact = size === 'compact';
   return (
     <AlertDialog.Root open={open} onOpenChange={(v) => !isLoading && onOpenChange(v)}>
       <AlertDialog.Content
         container={container ?? undefined}
         {...(returnFocus ? focusReturn : {})}
-        style={{
-          maxWidth: compact ? COMPACT_MAX_WIDTH : '37.5rem',
-          padding: 'var(--space-5)',
-          borderRadius: 'var(--radius-5)',
-          border: '1px solid var(--border-subtle)',
-          boxShadow: 'var(--shadow-6)',
-        }}
+        maxWidth={DIALOG_WIDTHS[width]}
+        className="app-dialog"
       >
-        {compact ? (
-          <CompactHeader title={title} message={message} />
-        ) : (
-          <>
-            <AlertDialog.Title style={{ color: 'var(--text-primary)' }}>{title}</AlertDialog.Title>
-            {typeof message === 'string' ? (
-              <AlertDialog.Description
-                size="2"
-                style={{ color: 'var(--text-secondary)', lineHeight: 'var(--line-height-2)', marginTop: 'var(--space-2)' }}
-              >
-                {message}
-              </AlertDialog.Description>
-            ) : (
-              <Box style={{ marginTop: 'var(--space-2)', color: 'var(--text-secondary)', lineHeight: 'var(--line-height-2)' }}>{message}</Box>
-            )}
-          </>
-        )}
-        <Flex justify="end" gap="2" mt="4">
+        <div className="app-dialog-body">
+          <AlertDialog.Title className="app-dialog-title" size="4" weight="medium" mb="1">
+            {title}
+          </AlertDialog.Title>
+          {/* The primitive's Description, so markup can sit in a div (a paragraph cannot hold block content) and
+              still describe the dialog to a screen reader. */}
+          <AlertDialogPrimitive.Description asChild>
+            <Text as={typeof message === 'string' ? 'p' : 'div'} size="2" className="app-dialog-description">
+              {message}
+            </Text>
+          </AlertDialogPrimitive.Description>
+        </div>
+        <div className="app-dialog-footer">
           <AlertDialog.Cancel>
             <Button
+              intent="secondary"
               type="button"
-              variant="outline"
-              color="gray"
-              size="2"
               disabled={isLoading}
-              style={{ cursor: isLoading ? 'not-allowed' : 'pointer' }}
             >
               {hideConfirm ? t('common.close') : resolvedCancelLabel}
             </Button>
           </AlertDialog.Cancel>
           {!hideConfirm && (
-            <LoadingButton
+            <Button
+              intent={confirmVariant === 'danger' ? 'danger' : 'primary'}
               type="button"
-              variant="solid"
-              // 'success' keeps its name for callers but draws the brand accent:
-              // one green for every confirm.
-              color={confirmVariant === 'danger' ? 'red' : undefined}
-              size="2"
               onClick={(e) => {
                 e.preventDefault();
                 onConfirm();
@@ -161,39 +138,10 @@ export function ConfirmationDialog({
               loadingLabel={resolvedConfirmLoadingLabel}
             >
               {confirmLabel}
-            </LoadingButton>
+            </Button>
           )}
-        </Flex>
+        </div>
       </AlertDialog.Content>
     </AlertDialog.Root>
-  );
-}
-
-/**
- * The compact title and message: a 16px medium title with the message right
- * under it. The message is always the dialog's description, so screen
- * readers read it with the title, whether it is plain text or markup.
- */
-function CompactHeader({ title, message }: { title: string; message: React.ReactNode }) {
-  const messageStyle: React.CSSProperties = {
-    marginTop: 0,
-    color: 'var(--text-secondary)',
-    lineHeight: 'var(--line-height-2)',
-  };
-  return (
-    <>
-      <AlertDialog.Title>
-        <Text size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
-          {title}
-        </Text>
-      </AlertDialog.Title>
-      {/* The primitive's Description, so markup can sit in a div (a paragraph
-          cannot hold block content) and still describe the dialog. */}
-      <AlertDialogPrimitive.Description asChild>
-        <Text as={typeof message === 'string' ? 'p' : 'div'} size="2" style={messageStyle}>
-          {message}
-        </Text>
-      </AlertDialogPrimitive.Description>
-    </>
   );
 }

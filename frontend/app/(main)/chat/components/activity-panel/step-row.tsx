@@ -2,7 +2,9 @@
 
 import React, { useId, useMemo } from 'react';
 import { VirtualRows, useRowState } from '../virtual-rows';
-import { Badge, Box, Flex, Spinner, Text, VisuallyHidden } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import type { Tone } from '@/app/components/ui/design-config';
+import { Box, Flex, Spinner, Text, VisuallyHidden } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -39,13 +41,13 @@ function Icon({ name, size = 16, color }: { name: string; size?: number; color?:
   );
 }
 
-const TOOL_COLOR: Record<ActivityTool['status'], 'blue' | 'green' | 'red' | 'amber' | 'gray'> = {
-  running: 'blue',
-  completed: 'green',
-  failed: 'red',
-  awaiting_approval: 'amber',
-  denied: 'red',
-  blocked: 'red',
+const TOOL_TONE: Record<ActivityTool['status'], Tone> = {
+  running: 'info',
+  completed: 'success',
+  failed: 'danger',
+  awaiting_approval: 'warning',
+  denied: 'danger',
+  blocked: 'danger',
 };
 
 const STATUS_ICON: Record<ActivityTool['status'], { name: string; color: string }> = {
@@ -143,7 +145,7 @@ const HEAD_STYLE: React.CSSProperties = {
   background: 'none',
   border: 'none',
   borderRadius: 'var(--radius-2)',
-  color: 'var(--gray-12)',
+  color: 'var(--text-primary)',
   font: 'inherit',
   textAlign: 'left',
 };
@@ -166,12 +168,12 @@ function SecondaryToggle({ open, onToggle, controls, label }: { open: boolean; o
         background: 'none',
         border: 'none',
         cursor: 'pointer',
-        color: 'var(--gray-11)',
+        color: 'var(--text-secondary)',
         font: 'inherit',
         fontSize: 'var(--font-size-1)',
       }}
     >
-      <Icon name={open ? 'expand_more' : 'chevron_right'} size={14} color="var(--gray-11)" />
+      <Icon name={open ? 'expand_more' : 'chevron_right'} size={14} color="var(--text-secondary)" />
       {label}
     </button>
   );
@@ -226,10 +228,11 @@ export function StepRow({ tool: line, run, nested = false, recovered = false }: 
           aria-expanded={open}
           aria-controls={bodyId}
           onClick={() => setOpen((v) => !v)}
+          className="hover-fill"
           data-testid="activity-tool-toggle"
           style={{ ...HEAD_STYLE, cursor: 'pointer' }}
         >
-          <Icon name={open ? 'expand_more' : 'chevron_right'} size={16} color="var(--gray-11)" />
+          <Icon name={open ? 'expand_more' : 'chevron_right'} size={16} color="var(--text-secondary)" />
           {tool.status === 'running' ? <Spinner size="1" style={{ marginTop: 2 }} /> : <Icon name={icon.name} size={16} color={icon.color} />}
           <Flex direction="column" style={{ flex: 1, minWidth: 0 }}>
             <Text size="2" style={{ overflowWrap: 'anywhere' }}>
@@ -260,13 +263,12 @@ export function StepRow({ tool: line, run, nested = false, recovered = false }: 
               </Text>
             ) : null}
             {tool.approvalAnswer === 'allowed' && tool.status !== 'awaiting_approval' ? (
-              <Badge color="green" variant="soft" highContrast>
+              <Badge tone="success">
                 {t('chat.toolCard.approved')}
               </Badge>
             ) : null}
             {tool.status !== 'completed' ? (
-              // Radix's soft badge text is under 4.5:1 on the panel in the light look; its high-contrast text is not (F5).
-              <Badge color={recovered ? 'gray' : TOOL_COLOR[tool.status]} variant="soft" highContrast>
+              <Badge tone={recovered ? 'neutral' : TOOL_TONE[tool.status]}>
                 {recovered ? t('activityPanel.tool.retried') : toolStatusText(t, tool.status)}
               </Badge>
             ) : null}
@@ -344,8 +346,8 @@ function GroupRow({ tools, run, recovered }: { tools: ActivityTool[]; run: Durab
   return (
     <Box data-testid="activity-step-group" style={CARD_STYLE}>
       <h4 style={{ margin: 0, fontSize: 'inherit', fontWeight: 'inherit' }}>
-        <button type="button" aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen((v) => !v)} style={{ ...HEAD_STYLE, cursor: 'pointer' }}>
-          <Icon name={open ? 'expand_more' : 'chevron_right'} size={16} color="var(--gray-11)" />
+        <button type="button" className="hover-fill" aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen((v) => !v)} style={{ ...HEAD_STYLE, cursor: 'pointer' }}>
+          <Icon name={open ? 'expand_more' : 'chevron_right'} size={16} color="var(--text-secondary)" />
           {icon ? <Icon name={icon.name} size={16} color={icon.color} /> : <Spinner size="1" style={{ marginTop: 2 }} />}
           <Flex direction="column" style={{ flex: 1, minWidth: 0 }}>
             <Text size="2" weight="medium" data-testid="activity-step-group-name" style={{ overflowWrap: 'anywhere' }}>
@@ -385,7 +387,7 @@ function QuietRow({ lookup }: { lookup: 'tools' | 'skills' }) {
   const { t } = useTranslation();
   return (
     <Flex align="center" gap="2" data-testid="activity-step-quiet" style={{ padding: '0 var(--space-2)' }}>
-      <Icon name="manage_search" size={14} color="var(--gray-11)" />
+      <Icon name="manage_search" size={14} color="var(--text-secondary)" />
       <Text size="1" color="gray">
         {lookup === 'skills' ? t('activityPanel.steps.lookedUpSkills') : t('activityPanel.steps.lookedUpTools')}
       </Text>

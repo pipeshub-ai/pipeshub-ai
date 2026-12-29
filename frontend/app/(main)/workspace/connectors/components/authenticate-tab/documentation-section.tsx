@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useCallback } from 'react';
+import React, { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -31,10 +31,10 @@ export function DocumentationSection({
   return (
     <Flex direction="column" gap="3">
       <Flex direction="column" gap="1">
-        <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
+        <Text size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
           {t('workspace.connectors.docSection.title')}
         </Text>
-        <Text size="1" style={{ color: 'var(--gray-11)' }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
           {t('workspace.connectors.docSection.description')}
         </Text>
       </Flex>
@@ -68,8 +68,6 @@ function DocumentationLinkRow({
   connectorType?: string;
   connectorIconSrc?: string;
 }) {
-  const [isHovered, setIsHovered] = useState(false);
-
   const isPipeshub = link.type?.toLowerCase() === 'pipeshub';
 
   const handleClick = useCallback(() => {
@@ -80,16 +78,15 @@ function DocumentationLinkRow({
     <Flex
       align="center"
       justify="between"
-      {...pressable(handleClick)} role="link"
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
+      {...pressable(handleClick)}
+      role="link"
+      className="hover-fill"
       style={{
-        backgroundColor: isHovered ? 'var(--olive-3)' : 'var(--olive-2)',
-        border: '1px solid var(--olive-3)',
-        borderRadius: 'var(--radius-1)',
-        padding: 'var(--space-2) var(--space-2) var(--space-2) var(--space-3)',
+        backgroundColor: 'var(--surface-subtle)',
+        border: '1px solid var(--border-subtle)',
+        borderRadius: 'var(--radius-2)',
+        padding: 'var(--space-2) var(--space-3)',
         cursor: 'pointer',
-        transition: 'background-color 150ms ease',
       }}
     >
       <Flex align="center" gap="2">
@@ -97,7 +94,7 @@ function DocumentationLinkRow({
           <ThemeableAssetIcon
             src={PIPESHUB_ICON_PATH}
             size={16}
-            color="var(--gray-11)"
+            color="var(--text-secondary)"
             variant="flat"
           />
         ) : connectorType ? (
@@ -106,30 +103,18 @@ function DocumentationLinkRow({
           <ThemeableAssetIcon
             src={connectorIconSrc}
             size={16}
-            color="var(--gray-11)"
+            color="var(--text-secondary)"
             variant="flat"
           />
         ) : (
           <ConnectorIcon type="generic" size={16} />
         )}
-        <Text size="2" weight="medium" style={{ color: 'var(--gray-11)' }}>
+        <Text size="2" weight="medium" style={{ color: 'var(--text-secondary)' }}>
           {link.title}
         </Text>
       </Flex>
 
-      <Flex
-        align="center"
-        justify="center"
-        style={{
-          width: 24,
-          height: 24,
-          backgroundColor: 'var(--gray-a3)',
-          borderRadius: 'var(--radius-1)',
-          flexShrink: 0,
-        }}
-      >
-        <MaterialIcon name="open_in_new" size={14} color="var(--gray-11)" />
-      </Flex>
+      <MaterialIcon name="open_in_new" size={16} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
     </Flex>
   );
 }

@@ -2,7 +2,9 @@
 
 import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
-import { Flex, Text, Heading, Badge, Button } from '@radix-ui/themes';
+import { Flex, Text, Heading } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import {
   useServicesHealthStore,
@@ -48,7 +50,7 @@ export function ServiceGate({ children, services }: ServiceGateProps) {
       style={{
         height: '100%',
         width: '100%',
-        backgroundColor: 'var(--olive-2)',
+        backgroundColor: 'var(--surface-subtle)',
       }}
     >
       <Flex
@@ -70,7 +72,7 @@ export function ServiceGate({ children, services }: ServiceGateProps) {
           <MaterialIcon name="cloud_off" size={32} color="var(--red-11)" />
         </Flex>
 
-        <Heading size="5" style={{ color: 'var(--slate-12)' }}>
+        <Heading size="5" style={{ color: 'var(--text-primary)' }}>
           {t('healthGate.serviceGate.title')}
         </Heading>
 
@@ -78,14 +80,14 @@ export function ServiceGate({ children, services }: ServiceGateProps) {
             and the status page they point at is admin-only. Unknown (profile
             still loading) counts as a member. */}
         {isAdmin === true ? (
-          <Text size="2" style={{ color: 'var(--slate-11)', lineHeight: 1.6 }}>
+          <Text size="2" style={{ color: 'var(--text-secondary)', lineHeight: 1.6 }}>
             {t('healthGate.serviceGate.requires', {
               count: labels.length,
               services: new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(labels),
             })}
           </Text>
         ) : (
-          <Text size="2" style={{ color: 'var(--slate-11)', lineHeight: 1.6 }}>
+          <Text size="2" style={{ color: 'var(--text-secondary)', lineHeight: 1.6 }}>
             {t('healthGate.serviceGate.memberBody')}
           </Text>
         )}
@@ -93,7 +95,7 @@ export function ServiceGate({ children, services }: ServiceGateProps) {
         {isAdmin === true && (
           <Flex gap="2" wrap="wrap" justify="center">
             {unhealthyServices.map((key) => (
-              <Badge key={key} color="red" variant="soft" size="2">
+              <Badge tone="danger" size="md" key={key}>
                 {APP_SERVICE_LABELS[key]}
               </Badge>
             ))}
@@ -102,13 +104,11 @@ export function ServiceGate({ children, services }: ServiceGateProps) {
 
         {isAdmin === true && (
           <Button
-            variant="outline"
-            color="gray"
-            size="2"
+            intent="secondary"
             onClick={() => router.push('/workspace/services/')}
-            style={{ marginTop: 8, cursor: 'pointer', gap: 6 }}
+            style={{ marginTop: 8 }}
           >
-            <span className="material-icons-outlined" style={{ fontSize: 16 }}>
+            <span className="material-icons-outlined" style={{ fontSize: 'var(--font-size-3)' }}>
               monitor_heart
             </span>
             {t('healthGate.serviceGate.viewStatus')}

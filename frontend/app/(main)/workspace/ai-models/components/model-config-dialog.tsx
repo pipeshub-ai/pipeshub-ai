@@ -3,11 +3,15 @@
 import { StoredSettingsReplacingNote } from '@/app/components/stored-settings-banner';
 import type { TFunction } from 'i18next';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Box, Button, Callout, Checkbox, Flex, Switch, Text } from '@radix-ui/themes';
+import { Box, Checkbox, Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Card } from '@/app/components/ui/card';
+import { Notice } from '@/app/components/ui/notice';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ShowStoredValuesButton } from '@/app/components/ui/show-stored-values-button';
 import { ThemeableAssetIcon } from '@/app/components/ui/themeable-asset-icon';
+import { SwitchRow } from '@/app/(main)/workspace/components/settings-row';
 import { WorkspaceRightPanel } from '@/app/(main)/workspace/components/workspace-right-panel';
 import { SchemaFormField } from '@/app/(main)/workspace/connectors/components/schema-form-field';
 import type { SchemaField } from '@/app/(main)/workspace/connectors/types';
@@ -106,15 +110,8 @@ const READONLY_ROW_STYLE: React.CSSProperties = {
   backgroundColor: 'var(--color-surface)',
   border: '1px solid var(--gray-a5)',
   borderRadius: 'var(--radius-2)',
-  fontSize: 14,
-  color: 'var(--gray-12)',
-};
-
-const CARD_STYLE: React.CSSProperties = {
-  backgroundColor: 'var(--gray-2)',
-  border: '1px solid var(--gray-a5)',
-  borderRadius: 'var(--radius-3)',
-  padding: 16,
+  fontSize: 'var(--font-size-2)',
+  color: 'var(--text-primary)',
 };
 
 function parseNoticeBullets(notice: string): { isBulletList: boolean; items: string[] } {
@@ -132,10 +129,10 @@ function ProviderNoticeBody({ notice }: { notice: string }) {
   const { isBulletList, items } = parseNoticeBullets(notice);
   if (isBulletList) {
     return (
-      <ul style={{ margin: 0, paddingLeft: 20, color: 'var(--gray-12)' }}>
+      <ul style={{ margin: 0, paddingLeft: 20, color: 'var(--text-primary)' }}>
         {items.map((item, index) => (
           <li key={index}>
-            <Text as="span" size="2" style={{ color: 'var(--gray-12)' }}>
+            <Text as="span" size="2" style={{ color: 'var(--text-primary)' }}>
               {item}
             </Text>
           </li>
@@ -144,7 +141,7 @@ function ProviderNoticeBody({ notice }: { notice: string }) {
     );
   }
   return (
-    <Text size="2" style={{ color: 'var(--gray-12)', whiteSpace: 'pre-line' }}>
+    <Text size="2" style={{ color: 'var(--text-primary)', whiteSpace: 'pre-line' }}>
       {notice}
     </Text>
   );
@@ -268,19 +265,12 @@ function allRequiredFieldsValid(
   );
 }
 
-function compatIcon(fieldName: string): string {
-  if (fieldName === 'isReasoning') return 'lightbulb';
-  if (fieldName === 'isMultimodal') return 'image';
-  if (fieldName === 'trustRemoteCode') return 'verified_user';
-  return 'tune';
-}
-
 function fieldStartAdornment(fieldName: string): React.ReactNode | undefined {
   if (fieldName === 'apiKey') {
-    return <MaterialIcon name="key" size={16} color="var(--gray-11)" />;
+    return <MaterialIcon name="key" size={16} color="var(--text-secondary)" />;
   }
   if (fieldName === 'model' || fieldName === 'contextLength') {
-    return <MaterialIcon name="widgets" size={16} color="var(--gray-11)" />;
+    return <MaterialIcon name="widgets" size={16} color="var(--text-secondary)" />;
   }
   return undefined;
 }
@@ -827,11 +817,11 @@ export function ModelConfigDialog({
   const headerIcon = useMemo(() => {
     if (!provider?.iconPath) return undefined;
     return (
-      <span style={{ display: 'inline-flex', borderRadius: 4, overflow: 'hidden', lineHeight: 0 }}>
+      <span style={{ display: 'inline-flex', borderRadius: 'var(--radius-1)', overflow: 'hidden', lineHeight: 0 }}>
         <ThemeableAssetIcon
           src={provider.iconPath}
           size={22}
-          color="var(--gray-12)"
+          color="var(--text-primary)"
           variant="flat"
         />
       </span>
@@ -1178,7 +1168,7 @@ export function ModelConfigDialog({
         {saving && !batch.running && batch.rows.length === 0 ? (
           <Flex align="center" gap="2" data-testid="ai-model-checking">
             <Spinner size={14} />
-            <Text size="2" style={{ color: 'var(--gray-11)' }}>
+            <Text size="2" style={{ color: 'var(--text-secondary)' }}>
               {t('workspace.aiModels.checkingOne', {
                 model: resolveModelDisplayName(values, provider),
                 provider: provider?.name ?? '',
@@ -1226,17 +1216,14 @@ export function ModelConfigDialog({
   const headerActions = useMemo(
     () => (
       <Button
+        intent="quiet"
         type="button"
-        variant="ghost"
-        color="gray"
-        size="2"
         aria-label={t('workspace.aiModels.configDocsOpenLabel')}
-        style={{ cursor: 'pointer', gap: 6 }}
         onClick={() =>
           window.open(docsOverviewUrl, '_blank', 'noopener,noreferrer')
         }
       >
-        <MaterialIcon name="open_in_new" size={16} color="var(--gray-11)" />
+        <MaterialIcon name="open_in_new" size={16} color="var(--text-secondary)" />
       </Button>
     ),
     [t, docsOverviewUrl]
@@ -1445,47 +1432,14 @@ function ModelConfigFormBody({
     return (
       <Flex direction="column" gap="3">
         {provider?.notice ? (
-          <Callout.Root
-            color="red"
-            variant="surface"
-            size="2"
-            style={{ backgroundColor: 'var(--red-a3)' }}
-          >
-            <Callout.Icon style={{ paddingTop: 'var(--space-1)' }}>
-              <MaterialIcon name="report_problem" size={28} color="var(--red-11)" />
-            </Callout.Icon>
-            <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
-              {provider.noticeTitle ? (
-                <Text size="2" weight="bold">
-                  {provider.noticeTitle}
-                </Text>
-              ) : null}
-              <ProviderNoticeBody notice={provider.notice} />
-            </Flex>
-          </Callout.Root>
+          <Notice tone="danger" icon="report_problem" title={provider.noticeTitle}>
+            <ProviderNoticeBody notice={provider.notice} />
+          </Notice>
         ) : null}
         {provider.modelName && (
-          <Callout.Root color="blue" size="1" variant="surface">
-            <Callout.Icon>
-              <MaterialIcon name="check_circle" size={16} />
-            </Callout.Icon>
-            <Callout.Text>
-              <Text size="2" style={{ color: 'var(--gray-12)' }}>
-                {t('workspace.aiModels.configDefaultModelNotice', { modelName: provider.modelName })}
-              </Text>
-            </Callout.Text>
-          </Callout.Root>
-        ) }
-          <Callout.Root color="gray" size="1" variant="surface">
-            <Callout.Icon>
-              <MaterialIcon name="info" size={16} />
-            </Callout.Icon>
-            <Callout.Text>
-              <Text size="2" style={{ color: 'var(--gray-11)' }}>
-                {t('workspace.aiModels.configNoConfigRequired')}
-              </Text>
-            </Callout.Text>
-          </Callout.Root>
+          <Notice>{t('workspace.aiModels.configDefaultModelNotice', { modelName: provider.modelName })}</Notice>
+        )}
+        <Notice tone="neutral">{t('workspace.aiModels.configNoConfigRequired')}</Notice>
         {extrasSlot}
         <ConfigSaveError error={error} />
       </Flex>
@@ -1501,18 +1455,14 @@ function ModelConfigFormBody({
 
   return (
     <Flex direction="column" gap="4">
-      <Box style={CARD_STYLE}>
+      <Card surface="subtle">
         <Flex direction="column" gap="3">
-          <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
+          <Text size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
             {section1Title}
           </Text>
-          <Callout.Root color="gray" size="1" variant="surface">
-            <Callout.Text>
-              <Text size="2" style={{ color: 'var(--gray-12)' }}>
-                {infoMessage}
-              </Text>
-            </Callout.Text>
-          </Callout.Root>
+          <Notice tone="neutral" icon={null}>
+            {infoMessage}
+          </Notice>
           {instanceField ? (
             <SchemaFormField
               field={toSchemaField(instanceField)}
@@ -1523,12 +1473,12 @@ function ModelConfigFormBody({
             />
           ) : null}
         </Flex>
-      </Box>
+      </Card>
 
-      <Box style={CARD_STYLE}>
+      <Card surface="subtle">
         <Flex direction="column" gap="3">
           <Flex align="center" justify="between" gap="3">
-            <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
+            <Text size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
               {t('workspace.aiModels.configSectionModelConfiguration')}
             </Text>
             {onReveal ? (
@@ -1541,7 +1491,7 @@ function ModelConfigFormBody({
           </Flex>
           {provider ? (
             <Flex direction="column" gap="1">
-              <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+              <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
                 {t('workspace.aiModels.configProviderType')}
               </Text>
               <Box style={READONLY_ROW_STYLE}>
@@ -1568,47 +1518,28 @@ function ModelConfigFormBody({
           {discoverySlot}
           {localitySlot}
         </Flex>
-      </Box>
+      </Card>
 
       {compatFields.length > 0 ? (
-        <Box style={CARD_STYLE}>
+        <Card surface="subtle">
           <Flex direction="column" gap="3">
-            <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
+            <Text size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
               {t('workspace.aiModels.configSectionCompatibilities')}
             </Text>
             <Flex direction="column" gap="2">
               {compatFields.map((field) => (
-                <Flex
+                <SwitchRow
                   key={field.name}
-                  align="center"
-                  justify="between"
-                  gap="3"
-                  style={{ minHeight: 44, paddingTop: 4, paddingBottom: 4 }}
-                >
-                  <Flex align="center" gap="3" style={{ minWidth: 0, flex: 1 }}>
-                    <MaterialIcon name={compatIcon(field.name)} size={20} color="var(--gray-11)" />
-                    <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
-                      <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
-                        {field.displayName}
-                      </Text>
-                      {field.description ? (
-                        <Text size="1" style={{ color: 'var(--gray-11)' }}>
-                          {field.description}
-                        </Text>
-                      ) : null}
-                    </Flex>
-                  </Flex>
-                  <Switch
-                    aria-label={field.displayName}
-                    checked={boolValue(values[field.name])}
-                    onCheckedChange={(checked) => onFieldChange(field.name, checked)}
-                    disabled={saving}
-                  />
-                </Flex>
+                  label={field.displayName}
+                  description={field.description}
+                  checked={boolValue(values[field.name])}
+                  onChange={(checked) => onFieldChange(field.name, checked)}
+                  disabled={saving}
+                />
               ))}
             </Flex>
           </Flex>
-        </Box>
+        </Card>
       ) : null}
 
       {extrasSlot}
@@ -1633,7 +1564,7 @@ function LocalityField({
   const { t } = useTranslation();
   return (
     <Flex direction="column" gap="1" data-testid="ai-model-locality">
-      <Text as="label" size="2" style={{ minHeight: 44, display: 'flex', alignItems: 'center' }}>
+      <Text as="label" size="2">
         <Flex align="center" gap="2">
           <Checkbox
             checked={checked}
@@ -1645,7 +1576,7 @@ function LocalityField({
           {t('workspace.aiModels.locality.label')}
         </Flex>
       </Text>
-      <Text id="ai-model-locality-hint" size="1" style={{ color: 'var(--gray-11)' }}>
+      <Text id="ai-model-locality-hint" size="1" style={{ color: 'var(--text-secondary)' }}>
         {t('workspace.aiModels.locality.hint')}
       </Text>
       {error ? (

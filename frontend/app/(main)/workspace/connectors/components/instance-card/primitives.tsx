@@ -2,15 +2,14 @@
 
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Flex, Text, Tooltip } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Flex, Text, Tooltip } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
 import { useToastStore } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { runConnectorResync, stopConnectorSync } from '../../utils/connector-sync-actions';
 import { localFsDesktopToast } from '../../utils/local-fs-helpers';
 import { CONNECTOR_INSTANCE_STATUS } from '../../constants';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 
 /**
  * A sync the backend is running right now, as opposed to the optimistic
@@ -27,71 +26,33 @@ export function isSyncRunning(status?: string | null): boolean {
   );
 }
 
-// ========================================
-// InfoRow
-// ========================================
-
-/** Simple label-value info row */
-export function InfoRow({ label, value }: { label: string; value: string }) {
-  const isMobile = useIsMobile();
+/** One label and its value, side by side; one under the other on a phone. */
+export const InfoRow = React.forwardRef<
+  HTMLDivElement,
+  { label: React.ReactNode; children?: React.ReactNode } & Omit<React.HTMLAttributes<HTMLDivElement>, 'color'>
+>(function InfoRow({ label, children, ...rest }, ref) {
   return (
-    <Flex direction={isMobile ? 'column' : 'row'} align={isMobile ? 'start' : 'center'} gap={isMobile ? '1' : '4'}>
-      <Text
-        size="1"
-        weight="medium"
-        style={{
-          color: 'var(--slate-11)',
-          width: isMobile ? 'auto' : 164,
-          flexShrink: 0,
-          lineHeight: '16px',
-        }}
-      >
+    <Flex
+      ref={ref}
+      {...rest}
+      direction={{ initial: 'column', sm: 'row' }}
+      align={{ initial: 'start', sm: 'center' }}
+      gap={{ initial: '1', sm: '4' }}
+      style={{ minHeight: 'var(--space-5)' }}
+    >
+      <Text size="1" weight="medium" style={{ color: 'var(--text-secondary)', width: 164, flexShrink: 0 }}>
         {label}
       </Text>
-      <Text size="2" style={{ color: 'var(--slate-12)', lineHeight: '20px' }}>
-        {value}
-      </Text>
+      {typeof children === 'string' ? (
+        <Text size="2" style={{ color: 'var(--text-primary)', minWidth: 0, overflowWrap: 'anywhere' }}>
+          {children}
+        </Text>
+      ) : (
+        children
+      )}
     </Flex>
   );
-}
-
-// ========================================
-// DotSeparator
-// ========================================
-
-/** Small dot separator (•) used between inline metadata values */
-export function DotSeparator() {
-  return (
-    <div
-      style={{
-        width: 4,
-        height: 4,
-        borderRadius: '50%',
-        backgroundColor: 'var(--gray-8)',
-        flexShrink: 0,
-      }}
-    />
-  );
-}
-
-// ========================================
-// PillDivider
-// ========================================
-
-/** Vertical divider inside a sync status pill */
-export function PillDivider() {
-  return (
-    <div
-      style={{
-        width: 1,
-        height: 14,
-        backgroundColor: 'var(--gray-a5)',
-        borderRadius: 'var(--radius-full)',
-        flexShrink: 0,
-      }}
-    />
-  );
-}
+});
 
 // ========================================
 // SyncButton
@@ -156,8 +117,7 @@ export function SyncButton({
         })}
       >
         <span style={{ display: 'inline-flex' }}>
-          <Button variant="soft" color="gray" size="1" disabled style={{ flexShrink: 0 }}>
-            <MaterialIcon name="sync" size={16} color="var(--gray-a11)" />
+          <Button intent="secondary" size="sm" icon="sync" disabled>
             Sync
           </Button>
         </span>
@@ -165,35 +125,16 @@ export function SyncButton({
     );
   }
 
-  const config = {
-    idle: {
-      color: 'white',
-      icon: 'sync' as const,
-      label: 'Sync',
-    },
-    syncing: {
-      color: 'var(--gray-a11)',
-      icon: 'sync' as const,
-      label: 'Syncing...',
-    },
-    failed: {
-      color: 'white',
-      icon: 'sync' as const,
-      label: 'Sync Failed, Try Again',
-    },
-  }[state];
-
   return (
     <Button
-      variant={state === 'syncing' ? 'soft' : 'solid'}
-      color={state === 'failed' ? 'red' : state === 'syncing' ? 'gray' : 'jade'}
-      size="1"
+      intent={state === 'failed' ? 'dangerQuiet' : 'accent'}
+      size="sm"
+      icon="sync"
       onClick={handleClick}
-      disabled={state === 'syncing'}
-      style={{ cursor: state === 'syncing' ? 'default' : 'pointer', flexShrink: 0 }}
+      loading={state === 'syncing'}
+      loadingLabel="Syncing..."
     >
-      <MaterialIcon name={config.icon} size={16} color={config.color} />
-      {config.label}
+      {state === 'failed' ? 'Sync Failed, Try Again' : 'Sync'}
     </Button>
   );
 }
@@ -268,16 +209,14 @@ export function StopSyncButton({
   return (
     <>
       <Button
-        variant="solid"
-        color="red"
-        size="1"
+        intent="dangerQuiet"
+        size="sm"
+        icon="stop_circle"
         onClick={() => {
           if (!stopping) setConfirmOpen(true);
         }}
         disabled={stopping}
-        style={{ cursor: stopping ? 'default' : 'pointer', flexShrink: 0 }}
       >
-        <MaterialIcon name="stop_circle" size={16} color="white" />
         {stopping
           ? t('workspace.connectors.stopSync.stopping', { defaultValue: 'Stopping…' })
           : isFull
@@ -363,24 +302,6 @@ export function FullSyncButton({
     }
   };
 
-  const config = {
-    idle: {
-      color: 'white',
-      icon: 'cloud_sync' as const,
-      label: 'Full sync',
-    },
-    syncing: {
-      color: 'var(--gray-a11)',
-      icon: 'cloud_sync' as const,
-      label: 'Full syncing…',
-    },
-    failed: {
-      color: 'white',
-      icon: 'cloud_sync' as const,
-      label: 'Full sync failed, retry',
-    },
-  }[state];
-
   // This button owns the full-sync run: while one is going it becomes the Stop
   // control, so the action and its cancel live in the same place.
   const normalized = (status ?? '').toUpperCase();
@@ -394,21 +315,18 @@ export function FullSyncButton({
   const syncRunning =
     normalized === CONNECTOR_INSTANCE_STATUS.SYNCING ||
     normalized === CONNECTOR_INSTANCE_STATUS.QUEUED;
-  const disabled = state === 'syncing' || syncRunning;
 
   const button = (
     <Button
-      variant={state === 'syncing' ? 'soft' : 'solid'}
-      color={state === 'failed' ? 'red' : disabled ? 'gray' : 'blue'}
-      size="1"
-      onClick={() => {
-        if (!disabled) setConfirmOpen(true);
-      }}
-      disabled={disabled}
-      style={{ cursor: disabled ? 'default' : 'pointer', flexShrink: 0 }}
+      intent={state === 'failed' ? 'dangerQuiet' : 'secondary'}
+      size="sm"
+      icon="cloud_sync"
+      onClick={() => setConfirmOpen(true)}
+      disabled={syncRunning}
+      loading={state === 'syncing'}
+      loadingLabel="Full syncing…"
     >
-      <MaterialIcon name={config.icon} size={16} color={config.color} />
-      {config.label}
+      {state === 'failed' ? 'Full sync failed, retry' : 'Full sync'}
     </Button>
   );
 
@@ -446,18 +364,5 @@ export function FullSyncButton({
         onConfirm={() => void handleConfirmFullSync()}
       />
     </>
-  );
-}
-
-// ========================================
-// ConnectButton
-// ========================================
-
-/** Green "Connect" button for the auth-incomplete banner */
-export function ConnectButton({ onClick }: { onClick?: () => void }) {
-  return (
-    <Button type="button" size="2" className="touch-hit" onClick={onClick} style={{ flexShrink: 0 }}>
-      Connect
-    </Button>
   );
 }

@@ -2,9 +2,9 @@
 
 import React from 'react';
 import { useRouter } from 'next/navigation';
-import { Button, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { instructionsFromAnswer, useInstructionsDraft } from '@/app/(main)/agents/agent-builder/instructions-draft';
 import { useChatStore } from '../../store';
 import { useAnswerSlotId } from './answer-slot-scope';
@@ -26,8 +26,7 @@ export function InitDraftAction({ answer }: { answer: string }) {
   };
   return (
     <Flex align="center" gap="2" wrap="wrap" style={{ margin: 'var(--space-2) 0' }} data-testid="init-draft-action">
-      <Button size="1" variant="soft" onClick={open} style={{ minHeight: '28px' }}>
-        <MaterialIcon name="edit" size={14} />
+      <Button intent="accent" size="sm" icon="edit" onClick={open} style={{ minHeight: '28px' }}>
         {t('slashCommands.result.init.open')}
       </Button>
       <Text size="1" color="gray">

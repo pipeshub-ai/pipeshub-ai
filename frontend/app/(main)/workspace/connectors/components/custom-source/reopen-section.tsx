@@ -3,7 +3,7 @@
 import React from 'react';
 import useSWR from 'swr';
 import { useTranslation } from 'react-i18next';
-import { Callout } from '@radix-ui/themes';
+import { Notice } from '@/app/components/ui/notice';
 import { SWR_NS } from '@/lib/api/swr-cache';
 import { CustomSourceApi } from './api';
 
@@ -22,9 +22,8 @@ export function ReopenSection({ sourceId }: { sourceId: string }) {
 
   const [title, description] = data.afterRestore ? ['title', 'description'] : ['closedTitle', 'closedDescription'];
   return (
-    <Callout.Root color="amber" size="1">
-      <Callout.Text weight="medium">{t(`workspace.customSources.reopen.${title}`)}</Callout.Text>
-      <Callout.Text>{t(`workspace.customSources.reopen.${description}`)}</Callout.Text>
-    </Callout.Root>
+    <Notice tone="warning" icon={null} title={t(`workspace.customSources.reopen.${title}`)}>
+      {t(`workspace.customSources.reopen.${description}`)}
+    </Notice>
   );
 }

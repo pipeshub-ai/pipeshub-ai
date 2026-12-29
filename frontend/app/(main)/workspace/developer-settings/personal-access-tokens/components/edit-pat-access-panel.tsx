@@ -23,8 +23,8 @@ import { PatApi } from '../api';
 import type { PatListItem } from '../types';
 
 const CARD_STYLE: React.CSSProperties = {
-  backgroundColor: 'var(--olive-2)',
-  border: '1px solid var(--olive-3)',
+  backgroundColor: 'var(--surface-subtle)',
+  border: '1px solid var(--border-subtle)',
   borderRadius: 'var(--radius-2)',
   padding: 'var(--space-4)',
 };
@@ -174,7 +174,7 @@ export function EditPatAccessPanel({ token, onOpenChange, onSaved, onReload }: E
       open={token !== null}
       onOpenChange={onOpenChange}
       title={t('workspace.personalAccessTokens.access.panelTitle')}
-      icon={<MaterialIcon name="tune" size={20} color="var(--slate-12)" />}
+      icon={<MaterialIcon name="tune" size={20} color="var(--text-primary)" />}
       primaryLabel={t('workspace.personalAccessTokens.access.save')}
       secondaryLabel={t('workspace.personalAccessTokens.create.cancel')}
       primaryDisabled={!changed || !valid}
@@ -184,7 +184,7 @@ export function EditPatAccessPanel({ token, onOpenChange, onSaved, onReload }: E
     >
       {token && (
         <Flex direction="column" gap="4">
-          <Text size="2" style={{ color: 'var(--slate-11)' }}>
+          <Text size="2" style={{ color: 'var(--text-secondary)' }}>
             {t('workspace.personalAccessTokens.access.intro', { name: token.name })}
           </Text>
           <Box style={CARD_STYLE}>

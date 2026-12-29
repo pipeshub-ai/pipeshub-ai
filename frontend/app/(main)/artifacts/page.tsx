@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Flex, TextField } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Flex } from '@radix-ui/themes';
+import { SearchBar } from '@/knowledge-base/components/search-bar';
 import { useDebouncedSearch } from '@/knowledge-base/hooks/use-debounced-search';
 import { useTranslation } from 'react-i18next';
 import { ServiceGate } from '@/app/components/ui/service-gate';
@@ -392,23 +392,12 @@ function ArtifactsPageContent() {
         onViewModeChange={setViewMode}
       />
       {isSearchActive && (
-        <Flex style={{ padding: 'var(--space-2) var(--space-4)' }}>
-          <TextField.Root
-            autoFocus
-            value={searchInput}
-            onChange={(e) => setSearchInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') toggleSearch();
-            }}
-            placeholder={t('artifacts.searchPlaceholder')}
-            aria-label={t('artifacts.searchPlaceholder')}
-            style={{ width: '100%' }}
-          >
-            <TextField.Slot>
-              <MaterialIcon name="search" size={16} color="var(--slate-11)" />
-            </TextField.Slot>
-          </TextField.Root>
-        </Flex>
+        <SearchBar
+          value={searchInput}
+          onChange={setSearchInput}
+          onClose={toggleSearch}
+          placeholder={t('artifacts.searchPlaceholder')}
+        />
       )}
       <ArtifactsFilterBar />
       <ArtifactsDataTable

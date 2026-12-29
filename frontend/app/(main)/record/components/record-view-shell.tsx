@@ -2,12 +2,18 @@
 
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { AlertDialog, Box, Flex, Text, IconButton, Button, Tooltip } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Badge } from '@/app/components/ui/badge';
+import { Button, type ButtonProps } from '@/app/components/ui/button';
+import { EmptyState } from '@/app/components/ui/empty-state';
+import { PreviewError } from '@/app/components/file-preview/preview-error';
+import { PreviewPageControls, PreviewToolbar, PreviewToolbarDivider } from '@/app/components/file-preview/preview-toolbar';
+import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
 import { useThemeAppearance } from '@/app/components/theme-provider';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { FileIcon } from '@/app/components/ui/file-icon';
-import { ICON_SIZES } from '@/lib/constants/icon-sizes';
 import { FilePreviewRenderer } from '@/app/components/file-preview/renderers/file-preview-renderer';
 import {
   isPresentationFile,
@@ -46,7 +52,6 @@ import { canGoBackInApp } from '@/lib/electron';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { usePollWhile } from '@/lib/hooks/use-poll-while';
 import { hasIndexingInFlight } from '@/app/(main)/knowledge-base/hooks/use-preparing-retry';
-import { touchTarget } from '@/app/components/ui/responsive';
 
 const STILL_INDEXING = new Set(['NOT_STARTED', 'QUEUED', 'IN_PROGRESS', 'PAUSED']);
 const RECORD_STATUS_POLL_MS = 10_000;
@@ -54,6 +59,22 @@ const RECORD_STATUS_POLL_MS = 10_000;
 const ZOOM_MIN = 0.25;
 const ZOOM_MAX = 3;
 const ZOOM_STEP = 0.1;
+
+/** An action of the page's header: a button with its words, or just its icon on a phone. */
+function HeaderAction({
+  iconOnly,
+  label,
+  icon,
+  ...button
+}: { iconOnly: boolean; label: string; icon: string } & Pick<ButtonProps, 'intent' | 'onClick' | 'disabled'>) {
+  return iconOnly ? (
+    <IconButton size="md" icon={icon} aria-label={label} tooltip {...button} />
+  ) : (
+    <Button icon={icon} {...button}>
+      {label}
+    </Button>
+  );
+}
 
 interface RecordViewShellProps {
   recordId: string;
@@ -118,6 +139,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
   const [error, setError] = useState<string | null>(null);
   const [noAccess, setNoAccess] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
+  const [loadAttempt, retryLoad] = useReducer((n: number) => n + 1, 0);
 
   const [currentPage, setCurrentPage] = useState(1);
   const [totalPages, setTotalPages] = useState<number | null>(null);
@@ -316,7 +338,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
     return () => {
       cancelled = true;
     };
-  }, [recordId, rangeBlockedFor, revokeBlobUrl, openContent, t]);
+  }, [recordId, rangeBlockedFor, revokeBlobUrl, openContent, t, loadAttempt]);
 
   useEffect(() => () => revokeBlobUrl(), [revokeBlobUrl]);
 
@@ -580,36 +602,26 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
         overflow: 'hidden',
         width: '100%',
         flex: 1,
-        backgroundColor: 'var(--gray-1)',
+        backgroundColor: 'var(--surface-raised)',
       }}
     >
       <Flex
         align="center"
         justify="between"
+        gap="3"
         style={{
           flexShrink: 0,
-          padding: isMobile ? 'var(--space-2) var(--space-3)' : 'var(--space-2) var(--space-4)',
-          borderBottom: '1px solid var(--olive-4)',
-          backgroundColor: 'var(--gray-2)',
-          height: '64px',
+          minHeight: 48,
+          padding: '0 var(--space-3)',
+          borderBottom: '1px solid var(--border-default)',
+          backgroundColor: 'var(--surface-subtle)',
         }}
       >
         <Flex align="center" gap="2" style={{ flex: 1, minWidth: 0 }}>
           {/* The record page has no sidebar, so Back is the way out at every width. */}
-          <IconButton variant="ghost" color="gray" size="2" onClick={goBack} aria-label={t('common.back')} style={touchTarget(isMobile)}>
-            <MaterialIcon name="chevron_left" size={24} color="var(--slate-11)" />
-          </IconButton>
-          <FileIcon extension={resolvePreviewIconExtension(recordDetails, fileType)} filename={fileName} mimeType={fileType} size={18} fallbackIcon="description" />
-          <Text
-            size="2"
-            weight="medium"
-            style={{
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-              color: 'var(--gray-12)',
-            }}
-          >
+          <IconButton size="md" icon="arrow_back" onClick={goBack} aria-label={t('common.back')} tooltip />
+          <FileIcon extension={resolvePreviewIconExtension(recordDetails, fileType)} filename={fileName} mimeType={fileType} size={20} fallbackIcon="description" />
+          <Text size="3" weight="medium" truncate title={headerTitle} style={{ color: 'var(--text-primary)' }}>
             {headerTitle}
           </Text>
         </Flex>
@@ -617,31 +629,23 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
           {!isLoading && !!recordDetails && !isAttachment && (
             <>
               {showReindexButton && (
-              <Button
-                variant="outline"
-                color="gray"
-                size="2"
-                onClick={handleReindexClick}
-                disabled={isReindexing}
-                aria-label={reindexButtonLabel}
-                style={touchTarget(isMobile)}
-              >
-                <MaterialIcon name="sync" size={ICON_SIZES.HEADER} />
-                {!isMobile && reindexButtonLabel}
-              </Button>
+                <HeaderAction
+                  iconOnly={isMobile}
+                  intent="secondary"
+                  icon="sync"
+                  label={reindexButtonLabel}
+                  onClick={handleReindexClick}
+                  disabled={isReindexing}
+                />
               )}
               {canDelete && (
-                <Button
-                  variant="outline"
-                  color="red"
-                  size="2"
+                <HeaderAction
+                  iconOnly={isMobile}
+                  intent="dangerQuiet"
+                  icon="delete"
+                  label={t('recordView.deleteRecord')}
                   onClick={() => setIsDeleteOpen(true)}
-                  aria-label={t('recordView.deleteRecord')}
-                  style={touchTarget(isMobile)}
-                >
-                  <MaterialIcon name="delete" size={ICON_SIZES.HEADER} />
-                  {!isMobile && t('recordView.deleteRecord')}
-                </Button>
+                />
               )}
             </>
           )}
@@ -656,7 +660,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
         <Box
           ref={previewHostRef}
           style={{
-            flex: isMobile ? '0 0 auto' : showZoom ? '1 1 72%' : '1 1 75%',
+            flex: isMobile ? '0 0 auto' : '1 1 75%',
             ...(isMobile ? { height: '70dvh', minHeight: 320 } : null),
             minWidth: 0,
             position: 'relative',
@@ -671,121 +675,72 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
               display: 'flex',
               alignItems: 'stretch',
               justifyContent: 'center',
-              padding: 'var(--space-6)',
+              padding: isMobile ? 'var(--space-3)' : 'var(--space-6)',
               overflow: 'auto',
               overscrollBehavior: 'contain',
-              background: 'linear-gradient(180deg, var(--gray-2) 0%, var(--gray-1) 100%)',
+              background: 'linear-gradient(180deg, var(--surface-subtle) 0%, var(--surface-raised) 100%)',
             }}
             className="keep-scrollbar"
           >
             {hasError ? (
-              <Flex direction="column" align="center" justify="center" gap="3" style={{ padding: 'var(--space-6)' }}>
-                <MaterialIcon name="error_outline" size={48} color="var(--red-11)" />
-                <Text size="3" weight="medium" color="red">
-                  {error}
-                </Text>
-              </Flex>
-            ) : hasPreviewError ? (
-              <Flex
-                direction="column"
-                align="center"
-                justify="center"
-                gap="4"
-                style={{ width: '100%', height: '100%', minHeight: '280px', padding: 'var(--space-6)' }}
-              >
-                <MaterialIcon name="error_outline" size={48} color="var(--amber-11)" />
-                <Flex direction="column" align="center" gap="1" style={{ maxWidth: '360px', textAlign: 'center' }}>
-                  <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
-                    {fileName}
-                  </Text>
-                  <Text size="2" style={{ color: 'var(--gray-11)' }}>
-                    {previewError}
-                  </Text>
-                </Flex>
-                {hasDownloadableFile && (
-                  <Button variant="solid" size="2" onClick={handleDownload}>
-                    <MaterialIcon name="download" size={18} />
-                    {t('recordView.download')}
+              <PreviewError
+                title={error}
+                action={
+                  <Button intent="secondary" icon="refresh" onClick={retryLoad}>
+                    {t('action.tryAgain')}
                   </Button>
-                )}
-              </Flex>
+                }
+              />
+            ) : hasPreviewError ? (
+              <PreviewError
+                title={fileName}
+                description={previewError}
+                action={
+                  hasDownloadableFile && (
+                    <Button icon="download" onClick={handleDownload}>
+                      {t('recordView.download')}
+                    </Button>
+                  )
+                }
+              />
             ) : !canPreview ? (
-              <Flex
-                direction="column"
-                align="center"
-                justify="center"
-                gap="4"
-                style={{ width: '100%', height: '100%', minHeight: '280px' }}
-              >
-                <Box
-                  style={{
-                    width: 72,
-                    height: 72,
-                    borderRadius: 'var(--radius-3)',
-                    backgroundColor: 'var(--gray-3)',
-                    border: '1px solid var(--olive-4)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  {recordDetails && isStreamableRecordType(recordDetails.record.recordType) ? (
+              <EmptyState
+                icon={
+                  recordDetails && isStreamableRecordType(recordDetails.record.recordType) ? (
                     <FileIcon
                       extension={resolvePreviewIconExtension(recordDetails, fileType)}
                       filename={fileName}
                       mimeType={fileType}
-                      size={36}
+                      size={40}
                       fallbackIcon="description"
                     />
                   ) : (
                     <MaterialIcon
                       name={recordTypeIcon(recordDetails?.record.recordType ?? '')}
-                      size={36}
-                      color="var(--gray-11)"
+                      size={40}
+                      color="var(--text-secondary)"
                     />
-                  )}
-                </Box>
-
-                <Flex direction="column" align="center" gap="1" style={{ maxWidth: '360px', textAlign: 'center' }}>
-                  <Text
-                    size="3"
-                    weight="medium"
-                    style={{
-                      color: 'var(--gray-12)',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      display: '-webkit-box',
-                      WebkitLineClamp: 2,
-                      WebkitBoxOrient: 'vertical',
-                    }}
-                  >
-                    {fileName}
-                  </Text>
-                  <Box
-                    style={{
-                      backgroundColor: 'var(--gray-3)',
-                      border: '1px solid var(--olive-4)',
-                      borderRadius: 'var(--radius-2)',
-                      padding: '2px var(--space-2)',
-                    }}
-                  >
-                    <Text size="1" weight="medium" style={{ color: 'var(--gray-11)' }}>
-                      {recordDetails?.record.recordType ?? ''}
-                    </Text>
-                  </Box>
-                </Flex>
-
-                {webUrl ? (
-                  <Button variant="solid" size="2" onClick={handleOpenExternal}>
-                    <MaterialIcon name="open_in_new" size={18} />
-                    {t('recordView.openExternal')}
-                  </Button>
-                ) : (
-                  <Text size="2" style={{ color: 'var(--gray-11)', textAlign: 'center', maxWidth: '280px' }}>
-                    {t('recordView.previewUnavailable')}
-                  </Text>
-                )}
-              </Flex>
+                  )
+                }
+                title={fileName}
+                description={
+                  <>
+                    <Badge mt="1">
+                      {t(`recordView.labels.recordTypes.${recordDetails?.record.recordType}`, {
+                        defaultValue: recordDetails?.record.recordType ?? '',
+                      })}
+                    </Badge>
+                    {!webUrl && <Box mt="2">{t('recordView.previewUnavailable')}</Box>}
+                  </>
+                }
+                action={
+                  webUrl && (
+                    <Button icon="open_in_new" onClick={handleOpenExternal}>
+                      {t('recordView.openExternal')}
+                    </Button>
+                  )
+                }
+              />
             ) : (
               <div
                 style={{
@@ -815,125 +770,56 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
           </Box>
 
           {showZoom && (
-            <Flex
-              align="center"
-              justify="center"
-              gap="3"
-              wrap="wrap"
-              style={{
-                position: 'absolute',
-                bottom: 'var(--space-6)',
-                left: '50%',
-                transform: 'translateX(-50%)',
-                padding: 'var(--space-2) var(--space-4)',
-                backgroundColor: 'var(--gray-3)',
-                border: '1px solid var(--olive-5)',
-                borderRadius: 'var(--radius-full)',
-                boxShadow: '0px 12px 32px rgba(0, 0, 0, 0.35)',
-                maxWidth: 'calc(100% - var(--space-8))',
-                zIndex: 20,
-                isolation: 'isolate',
-                pointerEvents: 'auto',
-              }}
-            >
-              {paginationVisibility.shouldShow ? (
+            <PreviewToolbar style={{ bottom: 'var(--space-6)' }}>
+              {paginationVisibility.shouldShow && (
                 <>
-                  <Flex align="center" gap="2">
-                    <IconButton
-                      variant="ghost"
-                      color="gray"
-                      size="1"
-                      onClick={handlePrevPage}
-                      disabled={currentPage === 1}
-                      style={{ width: 28, height: 28, padding: 0 }}
-                      aria-label="Previous page"
-                    >
-                      <MaterialIcon name="chevron_left" size={ICON_SIZES.SECONDARY} />
-                    </IconButton>
-                    <Box
-                      style={{
-                        backgroundColor: 'var(--gray-4)',
-                        border: '1px solid var(--olive-5)',
-                        borderRadius: 'var(--radius-2)',
-                        padding: '4px 12px',
-                      }}
-                    >
-                      <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
-                        {totalPages === null ? `${currentPage}/?` : `${currentPage}/${totalPages}`}
-                      </Text>
-                    </Box>
-                    <IconButton
-                      variant="ghost"
-                      color="gray"
-                      size="1"
-                      onClick={handleNextPage}
-                      disabled={totalPages === null || currentPage === totalPages}
-                      style={{ width: 28, height: 28, padding: 0 }}
-                      aria-label="Next page"
-                    >
-                      <MaterialIcon name="chevron_right" size={ICON_SIZES.SECONDARY} />
-                    </IconButton>
-                  </Flex>
-                  <Box style={{ width: 1, alignSelf: 'stretch', backgroundColor: 'var(--olive-5)', flexShrink: 0 }} />
+                  <PreviewPageControls
+                    currentPage={currentPage}
+                    totalPages={totalPages}
+                    onPrev={handlePrevPage}
+                    onNext={handleNextPage}
+                  />
+                  <PreviewToolbarDivider />
                 </>
-              ) : null}
-
-              <Tooltip content={t('recordView.download')}>
-                <Button aria-label={t('recordView.download')} variant="outline" color="gray" size="2" onClick={handleDownload}>
-                  <MaterialIcon name="download" size={18} />
-                </Button>
-              </Tooltip>
-
-              <Tooltip content={isFs ? t('recordView.exitFullscreen') : t('recordView.openFullscreen')}>
-                <Button aria-label={isFs ? t('recordView.exitFullscreen') : t('recordView.openFullscreen')} variant="outline" color="gray" size="2" onClick={handleFullscreenToggle}>
-                  <MaterialIcon name={isFs ? 'close_fullscreen' : 'open_in_full'} size={18} />
-                </Button>
-              </Tooltip>
-            </Flex>
+              )}
+              {!isMobile && (
+                <ZoomActionBar
+                  zoomLevel={zoomLevel}
+                  onZoomIn={handleZoomIn}
+                  onZoomOut={handleZoomOut}
+                  onFitScreen={handleFitScreen}
+                  minZoom={ZOOM_MIN}
+                  maxZoom={ZOOM_MAX}
+                />
+              )}
+              <IconButton icon="download" aria-label={t('recordView.download')} tooltip onClick={handleDownload} />
+              <IconButton
+                icon={isFs ? 'close_fullscreen' : 'open_in_full'}
+                aria-label={isFs ? t('recordView.exitFullscreen') : t('recordView.openFullscreen')}
+                tooltip
+                onClick={handleFullscreenToggle}
+              />
+            </PreviewToolbar>
           )}
         </Box>
 
-        {showZoom && !isMobile && (
-          <Box
-            style={{
-              flex: '0 0 3%',
-              minWidth: '44px',
-              maxWidth: '56px',
-              minHeight: 0,
-              display: 'flex',
-              flexDirection: 'column',
-              borderLeft: '1px solid var(--olive-4)',
-            }}
-          >
-            <ZoomActionBar
-              zoomLevel={zoomLevel}
-              onZoomIn={handleZoomIn}
-              onZoomOut={handleZoomOut}
-              onFitScreen={handleFitScreen}
-              minZoom={ZOOM_MIN}
-              maxZoom={ZOOM_MAX}
-            />
-          </Box>
-        )}
-
-        {isMobile && (
+        {isMobile && recordDetails && (
           <Button
-            variant="ghost"
-            color="gray"
-            size="3"
+            intent="quiet"
+            size="lg"
+            iconEnd={metadataOpen ? 'expand_less' : 'expand_more'}
             onClick={() => setMetadataOpen((o) => !o)}
             aria-expanded={metadataOpen}
-            style={{ flexShrink: 0, justifyContent: 'space-between', margin: 0, padding: '0 var(--space-3)', borderRadius: 0, borderTop: '1px solid var(--olive-4)', minHeight: 44 }}
+            style={{ justifyContent: 'space-between', padding: '0 var(--space-3)', borderRadius: 0, borderTop: '1px solid var(--border-default)' }}
           >
             {t('recordView.tabRecordInformation')}
-            <MaterialIcon name={metadataOpen ? 'expand_less' : 'expand_more'} size={20} />
           </Button>
         )}
-        {(!isMobile || metadataOpen) && (
+        {recordDetails && (!isMobile || metadataOpen) && (
         <Box
           style={
             isMobile
-              ? { flex: '0 0 auto', minHeight: 320, display: 'flex', flexDirection: 'column', borderTop: '1px solid var(--olive-4)' }
+              ? { flex: '0 0 auto', minHeight: 320, display: 'flex', flexDirection: 'column', borderTop: '1px solid var(--border-default)' }
               : {
                   flex: '0 0 25%',
                   minWidth: 'min(320px, 100%)',
@@ -942,58 +828,28 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
                   overflow: 'hidden',
                   display: 'flex',
                   flexDirection: 'column',
-                  borderLeft: '1px solid var(--olive-4)',
+                  borderLeft: '1px solid var(--border-default)',
                 }
           }
         >
-          {recordDetails ? (
-            <RecordMetadataPanel recordDetails={recordDetails} />
-          ) : hasError ? (
-            <Flex align="center" justify="center" style={{ flex: 1, padding: 'var(--space-4)' }}>
-              <Text size="2" color="gray" style={{ textAlign: 'center' }}>
-                {error}
-              </Text>
-            </Flex>
-          ) : null}
+          <RecordMetadataPanel recordDetails={recordDetails} />
         </Box>
         )}
       </Flex>
 
-      {/* Force Reindex Confirmation Dialog */}
-      <AlertDialog.Root open={isForceReindexOpen} onOpenChange={setIsForceReindexOpen}>
-        <AlertDialog.Content maxWidth="28rem">
-          <AlertDialog.Title>
-            <Flex align="center" gap="2">
-              <MaterialIcon name="sync" size={20} />
-              {t('recordView.forceReindexTitle', { defaultValue: 'Start force reindex?' })}
-            </Flex>
-          </AlertDialog.Title>
-          <AlertDialog.Description size="2" style={{ color: 'var(--gray-11)' }}>
-            {t('recordView.forceReindexDescription', {
-              defaultValue:
-                'This re-indexes the document from scratch and may incur extra cost. Use this when search results are stale, or the document is not searchable even after indexing is complete.',
-            })}
-          </AlertDialog.Description>
-          <Flex gap="3" justify="end" style={{ marginTop: 'var(--space-4)' }}>
-            <AlertDialog.Cancel>
-              <Button variant="outline" color="gray">
-                {t('action.cancel')}
-              </Button>
-            </AlertDialog.Cancel>
-            <AlertDialog.Action>
-              <Button
-                variant="solid"
-                color="jade"
-                onClick={() => void handleForceReindex(true)}
-                disabled={isReindexing}
-              >
-                <MaterialIcon name="sync" size={16} />
-                {t('common.confirm', { defaultValue: 'Confirm' })}
-              </Button>
-            </AlertDialog.Action>
-          </Flex>
-        </AlertDialog.Content>
-      </AlertDialog.Root>
+      <ConfirmationDialog
+        open={isForceReindexOpen}
+        onOpenChange={setIsForceReindexOpen}
+        confirmVariant="primary"
+        title={t('recordView.forceReindexTitle', { defaultValue: 'Start force reindex?' })}
+        message={t('recordView.forceReindexDescription', {
+          defaultValue:
+            'This re-indexes the document from scratch and may incur extra cost. Use this when search results are stale, or the document is not searchable even after indexing is complete.',
+        })}
+        confirmLabel={t('common.confirm', { defaultValue: 'Confirm' })}
+        isLoading={isReindexing}
+        onConfirm={() => void handleForceReindex(true)}
+      />
 
       <ReindexBlockedDialog
         open={isReindexBlockedOpen}

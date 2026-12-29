@@ -2,45 +2,26 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge } from '@radix-ui/themes';
-import type { BadgeProps } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import type { Tone } from '@/app/components/ui/design-config';
 
 export type UserStatus = 'Active' | 'Inactive' | 'Pending' | 'Expired' | 'Deactivated' | 'Blocked';
 
-/**
- * Map status to Radix Badge color.
- *
- * | Status       | Color   |
- * |-------------|---------|
- * | Active       | jade    |
- * | Inactive     | gray    |
- * | Pending      | amber   |
- * | Expired      | red     |
- * | Deactivated  | gray    |
- * | Blocked      | red     |
- */
-const STATUS_COLOR_MAP: Record<UserStatus, BadgeProps['color']> = {
-  Active: 'jade',
-  Inactive: 'gray',
-  Pending: 'amber',
-  Expired: 'red',
-  Deactivated: 'gray',
-  Blocked: 'red',
+const STATUS_TONE: Record<UserStatus, Tone> = {
+  Active: 'success',
+  Inactive: 'neutral',
+  Pending: 'warning',
+  Expired: 'danger',
+  Deactivated: 'neutral',
+  Blocked: 'danger',
 };
 
 export interface StatusBadgeProps {
-  /** User status value */
   status: UserStatus;
 }
 
-/**
- * StatusBadge — color-coded status badge for the Users table.
- */
+/** A person's standing in the workspace, for the people tables. */
 export function StatusBadge({ status }: StatusBadgeProps) {
   const { t } = useTranslation();
-  return (
-    <Badge variant="soft" color={STATUS_COLOR_MAP[status] ?? 'gray'} size="1">
-      {t(`workspace.users.statuses.${status.toLowerCase()}`)}
-    </Badge>
-  );
+  return <Badge tone={STATUS_TONE[status] ?? 'neutral'}>{t(`workspace.users.statuses.${status.toLowerCase()}`)}</Badge>;
 }

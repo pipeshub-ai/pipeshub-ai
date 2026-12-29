@@ -3,8 +3,10 @@
 import { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Callout, Flex, IconButton, Switch, Text, TextField } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Box, Flex, Switch, Text, TextField } from '@radix-ui/themes';
+import { Notice } from '@/app/components/ui/notice';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
 import { SettingsRow } from '../../../components';
 import {
   ARGUMENT_NAME_PATTERN,
@@ -102,9 +104,7 @@ function ArgumentRow({
         {t('workspace.skills.command.argRequired')}
       </Text>
       {!readOnly ? (
-        <IconButton size="1" variant="ghost" color="gray" aria-label={t('workspace.skills.command.removeArgument')} onClick={onRemove}>
-          <MaterialIcon name="close" size={14} />
-        </IconButton>
+        <IconButton icon="close" aria-label={t('workspace.skills.command.removeArgument')} onClick={onRemove} />
       ) : null}
       </Flex>
     </Box>
@@ -211,16 +211,15 @@ export function SkillCommandTab({
             {!readOnly ? (
               <Box>
                 <Button
-                  size="1"
-                  variant="soft"
-                  color="gray"
+                  intent="secondary"
+                  size="sm"
+                  icon="add"
                   onClick={() => {
                     setArgNameLeft(false);
                     setArgs([...skill.arguments, { name: '' }]);
                   }}
                   disabled={skill.arguments.length >= 20}
                 >
-                  <MaterialIcon name="add" size={14} />
                   {t('workspace.skills.command.addArgument')}
                 </Button>
               </Box>
@@ -258,8 +257,8 @@ export function SkillCommandTab({
               style={{
                 padding: 'var(--space-2)',
                 borderRadius: 'var(--radius-2)',
-                backgroundColor: 'var(--slate-2)',
-                border: '1px solid var(--slate-a4)',
+                backgroundColor: 'var(--surface-subtle)',
+                border: '1px solid var(--border-subtle)',
                 maxHeight: 200,
                 overflowY: 'auto',
               }}
@@ -271,8 +270,7 @@ export function SkillCommandTab({
           </Flex>
 
           <Flex align="center" gap="2">
-            <Button size="2" variant="soft" onClick={tryIt} disabled={!saved || problem !== null} data-testid="skill-command-try">
-              <MaterialIcon name="play_arrow" size={16} />
+            <Button intent="accent" icon="play_arrow" onClick={tryIt} disabled={!saved || problem !== null} data-testid="skill-command-try">
               {t('workspace.skills.command.tryIt')}
             </Button>
             {!saved ? <Text size="1" color="gray">{t('workspace.skills.command.saveFirst')}</Text> : null}
@@ -315,22 +313,23 @@ export function ShadowedCommandsNotice({ skills }: { skills: ReadonlyArray<Pick<
     }
   };
   return (
-    <Callout.Root color="amber" size="1" role="status" data-testid="shadowed-commands-notice" style={{ margin: 'var(--space-3) var(--space-4) 0' }}>
-      <Callout.Icon>
-        <MaterialIcon name="info" size={16} />
-      </Callout.Icon>
-      <Flex direction="column" gap="1">
-        <Text size="2" weight="medium">{t('workspace.skills.command.shadowedTitle')}</Text>
-        <Text size="1">{t('workspace.skills.command.shadowedBody')}</Text>
-        <Text size="1" style={{ fontFamily: 'monospace' }}>
-          {names.map((n) => `/${n}`).join('  ')}
-        </Text>
-        <Box>
-          <Button size="1" variant="soft" color="gray" onClick={dismiss}>
-            {t('workspace.skills.command.shadowedDismiss')}
-          </Button>
-        </Box>
-      </Flex>
-    </Callout.Root>
+    <Notice
+      tone="warning"
+      icon="info"
+      role="status"
+      data-testid="shadowed-commands-notice"
+      style={{ margin: 'var(--space-3) var(--space-4) 0' }}
+      title={t('workspace.skills.command.shadowedTitle')}
+      action={
+        <Button intent="secondary" size="sm" onClick={dismiss}>
+          {t('workspace.skills.command.shadowedDismiss')}
+        </Button>
+      }
+    >
+      {t('workspace.skills.command.shadowedBody')}
+      <Text as="div" size="1" mt="1" style={{ fontFamily: 'monospace' }}>
+        {names.map((n) => `/${n}`).join('  ')}
+      </Text>
+    </Notice>
   );
 }

@@ -3,7 +3,8 @@
 import React from 'react';
 import { Box, Flex, Grid } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { pagePaddingX } from '@/app/components/ui/responsive';
+import { Card } from '@/app/components/ui/card';
+import { PAGE_INSET } from '@/app/components/ui/responsive';
 
 /**
  * Shimmer placeholders for pages that load data before showing it. They mirror the shape of
@@ -88,55 +89,14 @@ export function TextLine({ width, lh, delay = 0 }: { width: string | number; lh:
   );
 }
 
-export type CatalogCardVariant = 'catalog' | 'skill' | 'mcp' | 'oauth';
-
-const CARD_FRAME: React.CSSProperties = {
-  width: '100%',
-  padding: 12,
-  backgroundColor: 'var(--olive-2)',
-  border: '1px solid var(--olive-3)',
-  borderRadius: 'var(--radius-1)',
-};
-
-/**
- * One catalog card as the real ones are laid out (measured at 1440px):
- * - `catalog` (connectors, actions): 32px icon tile, name, two lines of description, 32px button; 190px tall.
- * - `skill`: 48px header row (icon, status toggle), name, two small lines, version line, button; 230px tall.
- * - `mcp`: icon beside the name, two small lines, a right-aligned button; 142px tall.
- */
-function CatalogCardSkeleton({ variant, i }: { variant: CatalogCardVariant; i: number }) {
+/** One OAuth app card as the real one is laid out: icon tile, name, description, date, scope badge, button. */
+function OauthCardSkeleton({ i }: { i: number }) {
   const d = i * 70;
-  if (variant === 'skill') {
-    return (
-      <Flex direction="column" gap="6" style={CARD_FRAME}>
+  return (
+    <Card padding="sm">
+      <Flex direction="column" gap="4">
         <Flex direction="column" gap="3">
-          <Flex align="center" justify="between" style={{ height: 48 }}>
-            <ShimmerBar width={32} height={32} radius="var(--radius-1)" delay={d} />
-            <Flex align="center" gap="2">
-              <ShimmerBar width={52} height={12} delay={d + 30} />
-              <ShimmerBar width={28} height={16} radius="999px" delay={d + 60} />
-            </Flex>
-          </Flex>
-          <Flex direction="column" gap="1">
-            <TextLine width="62%" lh={20} delay={d + 40} />
-            <Box>
-              <TextLine width="94%" lh={16} delay={d + 70} />
-              <TextLine width="70%" lh={16} delay={d + 90} />
-            </Box>
-            <Box style={{ marginTop: 4 }}>
-              <TextLine width="48%" lh={16} delay={d + 110} />
-            </Box>
-          </Flex>
-        </Flex>
-        <ShimmerBar width="100%" height={32} radius="var(--radius-2)" delay={d + 130} />
-      </Flex>
-    );
-  }
-  if (variant === 'oauth') {
-    return (
-      <Flex direction="column" style={{ ...CARD_FRAME, gap: 24 }}>
-        <Flex direction="column" gap="3">
-          <ShimmerBar width={32} height={32} radius="var(--radius-1)" delay={d} />
+          <ShimmerBar width={32} height={32} radius="var(--radius-2)" delay={d} />
           <Flex direction="column" gap="2">
             <Box>
               <TextLine width="46%" lh={20} delay={d + 40} />
@@ -149,84 +109,32 @@ function CatalogCardSkeleton({ variant, i }: { variant: CatalogCardVariant; i: n
         </Flex>
         <ShimmerBar width="100%" height={32} radius="var(--radius-2)" delay={d + 150} />
       </Flex>
-    );
-  }
-  if (variant === 'mcp') {
-    return (
-      <Flex direction="column" gap="3" style={CARD_FRAME}>
-        <Flex direction="column" gap="2">
-          <Flex align="center" gap="2">
-            <ShimmerBar width={32} height={32} radius="var(--radius-1)" delay={d} />
-            <Box style={{ flex: 1 }}>
-              <TextLine width="48%" lh={20} delay={d + 40} />
-            </Box>
-          </Flex>
-          <Box>
-            <TextLine width="94%" lh={16} delay={d + 70} />
-            <TextLine width="62%" lh={16} delay={d + 90} />
-          </Box>
-        </Flex>
-        <Flex justify="end">
-          <ShimmerBar width={91} height={32} radius="var(--radius-2)" delay={d + 120} />
-        </Flex>
-      </Flex>
-    );
-  }
-  return (
-    <Flex direction="column" style={{ ...CARD_FRAME, gap: 24 }}>
-      <Flex direction="column" gap="3">
-        <ShimmerBar width={32} height={32} radius="var(--radius-1)" delay={d} />
-        <Flex direction="column" gap="1">
-          <TextLine width="42%" lh={20} delay={d + 40} />
-          <Box>
-            <TextLine width="94%" lh={20} delay={d + 70} />
-            <TextLine width="66%" lh={20} delay={d + 90} />
-          </Box>
-        </Flex>
-      </Flex>
-      <ShimmerBar width="100%" height={32} radius="var(--radius-2)" delay={d + 120} />
-    </Flex>
+    </Card>
   );
 }
 
-/** A grid of catalog cards sized like the real ones. `count` should fill about a screen. */
+/** A grid of cards sized like the real ones. `count` should fill about a screen. */
 export function CardGridSkeleton({
   count = 12,
-  variant = 'catalog',
   columns = { initial: '1', sm: '2', md: '3', lg: '3' },
-  minCardWidth,
-  gap = '4',
   label,
 }: {
   count?: number;
-  variant?: CatalogCardVariant;
+  /** The one card it draws. */
+  variant?: 'oauth';
   columns?: GridColumns;
-  /** Use an auto-fill grid with this minimum card width (px) instead of `columns`. */
-  minCardWidth?: number;
-  gap?: React.ComponentProps<typeof Grid>['gap'];
   label?: string;
 }) {
   return (
-    <Grid
-      role="status"
-      aria-busy="true"
-      columns={minCardWidth ? undefined : columns}
-      gap={gap}
-      style={{
-        width: '100%',
-        position: 'relative',
-        ...(minCardWidth
-          ? { gridTemplateColumns: `repeat(auto-fill, minmax(min(${minCardWidth}px, 100%), 1fr))` }
-          : null),
-      }}
-    >
+    <Grid role="status" aria-busy="true" columns={columns} gap="4" style={{ width: '100%', position: 'relative' }}>
       <SrLabel label={label} />
       {Array.from({ length: count }).map((_, i) => (
-        <CatalogCardSkeleton key={i} variant={variant} i={i} />
+        <OauthCardSkeleton key={i} i={i} />
       ))}
     </Grid>
   );
 }
+
 /** The instance cards on a connector's page: header row, a few label/value rows, an action row. */
 export function InstanceCardsSkeleton({ count = 2, label }: { count?: number; label?: string }) {
   return (
@@ -243,31 +151,21 @@ export function InstanceCardsSkeleton({ count = 2, label }: { count?: number; la
     >
       <SrLabel label={label} />
       {Array.from({ length: count }).map((_, i) => (
-        <Flex
-          key={i}
-          direction="column"
-          gap="4"
-          style={{
-            padding: 16,
-            backgroundColor: 'var(--gray-2)',
-            border: '1px solid var(--gray-3)',
-            borderRadius: 'var(--radius-4)',
-          }}
-        >
+        <Card key={i} surface="subtle" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
           <Flex align="center" gap="2">
             <ShimmerBar width={32} height={32} radius="var(--radius-2)" delay={i * 100} />
             <ShimmerBar width="35%" height={16} delay={i * 100 + 40} />
             <Box style={{ flex: 1 }} />
             <ShimmerBar width={32} height={32} radius="var(--radius-2)" delay={i * 100 + 80} />
           </Flex>
-          <Box style={{ height: 1, backgroundColor: 'var(--gray-a3)' }} />
+          <Box style={{ height: 1, backgroundColor: 'var(--fill-ghost-hover)' }} />
           {[0.28, 0.34, 0.3, 0.22].map((labelWidth, r) => (
             <Flex key={r} align="center" gap="4">
               <ShimmerBar width={`${labelWidth * 100}%`} height={12} delay={i * 100 + r * 60} />
               <ShimmerBar width="30%" height={14} delay={i * 100 + r * 60 + 30} />
             </Flex>
           ))}
-        </Flex>
+        </Card>
       ))}
     </Box>
   );
@@ -330,7 +228,7 @@ export function ListTableSkeleton({
       style={{
         width: '100%',
         position: 'relative',
-        border: '1px solid var(--olive-3)',
+        border: '1px solid var(--border-subtle)',
         borderRadius: 'var(--radius-3)',
         overflow: 'hidden',
       }}
@@ -340,8 +238,8 @@ export function ListTableSkeleton({
         align="center"
         style={{
           padding: 'var(--space-3) var(--space-4)',
-          backgroundColor: 'var(--olive-2)',
-          borderBottom: '1px solid var(--olive-3)',
+          backgroundColor: 'var(--surface-subtle)',
+          borderBottom: '1px solid var(--border-subtle)',
         }}
       >
         {flex.map((f, c) => (
@@ -357,7 +255,7 @@ export function ListTableSkeleton({
           align="center"
           style={{
             padding: 'var(--space-3) var(--space-4)',
-            borderBottom: r === rows - 1 ? undefined : '1px solid var(--olive-3)',
+            borderBottom: r === rows - 1 ? undefined : '1px solid var(--border-subtle)',
           }}
         >
           {flex.map((f, c) => (
@@ -424,7 +322,7 @@ export function SettingsPageSkeleton({
       gap="5"
       style={{
         width: '100%',
-        padding: `var(--space-6) ${pagePaddingX(100)}`,
+        padding: `var(--space-6) ${PAGE_INSET}`,
         boxSizing: 'border-box',
         position: 'relative',
         ...style,
@@ -444,8 +342,8 @@ export function SettingsPageSkeleton({
           gap="4"
           style={{
             padding: 16,
-            backgroundColor: 'var(--olive-2)',
-            border: '1px solid var(--olive-3)',
+            backgroundColor: 'var(--surface-subtle)',
+            border: '1px solid var(--border-subtle)',
             borderRadius: 'var(--radius-2)',
           }}
         >

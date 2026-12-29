@@ -2,7 +2,8 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Callout, Flex } from '@radix-ui/themes';
+import { Flex } from '@radix-ui/themes';
+import { Notice } from '@/app/components/ui/notice';
 import { ConnectorConfigureExtras } from '@/config';
 import { useConnectorsStore } from '../../store';
 import { InstanceHeader } from './instance-header';
@@ -40,11 +41,7 @@ export function ConfigureTab({ readOnly = false }: { readOnly?: boolean }) {
   return (
     <Flex direction="column" gap="5" style={{ padding: 'var(--space-1) 0' }}>
       {readOnly && (
-        <Callout.Root color="blue" variant="surface" size="1">
-          <Callout.Text size="1" style={{ color: 'var(--slate-11)' }}>
-            {t('workspace.connectors.configTab.localFsDesktopOnlyBanner')}
-          </Callout.Text>
-        </Callout.Root>
+        <Notice>{t('workspace.connectors.configTab.localFsDesktopOnlyBanner')}</Notice>
       )}
 
       {/* ── A. Instance Header ── */}

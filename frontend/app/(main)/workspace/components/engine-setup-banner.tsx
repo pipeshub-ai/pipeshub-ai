@@ -2,8 +2,10 @@
 
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Flex, IconButton, Text } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Box, Flex } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Notice } from '@/app/components/ui/notice';
+import { PAGE_INSET } from '@/app/components/ui/responsive';
 import { Link } from '@/lib/navigation';
 import { selectAgentHarnessOn, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { selectIsAdmin, selectIsProfileInitialized, useUserStore } from '@/lib/store/user-store';
@@ -18,14 +20,6 @@ import {
   writeDismissed,
 } from '../ai-accounts/engine-setup';
 import type { CodingEngineView, SetupCheckId } from '../ai-accounts/types';
-
-const lineStyle = (hue: 'amber' | 'accent'): React.CSSProperties => ({
-  backgroundColor: hue === 'amber' ? 'var(--amber-a2)' : 'var(--accent-a2)',
-  border: `1px solid ${hue === 'amber' ? 'var(--amber-a5)' : 'var(--accent-a5)'}`,
-  borderRadius: 'var(--radius-2)',
-  padding: 'var(--space-2) var(--space-3)',
-  minHeight: 44,
-});
 
 /**
  * For org admins while the harness is on (ADR-OPS-08): one line when no coding engine is ready, linking to the setup
@@ -79,33 +73,26 @@ export function EngineSetupBanner() {
   };
 
   return (
-    <Box style={{ padding: 'var(--space-4) var(--space-6) 0' }}>
+    <Box style={{ padding: `var(--space-4) ${PAGE_INSET} 0` }}>
       <Flex direction="column" gap="2">
         {notReady && (
-          <Flex align="center" justify="between" gap="3" role="status" data-testid="engine-setup-banner" style={lineStyle('accent')}>
-            <Flex align="center" gap="2" wrap="wrap" style={{ minWidth: 0 }}>
-              <MaterialIcon name="build" size={16} color="var(--accent-11)" />
-              <Text size="2">{t('aiAccounts.codingEngine.banner.notReady')}</Text>
-              <Link href={`${AI_SETTINGS_PAGE}#engine-setup`} style={{ color: 'var(--accent-11)', fontSize: 'var(--font-size-2)' }}>
-                {t('aiAccounts.codingEngine.banner.openChecklist')}
-              </Link>
-            </Flex>
-            <IconButton
-              variant="ghost"
-              size="1"
-              color="gray"
-              onClick={dismiss}
-              aria-label={t('aiAccounts.codingEngine.banner.dismiss')}
-            >
-              <MaterialIcon name="close" size={16} />
-            </IconButton>
-          </Flex>
+          <Notice
+            tone="accent"
+            icon="build"
+            role="status"
+            data-testid="engine-setup-banner"
+            action={<IconButton icon="close" onClick={dismiss} aria-label={t('aiAccounts.codingEngine.banner.dismiss')} />}
+          >
+            {t('aiAccounts.codingEngine.banner.notReady')}{' '}
+            <Link href={`${AI_SETTINGS_PAGE}#engine-setup`} style={{ color: 'var(--accent-11)', fontWeight: 500 }}>
+              {t('aiAccounts.codingEngine.banner.openChecklist')}
+            </Link>
+          </Notice>
         )}
         {view.withoutGvisor && (
-          <Flex align="center" gap="2" role="status" data-testid="engine-weaker-isolation" style={lineStyle('amber')}>
-            <MaterialIcon name="warning" size={16} color="var(--amber-11)" />
-            <Text size="2">{t('aiAccounts.codingEngine.isolation.weaker')}</Text>
-          </Flex>
+          <Notice tone="warning" role="status" data-testid="engine-weaker-isolation">
+            {t('aiAccounts.codingEngine.isolation.weaker')}
+          </Notice>
         )}
       </Flex>
     </Box>

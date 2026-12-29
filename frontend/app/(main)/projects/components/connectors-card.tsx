@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { KnowledgeTreeRoot } from '@/chat/components/chat-panel/expansion-panels/connectors-collections/knowledge-tree';
 import { ChatApi, type KnowledgeBaseForChat } from '@/chat/api';
@@ -10,6 +11,7 @@ import type { AppliedFilterNode, AppliedFilters, ChatKnowledgeFilters } from '@/
 import { HIDDEN_NODE_TYPE, type ProjectKnowledgeScope } from '@/chat/project-types';
 import { CONNECTOR_ICONS } from '@/app/components/ui/ConnectorIcon';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
+import { Notice } from '@/app/components/ui/notice';
 
 const CONNECTORS_PAGE_LIMIT = 100;
 const CONNECTORS_MAX_PAGES = 10;
@@ -90,6 +92,7 @@ export function ConnectorsCard({ knowledgeScope, appliedFilters, canEdit, onChan
   const [connectors, setConnectors] = useState<ConnectorRow[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -133,7 +136,7 @@ export function ConnectorsCard({ knowledgeScope, appliedFilters, canEdit, onChan
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [reloadKey]);
 
   const metaCache = useChatStore((s) => s.collectionMetaCache);
   const shownName = useShownName();
@@ -250,16 +253,24 @@ export function ConnectorsCard({ knowledgeScope, appliedFilters, canEdit, onChan
   if (isLoading) return <ListSkeleton variant="menu-row" count={3} />;
   if (loadError) {
     return (
-      <Text size="2" style={{ color: 'var(--red-11)' }}>
+      <Notice
+        tone="danger"
+        role="alert"
+        action={
+          <Button intent="secondary" size="sm" onClick={() => setReloadKey((key) => key + 1)}>
+            {t('common.retry')}
+          </Button>
+        }
+      >
         {t('chat.projects.workspace.failedToLoadConnectors', {
           defaultValue: 'Failed to load connectors',
         })}
-      </Text>
+      </Notice>
     );
   }
   if (connectors.length === 0 && savedNodes.length === 0) {
     return (
-      <Text size="2" style={{ color: 'var(--slate-11)' }}>
+      <Text size="2" style={{ color: 'var(--text-secondary)' }}>
         {t('chat.projects.workspace.noConnectorsAvailable', {
           defaultValue: 'No connectors to add yet.',
         })}
@@ -269,7 +280,7 @@ export function ConnectorsCard({ knowledgeScope, appliedFilters, canEdit, onChan
 
   return (
     <Flex direction="column" gap="1">
-      <Text size="1" style={{ color: 'var(--slate-11)', marginBottom: 'var(--space-1)' }}>
+      <Text size="1" style={{ color: 'var(--text-secondary)', marginBottom: 'var(--space-1)' }}>
         {t('chat.projects.workspace.connectorsSubtitle', {
           defaultValue: 'Chats in this project search only these connectors.',
         })}
@@ -279,6 +290,7 @@ export function ConnectorsCard({ knowledgeScope, appliedFilters, canEdit, onChan
       <Flex
         direction="column"
         gap="1"
+        className="enter-fade"
         style={{
           minHeight: 160,
           maxHeight: 360,

@@ -2,21 +2,17 @@
 
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Flex, Text, IconButton, Avatar, Switch, Tooltip } from '@radix-ui/themes';
+import { Avatar, Box, Flex, Separator, Switch, Text, Tooltip } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Card } from '@/app/components/ui/card';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { IconTile } from '@/app/components/ui/icon-tile';
 import { Spinner } from '@/app/components/ui/spinner';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ConnectorIcon } from '@/app/components/ui';
 import { formatRelativeTime, shortUserName } from '@/lib/utils/formatters';
 import { useUserDirectoryEntry } from '@/lib/hooks/use-user-directory-entry';
 import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
-import {
-  InfoRow,
-  DotSeparator,
-  ConnectButton,
-  SyncButton,
-  FullSyncButton,
-  isSyncRunning,
-} from './primitives';
+import { InfoRow, SyncButton, FullSyncButton, isSyncRunning } from './primitives';
 import { InlineEditableName } from '../inline-editable-name';
 import { ConnectorLicenseBadge } from '@/app/components/license-notices/connector-license-badge';
 import { DeletionProgress } from './deletion-progress';
@@ -34,7 +30,6 @@ import { CONNECTOR_INSTANCE_STATUS } from '../../constants';
 import { usePollInstanceWhileSyncing } from '../../utils/use-poll-instance-while-syncing';
 import { useConnectorsStore } from '../../store';
 import type { ConnectorInstance, ConnectorConfig } from '../../types';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { PermissionLockIcon, useUserPermission } from '@/config';
 
 // ========================================
@@ -71,7 +66,6 @@ export function InstanceCard({
   isRefreshing = false,
   renderExtraActions,
 }: InstanceCardProps) {
-  const isMobile = useIsMobile();
   const { t } = useTranslation();
   const [syncToggleBusy, setSyncToggleBusy] = useState(false);
   const [disableConfirmOpen, setDisableConfirmOpen] = useState(false);
@@ -190,32 +184,12 @@ export function InstanceCard({
   );
 
   return (
-    <Flex
-      direction="column"
-      style={{
-        backgroundColor: 'var(--gray-2)',
-        border: '1px solid var(--gray-3)',
-        borderRadius: 'var(--radius-4)',
-        overflow: 'hidden',
-      }}
-    >
-      <Flex direction="column" gap="4" style={{ padding: 16 }}>
+    <Card padding="none" surface="subtle" style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      <Flex direction="column" gap="3" p="4">
         <Flex align="center" gap="2" style={{ width: '100%' }}>
-          <Flex
-            align="center"
-            justify="center"
-            style={{
-              width: 32,
-              height: 32,
-              padding: 8,
-              backgroundColor: 'var(--gray-a2)',
-              borderRadius: 'var(--radius-2)',
-              flexShrink: 0,
-              overflow: 'hidden',
-            }}
-          >
-            <ConnectorIcon type={instance.type} size={16} />
-          </Flex>
+          <IconTile>
+            <ConnectorIcon type={instance.type} size={18} />
+          </IconTile>
 
           <InlineEditableName
             connectorId={instance._key}
@@ -242,146 +216,79 @@ export function InstanceCard({
           )}
 
           {onRefresh ? withRemovingReason(
-            <IconButton className="touch-hit"
-              variant="outline"
-              color="gray"
-              size="1"
+            <IconButton
+              icon="refresh"
+              tooltip={!removing}
               aria-label={t('workspace.connectors.refreshInstance')}
               aria-describedby={removing ? removingReasonId : undefined}
-              disabled={isRefreshing || removing}
-              onClick={() => {
-                if (!isRefreshing) void onRefresh();
-              }}
-              style={{
-                cursor: isRefreshing ? 'wait' : 'pointer',
-                borderRadius: 'var(--radius-2)',
-                width: 32,
-                height: 32,
-                flexShrink: 0,
-              }}
-            >
-              <span
-                style={{
-                  display: 'inline-flex',
-                  animation: isRefreshing ? 'spin 0.8s linear infinite' : undefined,
-                }}
-              >
-                <MaterialIcon name="refresh" size={18} color={removing ? 'var(--gray-a8)' : 'var(--gray-11)'} />
-              </span>
-            </IconButton>
+              disabled={removing}
+              loading={isRefreshing}
+              onClick={() => void onRefresh()}
+            />
           ) : null}
 
           {renderExtraActions?.(instance)}
 
           {withRemovingReason(
             <IconButton
-              className="touch-hit"
-              variant="outline"
-              color="gray"
-              size="1"
+              icon="chevron_right"
+              tooltip={!removing}
               aria-label={t('workspace.skills.cta.manage')}
               aria-describedby={removing ? removingReasonId : undefined}
               disabled={removing}
               onClick={() => onChevronClick?.(instance)}
-              style={{ cursor: removing ? 'default' : 'pointer', borderRadius: 'var(--radius-2)', width: 32, height: 32, flexShrink: 0 }}
-            >
-              <MaterialIcon name="chevron_right" size={18} color={removing ? 'var(--gray-a8)' : 'var(--gray-11)'} />
-            </IconButton>
+            />
           )}
         </Flex>
 
-        <div style={{ height: 1, backgroundColor: 'var(--gray-a3)' }} />
+        <Separator size="4" />
 
         <InstanceSetupStatusRow instance={instance} config={config} />
 
-        {syncStrategy ? (
-          <Flex direction={isMobile ? 'column' : 'row'} align={isMobile ? 'start' : 'center'} gap={isMobile ? '1' : '4'}>
-            <Text
-              size="1"
-              weight="medium"
-              style={{ color: 'var(--gray-11)', width: isMobile ? 'auto' : 164, flexShrink: 0, lineHeight: '16px' }}
-            >
-              {t('workspace.connectors.instanceCard.syncStrategy')}
-            </Text>
-            <Flex align="center" gap="3">
-              <Text size="2" style={{ color: 'var(--gray-12)' }}>
+        <InfoRow label={t('workspace.connectors.instanceCard.syncStrategy')}>
+          {syncStrategy ? (
+            <Flex align="center" gap="2" wrap="wrap">
+              <Text size="2" style={{ color: 'var(--text-primary)' }}>
                 {syncStrategy}
               </Text>
               {syncInterval && (
-                <>
-                  <DotSeparator />
-                  <Text size="2" style={{ color: 'var(--gray-11)' }}>
-                    {syncInterval}
-                  </Text>
-                </>
+                <Text size="2" style={{ color: 'var(--text-secondary)' }}>
+                  {syncInterval}
+                </Text>
               )}
             </Flex>
-          </Flex>
-        ) : (
-          <InfoRow label={t('workspace.connectors.instanceCard.syncStrategy')} value="—" />
-        )}
+          ) : (
+            '—'
+          )}
+        </InfoRow>
 
-        {enabledByName ? (
-          <Flex direction={isMobile ? 'column' : 'row'} align={isMobile ? 'start' : 'center'} gap={isMobile ? '1' : '4'}>
-            <Text
-              size="1"
-              weight="medium"
-              style={{ color: 'var(--gray-11)', width: isMobile ? 'auto' : 164, flexShrink: 0, lineHeight: '16px' }}
-            >
-              {t('workspace.connectors.settingsTab.enabledBy')}
-            </Text>
-            <Flex align="center" gap="3">
-              <Flex align="center" gap="2">
-                <Avatar
-                  size="1"
-                  radius="small"
-                  src={enabledByAvatar}
-                  fallback={enabledByName?.[0] ?? '?'}
-                  style={{ width: 24, height: 24 }}
-                />
-                <Text size="2" style={{ color: 'var(--gray-12)' }}>
-                  {enabledByName}
-                </Text>
-              </Flex>
+        <InfoRow label={t('workspace.connectors.settingsTab.enabledBy')}>
+          {enabledByName ? (
+            <Flex align="center" gap="2" style={{ minWidth: 0 }}>
+              <Avatar size="1" radius="full" src={enabledByAvatar} fallback={enabledByName[0] ?? '?'} />
+              <Text size="2" truncate style={{ color: 'var(--text-primary)' }}>
+                {enabledByName}
+              </Text>
             </Flex>
-          </Flex>
-        ) : (
-          <InfoRow label={t('workspace.connectors.settingsTab.enabledBy')} value="—" />
-        )}
+          ) : (
+            '—'
+          )}
+        </InfoRow>
 
         {progress ? (
-          <Flex direction={isMobile ? 'column' : 'row'} align={isMobile ? 'start' : 'center'} gap={isMobile ? '1' : '4'}>
-            <Text
-              size="1"
-              weight="medium"
-              style={{ color: 'var(--gray-11)', width: isMobile ? 'auto' : 164, flexShrink: 0, lineHeight: '16px' }}
-            >
-              {t('workspace.connectors.progress.label')}
-            </Text>
-            <Box style={{ flex: 1, minWidth: 0, width: isMobile ? '100%' : undefined }}>
+          <InfoRow label={t('workspace.connectors.progress.label')}>
+            <Box flexGrow="1" minWidth="0" width={{ initial: '100%', sm: 'auto' }}>
               <ConnectorProgressLine view={progress} source={instance.name?.trim() || instance.type} />
             </Box>
-          </Flex>
+          </InfoRow>
         ) : (
-          <InfoRow label={t('workspace.connectors.instanceCard.lastSynced')} value={lastSynced} />
+          <InfoRow label={t('workspace.connectors.instanceCard.lastSynced')}>{lastSynced}</InfoRow>
         )}
 
         {instance.status === CONNECTOR_INSTANCE_STATUS.DELETING && <DeletionProgress instance={instance} />}
 
         {instance._key && instance.supportsSync && (
-          <Flex direction={isMobile ? 'column' : 'row'} align={isMobile ? 'start' : 'center'} gap={isMobile ? '1' : '4'} style={{ marginTop: 2 }}>
-            <Text
-              size="1"
-              weight="medium"
-              style={{
-                color: 'var(--gray-11)',
-                width: isMobile ? 'auto' : 164,
-                flexShrink: 0,
-                lineHeight: '16px',
-              }}
-            >
-              {t('workspace.connectors.instanceCard.syncEnabled')}
-            </Text>
+          <InfoRow label={t('workspace.connectors.instanceCard.syncEnabled')}>
             <Flex align="center" gap="1">
               {syncToggleHelp && syncSwitchDisabled ? (
                 <Tooltip content={syncToggleHelp} side="top">
@@ -403,16 +310,16 @@ export function InstanceCard({
                 // The toast announces the change; this is the visible cue on the card itself.
                 <Flex align="center" gap="1" style={{ marginLeft: 'var(--space-1)' }}>
                   <span aria-hidden="true" style={{ display: 'inline-flex' }}>
-                    <Spinner size={12} color="var(--gray-11)" />
+                    <Spinner size={12} color="var(--text-secondary)" />
                   </span>
-                  <Text size="1" style={{ color: 'var(--gray-11)', whiteSpace: 'nowrap' }}>
+                  <Text size="1" style={{ color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
                     {syncToggleLabel}
                   </Text>
                 </Flex>
               )}
               {!canManageConnectorSync && <PermissionLockIcon />}
             </Flex>
-          </Flex>
+          </InfoRow>
         )}
 
         <ConfirmationDialog
@@ -440,11 +347,8 @@ export function InstanceCard({
             wrap="wrap"
             gap="2"
             align="center"
-            style={{
-              marginTop: 4,
-              paddingTop: 12,
-              borderTop: '1px solid var(--gray-a3)',
-            }}
+            pt="3"
+            style={{ borderTop: '1px solid var(--border-subtle)' }}
           >
             <SyncButton
               connectorId={instance._key}
@@ -466,19 +370,24 @@ export function InstanceCard({
         <Flex
           align="center"
           justify="between"
-          style={{ padding: 'var(--space-3) var(--space-4)', borderTop: '1px solid var(--gray-a4)', backgroundColor: 'var(--gray-a2)' }}
+          gap="3"
+          px="4"
+          py="3"
+          style={{ borderTop: '1px solid var(--border-subtle)', backgroundColor: 'var(--fill-muted)' }}
         >
-          <Flex direction="column" gap="1">
-            <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+          <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
+            <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
               {t('workspace.connectors.instanceCard.authBannerTitle')}
             </Text>
-            <Text size="1" style={{ color: 'var(--gray-11)' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
               {t('workspace.connectors.instanceCard.authBannerDescription')}
             </Text>
           </Flex>
-          <ConnectButton onClick={() => onManage?.(instance)} />
+          <Button type="button" size="sm" onClick={() => onManage?.(instance)} style={{ flexShrink: 0 }}>
+            Connect
+          </Button>
         </Flex>
       )}
-    </Flex>
+    </Card>
   );
 }

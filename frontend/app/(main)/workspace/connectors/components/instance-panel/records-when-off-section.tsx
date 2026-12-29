@@ -64,7 +64,7 @@ export function RecordsWhenOffSection({ instance }: { instance: ConnectorInstanc
 
   return (
     <Flex direction="column" gap="3">
-      <Text size="2" id={`${uid}-help`} style={{ color: 'var(--gray-11)' }}>
+      <Text size="2" id={`${uid}-help`} style={{ color: 'var(--text-secondary)' }}>
         {k('intro')}
       </Text>
       <RadioGroup.Root
@@ -82,8 +82,8 @@ export function RecordsWhenOffSection({ instance }: { instance: ConnectorInstanc
               <Flex gap="2" align="start">
                 <RadioGroup.Item value={choice} aria-describedby={`${uid}-${choice}`} />
                 <Flex direction="column" gap="1">
-                  <Text weight="medium" style={{ color: 'var(--gray-12)' }}>{k(`${choice}.label`)}</Text>
-                  <Text id={`${uid}-${choice}`} style={{ color: 'var(--gray-11)' }}>
+                  <Text weight="medium" style={{ color: 'var(--text-primary)' }}>{k(`${choice}.label`)}</Text>
+                  <Text id={`${uid}-${choice}`} style={{ color: 'var(--text-secondary)' }}>
                     {k(`${choice}.description`, { source: instance.type })}
                   </Text>
                 </Flex>
@@ -93,7 +93,7 @@ export function RecordsWhenOffSection({ instance }: { instance: ConnectorInstanc
         </Flex>
       </RadioGroup.Root>
       {!canEdit && (
-        <Text size="1" style={{ color: 'var(--gray-11)' }}>{k('adminOnly')}</Text>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>{k('adminOnly')}</Text>
       )}
       {failure && (
         <Text size="2" color="red" role="alert">{failure}</Text>

@@ -1,9 +1,13 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Box, Button, Flex, IconButton, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Fold } from '@/app/components/ui/fold';
+import { Notice } from '@/app/components/ui/notice';
+import { PAGE_INSET } from '@/app/components/ui/responsive';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { BetaBadge } from '@/app/components/ui/beta-badge';
@@ -38,6 +42,7 @@ export function DurableDefaultNotice() {
   const [unanswered, setUnanswered] = useState(false);
   const [sending, setSending] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [open, setOpen] = useState(false);
 
   useEffect(() => {
     if (!ready || isAdmin !== true || !orgOff || dismissedHere()) return;
@@ -75,58 +80,62 @@ export function DurableDefaultNotice() {
   };
 
   return (
-    <Box style={{ padding: 'var(--space-4) var(--space-6) 0' }}>
-      <Flex
+    <Box style={{ padding: `var(--space-4) ${PAGE_INSET} 0` }}>
+      <Notice
+        tone="accent"
+        icon="science"
         role="region"
         aria-labelledby="durable-default-notice-title"
         data-testid="durable-default-notice"
-        direction="column"
-        gap="2"
-        style={{
-          backgroundColor: 'var(--accent-a2)',
-          border: '1px solid var(--accent-a5)',
-          borderRadius: 'var(--radius-2)',
-          padding: 'var(--space-4)',
-        }}
       >
-        <Flex align="start" justify="between" gap="3">
-          <Flex align="center" gap="2">
-            <MaterialIcon name="science" size={18} color="var(--accent-11)" />
-            <Text id="durable-default-notice-title" size="2" weight="bold">
+        {/* The buttons are taller than the line of text; the margin keeps the text on the icon's line. */}
+        <Flex align="center" justify="between" wrap="wrap" gap="2" style={{ marginBlock: -4 }}>
+          <Flex align="center" gap="2" wrap="wrap">
+            <Text id="durable-default-notice-title" size="2" weight="medium">
               {t('workspace.labs.durableNotice.title')}
             </Text>
             <BetaBadge />
           </Flex>
-          <IconButton
-            variant="ghost"
-            size="1"
-            color="gray"
-            disabled={sending}
-            onClick={() => void dismiss()}
-            aria-label={t('workspace.labs.durableNotice.dismiss')}
-          >
-            <MaterialIcon name="close" size={16} />
-          </IconButton>
+          <Flex align="center" gap="2">
+            <Button
+              intent="quiet"
+              size="sm"
+              iconEnd={open ? 'expand_less' : 'expand_more'}
+              aria-expanded={open}
+              aria-controls="durable-default-notice-details"
+              onClick={() => setOpen(!open)}
+            >
+              {t(open ? 'workspace.connectors.progress.records.hideDetails' : 'workspace.connectors.progress.records.showDetails')}
+            </Button>
+            <Button asChild intent="secondary" size="sm">
+              <Link href="/workspace/labs/">{t('workspace.labs.durableNotice.openLabs')}</Link>
+            </Button>
+            <IconButton
+              icon="close"
+              disabled={sending}
+              onClick={() => void dismiss()}
+              aria-label={t('workspace.labs.durableNotice.dismiss')}
+            />
+          </Flex>
         </Flex>
-        <Text size="2">{t('workspace.labs.durableNotice.body')}</Text>
-        {/* What people will notice besides surviving restarts (UX3, R1 F18). */}
-        <ul style={{ margin: 0, paddingInlineStart: 'var(--space-5)' }}>
-          <li><Text size="2">{t('workspace.labs.durableNotice.changes.asks')}</Text></li>
-          <li><Text size="2">{t('workspace.labs.durableNotice.changes.steering')}</Text></li>
-          <li><Text size="2">{t('workspace.labs.durableNotice.changes.screens')}</Text></li>
-          <li><Text size="2">{t('workspace.labs.durableNotice.changes.legacy')}</Text></li>
-        </ul>
+        <Fold id="durable-default-notice-details" open={open} keepMounted>
+          <Flex direction="column" gap="2" pt="3" style={{ maxWidth: '80ch' }}>
+            <Text as="p" size="2">{t('workspace.labs.durableNotice.body')}</Text>
+            {/* What people will notice besides surviving restarts (UX3, R1 F18). */}
+            <ul style={{ margin: 0, paddingInlineStart: 'var(--space-4)' }}>
+              <li><Text size="2">{t('workspace.labs.durableNotice.changes.asks')}</Text></li>
+              <li><Text size="2">{t('workspace.labs.durableNotice.changes.steering')}</Text></li>
+              <li><Text size="2">{t('workspace.labs.durableNotice.changes.screens')}</Text></li>
+              <li><Text size="2">{t('workspace.labs.durableNotice.changes.legacy')}</Text></li>
+            </ul>
+          </Flex>
+        </Fold>
         {failed ? (
-          <Text size="2" color="red" role="alert">
+          <Text as="p" size="2" color="red" role="alert" mt="2">
             {t('workspace.labs.durableNotice.failed')}
           </Text>
         ) : null}
-        <Flex gap="2" wrap="wrap" style={{ marginTop: 'var(--space-1)' }}>
-          <Button asChild>
-            <Link href="/workspace/labs/">{t('workspace.labs.durableNotice.openLabs')}</Link>
-          </Button>
-        </Flex>
-      </Flex>
+      </Notice>
     </Box>
   );
 }

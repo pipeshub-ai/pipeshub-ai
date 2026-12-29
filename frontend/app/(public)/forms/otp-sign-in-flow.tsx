@@ -1,11 +1,10 @@
 'use client';
 
 import React, { useRef, useState } from 'react';
-import { Box, Flex, Text } from '@radix-ui/themes';
+import { Flex } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { isValidEmail } from '@/lib/utils/validators';
-import { LoadingButton } from '@/app/components/ui/loading-button';
-import { Spinner } from '@/app/components/ui/spinner';
 import { EmailField, OtpField, OTP_LENGTH } from './form-components';
 import type { AuthError } from '../hooks/use-auth-actions';
 
@@ -92,77 +91,57 @@ export default function OtpSignInFlow({
   const canSendOtp = emailLooksValid && !otpSendLoading;
 
   return (
-    <Box style={{ width: '100%', maxWidth: '440px' }}>
-      <form onSubmit={handleSubmitOtp}>
-        <Flex direction="column" gap="4">
-          <EmailField
-            ref={emailRef}
-            value={email}
-            onChange={(v) => {
-              onEmailChange(v);
-              setEmailError('');
-              clearError();
-            }}
-            error={emailError}
-            readOnly={lockEmail}
-            autoFocus={!lockEmail}
-          />
+    <form onSubmit={handleSubmitOtp}>
+      <Flex direction="column" gap="4">
+        <EmailField
+          ref={emailRef}
+          value={email}
+          onChange={(v) => {
+            onEmailChange(v);
+            setEmailError('');
+            clearError();
+          }}
+          error={emailError}
+          readOnly={lockEmail}
+          autoFocus={!lockEmail}
+        />
 
-          <OtpField
-            ref={otpRef}
-            value={otp}
-            onChange={(v) => {
-              setOtp(v);
-              setOtpValidationError('');
-              clearError();
-            }}
-            error={otpFieldError}
-            autoFocus={lockEmail}
-          />
+        <OtpField
+          ref={otpRef}
+          value={otp}
+          onChange={(v) => {
+            setOtp(v);
+            setOtpValidationError('');
+            clearError();
+          }}
+          error={otpFieldError}
+          autoFocus={lockEmail}
+          action={
+            <Button
+              type="button"
+              intent="link"
+              size="sm"
+              disabled={!canSendOtp}
+              loading={otpSendLoading}
+              loadingLabel={t('auth.common.sending')}
+              onClick={() => void handleSendOtp()}
+              style={{ flexShrink: 0, marginInlineEnd: -8 }}
+            >
+              {t('auth.common.sendOtp')}
+            </Button>
+          }
+        />
 
-          <Flex justify="end">
-            <Text asChild size="2" weight="medium">
-              <button
-                type="button"
-                disabled={!canSendOtp}
-                onClick={() => void handleSendOtp()}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  padding: 0,
-                  cursor: otpSendLoading ? 'wait' : canSendOtp ? 'pointer' : 'not-allowed',
-                  color: canSendOtp ? 'var(--accent-11)' : 'var(--gray-8)',
-                  textDecoration: canSendOtp ? 'underline' : 'none',
-                  font: 'inherit',
-                  fontWeight: 500,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                }}
-              >
-                {otpSendLoading ? (
-                  <>
-                    <Spinner size={12} />
-                    {t('auth.common.sending')}
-                  </>
-                ) : (
-                  t('auth.common.sendOtp')
-                )}
-              </button>
-            </Text>
-          </Flex>
-
-          <LoadingButton
-            type="submit"
-            size="3"
-            loading={otpVerifyLoading}
-            loadingLabel={t('auth.common.signingIn')}
-            style={{ width: '100%', fontWeight: 500 }}
-          >
-            {t('auth.common.signIn')}
-          </LoadingButton>
-        </Flex>
-      </form>
-    </Box>
+        <Button
+          size="lg"
+          type="submit"
+          loading={otpVerifyLoading}
+          loadingLabel={t('auth.common.signingIn')}
+          style={{ width: '100%' }}
+        >
+          {t('auth.common.signIn')}
+        </Button>
+      </Flex>
+    </form>
   );
 }

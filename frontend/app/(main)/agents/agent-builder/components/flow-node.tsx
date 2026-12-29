@@ -2,7 +2,9 @@
 
 import React, { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Flex, Text, IconButton, Badge, Tooltip } from '@radix-ui/themes';
+import { Box, Flex, Text, Tooltip } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ConnectorIcon } from '@/app/components/ui';
 import type { FlowNodeData } from '../types';
@@ -12,7 +14,8 @@ import {
   normalizeDisplayName,
   resolveNodeConnectorType,
   resolveNodeHeaderIconErrorFallback,
-  resolveNodeHeaderIconUrl, webSearchMaterialIcon,
+  resolveNodeHeaderIconUrl,
+  webSearchMaterialIcon,
 } from '../display-utils';
 import { ThemeableAssetIcon, themeableAssetIconPresets } from '@/app/components/ui/themeable-asset-icon';
 import { skillDisplayName } from '@/chat/utils/tool-display';
@@ -207,7 +210,7 @@ export const FlowNode = React.memo(function FlowNode({
             </Flex>
           ))}
           {apps.length > 5 ? (
-            <Badge size="1" variant="soft" color="gray" highContrast>
+            <Badge>
               {t('agentBuilder.moreItems', { count: apps.length - 5 })}
             </Badge>
           ) : null}
@@ -249,7 +252,7 @@ export const FlowNode = React.memo(function FlowNode({
             </Flex>
           ))}
           {kbs.length > 5 ? (
-            <Badge size="1" variant="soft" color="gray" highContrast>
+            <Badge>
               {t('agentBuilder.moreItems', { count: kbs.length - 5 })}
             </Badge>
           ) : null}
@@ -296,7 +299,7 @@ export const FlowNode = React.memo(function FlowNode({
                     wordBreak: 'break-word',
                     color: 'var(--agent-flow-text)',
                     lineHeight: '20px',
-                    fontSize: 14,
+                    fontSize: 'var(--font-size-2)',
                   }}
                 >
                   {headerLabel}
@@ -332,15 +335,7 @@ export const FlowNode = React.memo(function FlowNode({
               {!readOnly ? <KnowledgeSourceLimitButton nodeId={id} data={data} /> : null}
               {!readOnly && data.type !== 'user-input' && data.type !== 'chat-response' && onDelete ? (
                 <span className="flow-node-delete" style={{ flexShrink: 0 }}>
-                  <IconButton
-                    size="1"
-                    variant="ghost"
-                    color="gray"
-                    onClick={() => onDelete(id)}
-                    aria-label={t('agentBuilder.removeNodeAriaLabel')}
-                  >
-                    <MaterialIcon name="close" size={18} color="var(--agent-flow-text)" />
-                  </IconButton>
+                  <IconButton icon="close" onClick={() => onDelete(id)} aria-label={t('agentBuilder.removeNodeAriaLabel')} />
                 </span>
               ) : null}
             </Flex>

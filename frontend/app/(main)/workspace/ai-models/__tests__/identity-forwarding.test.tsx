@@ -225,7 +225,7 @@ describe('identity forwarding', () => {
     render(withTheme(<IdentityPolicyDialog open onClose={vi.fn()} />));
     await screen.findByDisplayValue('g1');
     for (const toggle of screen.getAllByRole('switch')) {
-      expect(toggle.getAttribute('aria-label')).toBeTruthy();
+      expect(toggle.getAttribute('aria-label') || (toggle as HTMLButtonElement).labels?.[0]?.textContent).toBeTruthy();
     }
   });
 

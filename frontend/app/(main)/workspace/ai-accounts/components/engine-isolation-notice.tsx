@@ -2,8 +2,8 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Callout, Link } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Link } from '@radix-ui/themes';
+import { Notice } from '@/app/components/ui/notice';
 import { RELEASE_DEFAULTS } from '@/lib/contracts/harness/generated/core/policy-data';
 import type { CodingEngineView } from '../types';
 
@@ -30,30 +30,20 @@ export function EngineIsolationNotice({
   if (view.setup != null || !view.engines.some((engine) => engine.reason === ISOLATION_REASON)) {
     if (view.gvisorSyscallFilter !== false) return null;
     return (
-      <Callout.Root color="amber" size="1" role="status">
-        <Callout.Icon>
-          <MaterialIcon name="shield" size={16} />
-        </Callout.Icon>
-        <Callout.Text size="1">
-          {t('aiAccounts.codingEngine.isolation.noSyscallFilter')}{' '}
-          <Link href={GVISOR_SYSCALL_FILTER_GUIDE} target="_blank" rel="noopener noreferrer">
-            {t('aiAccounts.codingEngine.isolation.syscallFilterGuide')}
-          </Link>
-        </Callout.Text>
-      </Callout.Root>
+      <Notice tone="warning" icon="shield" role="status">
+        {t('aiAccounts.codingEngine.isolation.noSyscallFilter')}{' '}
+        <Link href={GVISOR_SYSCALL_FILTER_GUIDE} target="_blank" rel="noopener noreferrer">
+          {t('aiAccounts.codingEngine.isolation.syscallFilterGuide')}
+        </Link>
+      </Notice>
     );
   }
   return (
-    <Callout.Root color="red" size="1" role="alert">
-      <Callout.Icon>
-        <MaterialIcon name="shield" size={16} />
-      </Callout.Icon>
-      <Callout.Text size="1">
-        {t('aiAccounts.codingEngine.isolation.required')}{' '}
-        <Link href={GVISOR_INSTALL_GUIDE} target="_blank" rel="noopener noreferrer">
-          {t('aiAccounts.codingEngine.isolation.guide')}
-        </Link>
-      </Callout.Text>
-    </Callout.Root>
+    <Notice tone="danger" icon="shield" role="alert">
+      {t('aiAccounts.codingEngine.isolation.required')}{' '}
+      <Link href={GVISOR_INSTALL_GUIDE} target="_blank" rel="noopener noreferrer">
+        {t('aiAccounts.codingEngine.isolation.guide')}
+      </Link>
+    </Notice>
   );
 }

@@ -2,21 +2,18 @@
 
 import React, { forwardRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Box, IconButton } from '@radix-ui/themes';
+import { Box } from '@radix-ui/themes';
+import { IconButton, type IconButtonProps } from '@/app/components/ui/icon-button';
+import { Badge } from '@/app/components/ui/badge';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useComposerFilterCount } from './use-composer-filters';
-
-export interface ComposerFiltersButtonProps extends React.ComponentPropsWithoutRef<typeof IconButton> {
-  iconColor: string;
-  active?: boolean;
-}
 
 /**
  * The toolbar's Filters control (its tooltip comes from `ComposerFiltersPopover`): `tune`, and once something is chosen a
  * badge with how many values are chosen. The badge sits on the icon's corner, so the button never changes width.
  */
-export const ComposerFiltersButton = forwardRef<HTMLButtonElement, ComposerFiltersButtonProps>(
-  function ComposerFiltersButton({ iconColor, active, style, ...rest }, ref) {
+export const ComposerFiltersButton = forwardRef<HTMLButtonElement, Partial<IconButtonProps>>(
+  function ComposerFiltersButton({ active, ...rest }, ref) {
     const { t } = useTranslation();
     const count = useComposerFilterCount();
     const label = count
@@ -24,28 +21,20 @@ export const ComposerFiltersButton = forwardRef<HTMLButtonElement, ComposerFilte
       : t('chat.composerFilters.button');
     return (
         <IconButton
+          size="md"
           ref={ref}
           type="button"
           className="touch-size"
-          variant="ghost"
-          color="gray"
-          size="2"
           aria-label={label}
           data-testid="composer-filters-button"
+          intent={active ? 'accent' : 'quiet'}
           {...rest}
-          style={{
-            cursor: 'pointer',
-            backgroundColor: active ? 'var(--olive-3)' : undefined,
-            ...style,
-          }}
         >
           <Box position="relative" style={{ display: 'inline-flex' }}>
-            <MaterialIcon name="tune" size={16} color={iconColor} />
+            <MaterialIcon name="tune" size={18} />
             {count > 0 && (
               <Badge
-                size="1"
-                variant="soft"
-                radius="full"
+                tone="accent"
                 aria-hidden
                 data-testid="composer-filters-badge"
                 style={{

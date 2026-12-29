@@ -3,8 +3,8 @@
 import React, { useState } from 'react';
 import NextLink from 'next/link';
 import { useTranslation } from 'react-i18next';
-import { Box, Callout, Flex, IconButton, Link, Text } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Flex, Link, Text } from '@radix-ui/themes';
+import { PageBanner } from '@/app/components/ui/page-banner';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { daysUntil, formatDay, reminderStep, useLicenseNotice, type ConnectorNotice } from './use-license-notice';
 
@@ -22,35 +22,6 @@ const readDismissed = (key: string): string | null => {
     return null;
   }
 };
-
-function Banner({
-  color,
-  icon,
-  children,
-  onDismiss,
-}: {
-  color: 'amber' | 'red' | 'blue' | 'gray';
-  icon: string;
-  children: React.ReactNode;
-  onDismiss?: () => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <Callout.Root color={color} size="1" role="status" style={{ borderRadius: 0 }}>
-      <Callout.Icon>
-        <MaterialIcon name={icon} size={16} />
-      </Callout.Icon>
-      <Flex align="start" justify="between" gap="2" style={{ width: '100%' }}>
-        <Box style={{ minWidth: 0 }}>{children}</Box>
-        {onDismiss && (
-          <IconButton size="1" variant="ghost" color="gray" onClick={onDismiss} aria-label={t('licenseNotices.dismiss')}>
-            <MaterialIcon name="close" size={16} />
-          </IconButton>
-        )}
-      </Flex>
-    </Callout.Root>
-  );
-}
 
 const LicensePageLink = ({ children }: { children: React.ReactNode }) => (
   <Link asChild size="2" weight="medium">
@@ -105,14 +76,14 @@ export function LicenseBanners() {
   const banners: React.ReactNode[] = [];
   if (notice.notForProduction) {
     banners.push(
-      <Banner key="dev" color="amber" icon="construction">
+      <PageBanner key="dev" tone="warning" icon="construction">
         <Text size="2">{t('licenseNotices.developmentKey')}</Text>
-      </Banner>,
+      </PageBanner>,
     );
   }
   if (showGrace) {
     banners.push(
-      <Banner key="grace" color={daysLeft <= 3 ? 'red' : 'amber'} icon="schedule" onDismiss={dismissGrace}>
+      <PageBanner key="grace" tone={daysLeft <= 3 ? 'danger' : 'warning'} icon="schedule" onDismiss={dismissGrace} dismissLabel={t('licenseNotices.dismiss')}>
         <Text size="2">
           {ending ? (
             <>
@@ -139,17 +110,17 @@ export function LicenseBanners() {
             </>
           )}
         </Text>
-      </Banner>,
+      </PageBanner>,
     );
   }
   if (isAdmin && limited > 0) {
     banners.push(
-      <Banner key="limited" color="red" icon="lock">
+      <PageBanner key="limited" tone="danger" icon="lock">
         <Text size="2">
           {t('licenseNotices.limited', { count: limited })}{' '}
           <LicensePageLink>{t('licenseNotices.installKey')}</LicensePageLink>
         </Text>
-      </Banner>,
+      </PageBanner>,
     );
   }
   const ended = notice.ended?.keyDate;
@@ -160,25 +131,25 @@ export function LicenseBanners() {
       setEndedDismissed(ended);
     };
     banners.push(
-      <Banner key="ended" color="red" icon="lock" onDismiss={dismissEnded}>
+      <PageBanner key="ended" tone="danger" icon="lock" onDismiss={dismissEnded} dismissLabel={t('licenseNotices.dismiss')}>
         <Text size="2">
           {t('licenseNotices.ended', { date: day(ended) })}{' '}
           <LicensePageLink>{t('licenseNotices.openLicensePage')}</LicensePageLink>
         </Text>
-      </Banner>,
+      </PageBanner>,
     );
   }
   const seats = notice.seatLimit;
   if (isAdmin && seats && seats.over > 0) {
     banners.push(
-      <Banner key="seats" color={seats.refusing ? 'red' : 'amber'} icon="group">
+      <PageBanner key="seats" tone={seats.refusing ? 'danger' : 'warning'} icon="group">
         <Text size="2">
           {seats.refusing
             ? t('licenseNotices.seatsRefusing')
             : t('licenseNotices.seatsOver', { used: seats.used, seats: seats.seats, date: day(seats.refuseFrom ?? '') })}{' '}
           <LicensePageLink>{t('licenseNotices.openLicensePage')}</LicensePageLink>
         </Text>
-      </Banner>,
+      </PageBanner>,
     );
   }
   if (isAdmin && seats && seats.used === seats.seats && fullDismissed !== String(seats.seats)) {
@@ -187,26 +158,26 @@ export function LicenseBanners() {
       setFullDismissed(String(seats.seats));
     };
     banners.push(
-      <Banner key="seatsFull" color="amber" icon="group" onDismiss={dismissFull}>
+      <PageBanner key="seatsFull" tone="warning" icon="group" onDismiss={dismissFull} dismissLabel={t('licenseNotices.dismiss')}>
         <Text size="2">
           {t('licenseNotices.seatsFull', { seats: seats.seats })}{' '}
           <LicensePageLink>{t('licenseNotices.openLicensePage')}</LicensePageLink>
         </Text>
-      </Banner>,
+      </PageBanner>,
     );
   }
   if (restoring > 0) {
     banners.push(
-      <Banner key="restoring" color="blue" icon="sync">
+      <PageBanner key="restoring" icon="sync">
         <Text size="2" as="div">
           {isAdmin ? t('licenseNotices.restoring.admin', { count: restoring }) : t('licenseNotices.restoring.member')}
         </Text>
         {isAdmin && restoringItems.length > 0 && (
-          <Text size="1" as="div" style={{ color: 'var(--slate-11)', marginTop: 2 }}>
+          <Text size="1" as="div" style={{ color: 'var(--text-secondary)', marginTop: 2 }}>
             {restoringItems.map((c) => `${c.name}: ${syncWord(t, c.status)}`).join(' · ')}
           </Text>
         )}
-      </Banner>,
+      </PageBanner>,
     );
   }
   if (!banners.length) return null;

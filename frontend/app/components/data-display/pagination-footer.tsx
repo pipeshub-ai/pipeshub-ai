@@ -1,8 +1,8 @@
 'use client';
 
-import { Button, DropdownMenu, Flex, Text } from '@radix-ui/themes';
+import { DropdownMenu, Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { cappedFloor } from './capped-count';
 
@@ -51,41 +51,37 @@ export function PaginationFooter({
       style={{
         // 16px around the count text on every side (12px + the 24px controls' centring)
         padding: 'var(--space-3) var(--space-4)',
-        borderTop: '1px solid var(--olive-3)',
-        background: 'var(--olive-2)',
+        borderTop: '1px solid var(--border-subtle)',
+        background: 'var(--surface-subtle)',
         flexShrink: 0,
       }}
     >
-      <Text size="1" style={{ color: 'var(--slate-11)' }}>
+      <Text size="1" style={{ color: 'var(--text-secondary)' }}>
         {t(pagination.totalCapped ? 'common.pagination.showingAtLeast' : 'common.pagination.showing', { start: format(start), end: format(end), total: shownTotal })}
       </Text>
       <Flex gap="2" align="center">
-        <Button className="touch-hit" variant="ghost" size="1" color="gray" disabled={!hasPrev} onClick={() => onPageChange(page - 1)}>
-          <MaterialIcon name="chevron_left" size={16} />
+        <Button intent="quiet" size="sm" icon="chevron_left" disabled={!hasPrev} onClick={() => onPageChange(page - 1)}>
           {t('common.previous')}
         </Button>
-        <Text size="1" weight="medium" style={{ minWidth: 48, textAlign: 'center', color: 'var(--slate-11)' }}>
+        <Text size="1" weight="medium" style={{ minWidth: 48, textAlign: 'center', color: 'var(--text-secondary)' }}>
           {pagination.totalCapped
             ? t('common.pagination.pageOfAtLeast', { page: format(page), total: format(Math.max(totalPages, page, 1)) })
             : t('common.pagination.pageOf', { page: format(page), total: format(Math.max(totalPages, 1)) })}
         </Text>
         <Button
-          className="touch-hit"
-          variant="ghost"
-          size="1"
-          color="gray"
+          intent="quiet"
+          size="sm"
+          iconEnd="chevron_right"
           disabled={!hasNext}
           onClick={() => onPageChange(page + 1)}
         >
           {t('common.next')}
-          <MaterialIcon name="chevron_right" size={16} />
         </Button>
         {onLimitChange && !isMobile && (
           <DropdownMenu.Root>
             <DropdownMenu.Trigger>
-              <Button variant="soft" size="1" color="gray" style={{ marginLeft: 'var(--space-2)' }}>
+              <Button intent="secondary" size="sm" iconEnd="expand_less" style={{ marginLeft: 'var(--space-2)' }}>
                 {limit}
-                <MaterialIcon name="expand_less" size={16} />
               </Button>
             </DropdownMenu.Trigger>
             <DropdownMenu.Content align="end" sideOffset={4}>

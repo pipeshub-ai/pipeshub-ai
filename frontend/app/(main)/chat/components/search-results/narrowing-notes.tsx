@@ -37,8 +37,8 @@ export function HiddenForNoPersonNote({
   return (
     <Tooltip content={t('search.filters.hiddenTip', { sources: sources.join(', ') })}>
       <Flex align="center" gap="1" tabIndex={0} data-testid="hidden-no-person" style={{ cursor: 'default' }}>
-        <MaterialIcon name="info" size={14} color="var(--gray-11)" />
-        <Text size="1" style={{ color: 'var(--gray-11)' }}>
+        <MaterialIcon name="info" size={14} color="var(--text-secondary)" />
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
           {t(key, { count: hidden.length })}
         </Text>
       </Flex>

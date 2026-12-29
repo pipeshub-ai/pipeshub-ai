@@ -1,7 +1,8 @@
 'use client';
 
 import React from 'react';
-import { Badge, Flex, Tabs } from '@radix-ui/themes';
+import { Flex, Tabs } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
 import { useTranslation } from 'react-i18next';
 import type { ResponseTab } from '@/chat/types';
 import { AnimatedTabsList } from '@/app/components/ui/animated-tabs-list';
@@ -32,7 +33,7 @@ function TabLabel({ label, count }: { label: string; count?: number }) {
     <Flex as="span" align="center" gap="2" style={{ display: 'inline-flex' }}>
       <span>{label}</span>
       {count !== undefined && count > 0 && (
-        <Badge size="1" variant="soft" radius="small">
+        <Badge tone="accent">
           {count}
         </Badge>
       )}

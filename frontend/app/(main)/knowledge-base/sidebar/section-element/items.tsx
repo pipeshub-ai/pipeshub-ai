@@ -1,138 +1,51 @@
 'use client';
 
-import React, { useState } from 'react';
-import { Box, Text, Button } from '@radix-ui/themes';
-import { FolderIcon } from '@/app/components/ui';
-import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
-import {
-  ELEMENT_HEIGHT,
-  TREE_INDENT_PER_LEVEL,
-  TREE_BASE_PADDING,
-} from '@/app/components/sidebar';
+import type { ReactNode } from 'react';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { pressable } from '@/app/components/ui/pressable';
+import { ELEMENT_HEIGHT, treeIndentOffset } from '@/app/components/sidebar';
 import { renderTreeLines } from './tree-lines';
-import type { ConnectorItem } from '../../types';
 
-// ========================================
-// CollectionItem — flat collection in All Records mode
-// ========================================
-
-interface CollectionItemProps {
-  collection: { id: string; name: string };
+interface TreeLeafProps {
+  icon: ReactNode;
+  name: string;
   isSelected: boolean;
   onSelect: () => void;
-  depth?: number;
+  /** Hides the guide line at the root, for a list that has no section above it. */
+  showRootLine?: boolean;
 }
 
-export function CollectionItem({ collection, isSelected, onSelect, depth = 1 }: CollectionItemProps) {
-  const [isHovered, setIsHovered] = useState(false);
-  const indent = depth * TREE_INDENT_PER_LEVEL;
-
+/** A row of the sidebar's flat lists (a collection, a connector) one level in, with nothing under it. */
+export function TreeLeaf({ icon, name, isSelected, onSelect, showRootLine = false }: TreeLeafProps) {
   return (
-    <Box
-      style={{ position: 'relative', height: `${ELEMENT_HEIGHT}px` }}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-    >
-      {renderTreeLines(depth, 1)}
-      <Button
-        variant="ghost"
-        size="2"
-        color={isSelected ? undefined : 'gray'}
-        onClick={onSelect}
+    <Box style={{ position: 'relative' }}>
+      {renderTreeLines(1, showRootLine ? 0 : 1)}
+      <Flex
+        align="center"
+        gap="2"
+        className="sidebar-row-hoverable"
+        {...pressable(onSelect)}
+        aria-current={isSelected || undefined}
         style={{
-          width: '100%',
-          justifyContent: 'flex-start',
-          paddingLeft: `${TREE_BASE_PADDING + indent}px`,
-          backgroundColor: isHovered && !isSelected ? 'var(--slate-3)' : 'transparent',
+          height: ELEMENT_HEIGHT,
+          paddingLeft: treeIndentOffset(1),
+          paddingRight: 'var(--space-2)',
+          borderRadius: 'var(--radius-2)',
+          backgroundColor: isSelected ? 'var(--fill-muted)' : undefined,
+          cursor: 'pointer',
         }}
       >
-        <FolderIcon
-          variant="default"
-          size={16}
-          color="var(--emerald-11)"
-          style={{ marginRight: 'var(--space-1)' }}
-        />
+        <Flex style={{ flexShrink: 0 }}>{icon}</Flex>
         <Text
           size="2"
-          style={{
-            color: isSelected ? 'var(--accent-11)' : 'var(--slate-11)',
-            fontWeight: isSelected ? 500 : 400,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-            flex: 1,
-            textAlign: 'left',
-          }}
+          weight={isSelected ? 'medium' : 'regular'}
+          truncate
+          title={name}
+          style={{ color: isSelected ? 'var(--accent-11)' : 'var(--text-secondary)', minWidth: 0 }}
         >
-          {collection.name}
+          {name}
         </Text>
-      </Button>
-    </Box>
-  );
-}
-
-// ========================================
-// ConnectorItemComponent — connector item in All Records mode
-// ========================================
-
-interface ConnectorItemComponentProps {
-  item: ConnectorItem;
-  connectorType: string;
-  isSelected: boolean;
-  onSelect: () => void;
-  depth?: number;
-}
-
-export function ConnectorItemComponent({
-  item,
-  connectorType,
-  isSelected,
-  onSelect,
-  depth = 1,
-}: ConnectorItemComponentProps) {
-  const [isHovered, setIsHovered] = useState(false);
-  const indent = depth * TREE_INDENT_PER_LEVEL;
-
-  return (
-    <Box
-      style={{ position: 'relative', height: `${ELEMENT_HEIGHT}px` }}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-    >
-      {renderTreeLines(depth)}
-      <Button
-        variant="ghost"
-        size="2"
-        color={isSelected ? undefined : 'gray'}
-        onClick={onSelect}
-        style={{
-          width: '100%',
-          justifyContent: 'flex-start',
-          paddingLeft: `${TREE_BASE_PADDING + indent}px`,
-          backgroundColor: isHovered && !isSelected ? 'var(--slate-3)' : 'transparent',
-        }}
-      >
-        <ConnectorIcon
-          type={connectorType}
-          size={16}
-          color={isSelected ? 'var(--accent-11)' : 'var(--slate-11)'}
-          style={{ marginRight: 'var(--space-1)' }}
-        />
-        <Text
-          size="2"
-          style={{
-            color: isSelected ? 'var(--accent-11)' : 'var(--slate-12)',
-            fontWeight: isSelected ? 500 : 400,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-            flex: 1,
-            textAlign: 'left',
-          }}
-        >
-          {item.name}
-        </Text>
-      </Button>
+      </Flex>
     </Box>
   );
 }

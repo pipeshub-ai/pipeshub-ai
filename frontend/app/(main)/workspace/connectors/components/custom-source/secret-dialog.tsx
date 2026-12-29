@@ -2,9 +2,10 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Callout, Dialog, Flex } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { DialogHeading } from '@/app/components/ui/dialog-heading';
+import { Flex } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Button } from '@/app/components/ui/button';
+import { Notice } from '@/app/components/ui/notice';
 import type { NewIngestCredential } from './api';
 import { HowToSend } from './how-to-send';
 import { CopyValue } from './shared';
@@ -23,35 +24,30 @@ export function SecretDialog({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
+  // The warning is read as part of the dialog; there is no separate description.
   return (
-    <Dialog.Root open={credential !== null}>
-      <Dialog.Content
-        style={{ maxWidth: '40rem', minWidth: 0 }}
-        // The warning below is read as part of the dialog; there is no separate description.
-        aria-describedby={undefined}
-        onEscapeKeyDown={(event) => event.preventDefault()}
-        onInteractOutside={(event) => event.preventDefault()}
-      >
-        {credential ? (
-          <Flex direction="column" gap="4" style={{ minWidth: 0 }}>
-            <DialogHeading title={t('workspace.customSources.secret.title')} />
-            <Callout.Root color="amber" size="1">
-              <Callout.Icon>
-                <MaterialIcon name="warning" size={16} />
-              </Callout.Icon>
-              <Callout.Text>{t('workspace.customSources.secret.once')}</Callout.Text>
-            </Callout.Root>
-            <CopyValue label={t('workspace.customSources.secret.clientId')} value={credential.clientId} />
-            <CopyValue label={t('workspace.customSources.secret.clientSecret')} value={credential.clientSecret} secret />
-            <HowToSend sourceId={sourceId} clientId={credential.clientId} />
-            <Flex justify="end">
-              <Button type="button" onClick={onClose}>
-                {t('workspace.customSources.secret.done')}
-              </Button>
-            </Flex>
-          </Flex>
-        ) : null}
-      </Dialog.Content>
-    </Dialog.Root>
+    <AppDialog
+      open={credential !== null}
+      // Only the button closes it.
+      onOpenChange={() => {}}
+      width="lg"
+      title={t('workspace.customSources.secret.title')}
+      onEscapeKeyDown={(event) => event.preventDefault()}
+      onInteractOutside={(event) => event.preventDefault()}
+      footer={
+        <Button type="button" onClick={onClose}>
+          {t('workspace.customSources.secret.done')}
+        </Button>
+      }
+    >
+      {credential ? (
+        <Flex direction="column" gap="4" style={{ minWidth: 0 }}>
+          <Notice tone="warning">{t('workspace.customSources.secret.once')}</Notice>
+          <CopyValue label={t('workspace.customSources.secret.clientId')} value={credential.clientId} />
+          <CopyValue label={t('workspace.customSources.secret.clientSecret')} value={credential.clientSecret} secret />
+          <HowToSend sourceId={sourceId} clientId={credential.clientId} />
+        </Flex>
+      ) : null}
+    </AppDialog>
   );
 }

@@ -2,16 +2,8 @@
 
 import React from 'react';
 import { Flex } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
-
-const BUTTON_STYLE: React.CSSProperties = {
-  background: 'none',
-  border: 'none',
-  color: 'var(--olive-11)',
-  fontSize: 12,
-  padding: 0,
-  textAlign: 'left',
-};
 
 export type SidebarLoadMoreButtonProps = {
   onClick: () => void;
@@ -26,7 +18,7 @@ export type SidebarLoadMoreButtonProps = {
 };
 
 /**
- * Shared “Load more” control for KB / All Records sidebars (olive text link).
+ * Shared “Load more” control for the KB / All Records sidebars.
  */
 export function SidebarLoadMoreButton({
   onClick,
@@ -50,17 +42,9 @@ export function SidebarLoadMoreButton({
         ...flexStyle,
       }}
     >
-      <button
-        type="button"
-        onClick={onClick}
-        disabled={disabled}
-        style={{
-          ...BUTTON_STYLE,
-          cursor: disabled ? 'default' : 'pointer',
-        }}
-      >
-        {loading ? busy : idle}
-      </button>
+      <Button intent="quiet" size="sm" type="button" onClick={onClick} disabled={disabled} loading={loading} loadingLabel={busy}>
+        {idle}
+      </Button>
     </Flex>
   );
 }

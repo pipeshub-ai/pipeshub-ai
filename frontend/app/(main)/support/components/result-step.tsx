@@ -1,8 +1,12 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Flex, Grid, IconButton, Text } from '@radix-ui/themes';
+import { Box, Flex, Grid, Heading, Text } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
+import { Card } from '@/app/components/ui/card';
+import { IconSwap } from '@/app/components/ui/icon-swap';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import type { SupportRequestResult } from '../types';
 import { buildMailto, copyText } from '../utils';
@@ -46,7 +50,7 @@ export function SavedView({ result }: { result: SupportRequestResult }) {
   const pending = result.outcome === 'pending';
 
   return (
-    <Flex direction="column" align="center" gap="3" px="5" py="2" style={{ textAlign: 'center' }}>
+    <Flex direction="column" align="center" gap="3" py="2" style={{ textAlign: 'center' }}>
       <Flex
         align="center"
         justify="center"
@@ -63,10 +67,10 @@ export function SavedView({ result }: { result: SupportRequestResult }) {
           color={pending ? 'var(--amber-11)' : 'var(--accent-11)'}
         />
       </Flex>
-      <Text size="5" weight="bold" style={{ color: 'var(--slate-12)' }}>
+      <Heading as="h2" size="4" weight="medium" aria-hidden="true">
         {pending ? t('support.result.pendingTitle') : t('support.result.sentTitle')}
-      </Text>
-      <Text size="2" style={{ color: 'var(--slate-11)', maxWidth: 440, lineHeight: '20px' }}>
+      </Heading>
+      <Text size="2" style={{ color: 'var(--text-secondary)', maxWidth: 440 }}>
         {pending
           ? t('support.result.pendingBody', { email: result.supportEmail })
           : t('support.result.sentBody')}
@@ -80,7 +84,7 @@ export function SavedView({ result }: { result: SupportRequestResult }) {
           width: '100%',
           maxWidth: 440,
           boxSizing: 'border-box',
-          padding: '10px 14px',
+          padding: 'var(--space-2) var(--space-3)',
           borderRadius: 'var(--radius-3)',
           border: '1px dashed var(--accent-7)',
           background: 'var(--accent-a2)',
@@ -88,42 +92,43 @@ export function SavedView({ result }: { result: SupportRequestResult }) {
         }}
       >
         <Box>
-          <Text as="div" size="1" style={{ color: 'var(--slate-11)' }}>
+          <Text as="div" size="1" style={{ color: 'var(--text-secondary)' }}>
             {t('support.result.referenceLabel')}
           </Text>
-          <Text as="div" size="4" weight="bold" style={{ fontFamily: 'var(--code-font-family)', letterSpacing: 1 }}>
+          <Text as="div" size="4" weight="medium" style={{ fontFamily: 'var(--code-font-family)', letterSpacing: 1 }}>
             {result.reference}
           </Text>
         </Box>
         <IconButton
-          variant="soft"
+          intent="accent"
+          size="md"
           aria-label={t('support.result.copyReference')}
           onClick={() => void copy(result.reference)}
         >
-          <MaterialIcon name={copied ? 'check' : 'content_copy'} size={16} />
+          <IconSwap from="content_copy" to="check" swapped={copied} size={18} />
         </IconButton>
       </Flex>
-      <Text size="1" style={{ color: 'var(--slate-11)' }}>
+      <Text size="1" style={{ color: 'var(--text-secondary)' }}>
         {t('support.result.quote')}
       </Text>
     </Flex>
   );
 }
 
-export function EmailAppView({
-  mail,
-  fileCount,
-  onDone,
-}: {
-  mail: MailDraft;
-  /** Files picked in the form: an email app link cannot carry them. */
-  fileCount: number;
-  onDone: () => void;
-}) {
+/**
+ * The ready-made email, for a dialog's body and footer; null while there is none. `fileCount` is the files picked in
+ * the form: an email app link cannot carry them.
+ */
+export function useEmailApp(
+  mail: MailDraft | null,
+  fileCount: number,
+  onDone: () => void,
+): { body: ReactNode; footer: ReactNode } | null {
   const { t } = useTranslation();
   const [copied, copy] = useCopied();
   const [copyFailed, setCopyFailed] = useState(false);
   const bodyRef = useRef<HTMLPreElement>(null);
+  if (!mail) return null;
   const mailto = buildMailto(mail.to, mail.subject, mail.body);
 
   const copyMessage = async () => {
@@ -138,17 +143,17 @@ export function EmailAppView({
     }
   };
 
-  return (
-    <Flex direction="column" gap="3" px="5">
-      <Box style={{ borderRadius: 'var(--radius-3)', border: '1px solid var(--olive-a4)', background: 'var(--olive-2)', overflow: 'hidden' }}>
-        <Grid columns="72px 1fr" gapX="3" gapY="1" p="3" style={{ borderBottom: '1px solid var(--olive-a4)' }}>
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
+  const body = (
+    <Flex direction="column" gap="3">
+      <Card padding="none" surface="subtle" style={{ overflow: 'hidden' }}>
+        <Grid columns="72px 1fr" gapX="3" gapY="1" p="3" style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {t('support.email.to')}
           </Text>
           <Text size="1" weight="medium" style={{ overflowWrap: 'anywhere' }}>
             {mail.to}
           </Text>
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {t('support.email.subject')}
           </Text>
           <Text size="1" weight="medium" style={{ overflowWrap: 'anywhere' }}>
@@ -163,18 +168,18 @@ export function EmailAppView({
             whiteSpace: 'pre-wrap',
             overflowWrap: 'anywhere',
             fontFamily: 'var(--code-font-family)',
-            fontSize: 12,
+            fontSize: 'var(--font-size-1)',
             lineHeight: '18px',
-            color: 'var(--slate-12)',
+            color: 'var(--text-primary)',
             maxHeight: 220,
             overflowY: 'auto',
           }}
         >
           {mail.body}
         </pre>
-      </Box>
+      </Card>
       {mailto.shortened && (
-        <Text size="1" style={{ color: 'var(--slate-11)' }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
           {t('support.email.shortened')}
         </Text>
       )}
@@ -185,35 +190,30 @@ export function EmailAppView({
         </Flex>
       )}
       {copyFailed && (
-        <Text size="1" role="status" style={{ color: 'var(--slate-11)' }}>
+        <Text size="1" role="status" style={{ color: 'var(--text-secondary)' }}>
           {t('support.email.copyFallback')}
         </Text>
       )}
-      <Flex
-        direction={{ initial: 'column-reverse', sm: 'row' }}
-        align={{ initial: 'stretch', sm: 'center' }}
-        justify="between"
-        gap="3"
-        mt="2"
-      >
-        <Flex justify={{ initial: 'center', sm: 'start' }}>
-          <Button type="button" variant="ghost" color="gray" size="2" onClick={onDone}>
-            {t('support.result.done')}
-          </Button>
-        </Flex>
-        <Flex direction={{ initial: 'column-reverse', sm: 'row' }} gap="2">
-          <Button type="button" variant="outline" color="gray" size="2" onClick={() => void copyMessage()}>
-            <MaterialIcon name={copied ? 'check' : 'content_copy'} size={16} />
-            {copied ? t('support.email.copied') : t('support.email.copy')}
-          </Button>
-          <Button asChild size="2">
-            <a href={mailto.href}>
-              <MaterialIcon name="open_in_new" size={16} />
-              {t('support.email.open')}
-            </a>
-          </Button>
-        </Flex>
-      </Flex>
     </Flex>
   );
+
+  const footer = (
+    <>
+      <Button intent="quiet" type="button" onClick={onDone} style={{ marginInlineEnd: 'auto' }}>
+        {t('support.result.done')}
+      </Button>
+      <Button intent="secondary" type="button" onClick={() => void copyMessage()}>
+        <IconSwap from="content_copy" to="check" swapped={copied} size={18} />
+        {copied ? t('support.email.copied') : t('support.email.copy')}
+      </Button>
+      <Button asChild>
+        <a href={mailto.href}>
+          <MaterialIcon name="open_in_new" size={18} />
+          {t('support.email.open')}
+        </a>
+      </Button>
+    </>
+  );
+
+  return { body, footer };
 }

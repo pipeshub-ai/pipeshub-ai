@@ -3,6 +3,7 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Flex, Text } from '@radix-ui/themes';
+import { Card } from '@/app/components/ui/card';
 
 // ========================================
 // InstanceHeader
@@ -11,24 +12,15 @@ import { Flex, Text } from '@radix-ui/themes';
 export function InstanceHeader({ connectorName }: { connectorName: string }) {
   const { t } = useTranslation();
   return (
-    <Flex
-      align="center"
-      justify="between"
-      style={{
-        padding: 16,
-        backgroundColor: 'var(--olive-2)',
-        borderRadius: 'var(--radius-2)',
-        border: '1px solid var(--olive-3)',
-      }}
-    >
-      <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
-        {t('workspace.connectors.instance')}
-      </Text>
-      <Flex align="center" gap="2">
-        <Text size="2" style={{ color: 'var(--gray-12)' }}>
+    <Card surface="subtle">
+      <Flex align="center" justify="between" gap="3" wrap="wrap">
+        <Text size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
+          {t('workspace.connectors.instance')}
+        </Text>
+        <Text size="2" style={{ color: 'var(--text-primary)' }}>
           {connectorName}
         </Text>
       </Flex>
-    </Flex>
+    </Card>
   );
 }

@@ -2,7 +2,8 @@
 
 import React from 'react';
 import { useRouter } from 'next/navigation';
-import { Badge, Box, DropdownMenu, Flex, Text, Tooltip, VisuallyHidden } from '@radix-ui/themes';
+import { Box, DropdownMenu, Flex, Text, Tooltip, VisuallyHidden } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { IconMenuItem } from '@/app/components/ui/icon-menu-item';
@@ -79,7 +80,7 @@ export function AgentChatHeader({
         position: 'absolute',
         top: 12,
         left: isMobile ? 52 : (hasExpandButton ? 52 : 16),
-        zIndex: 25,
+        zIndex: 'calc(var(--z-float) + 1)',
         maxWidth: isMobile
           ? `calc(100vw - 52px - ${hasShareGroup ? MOBILE_SHARE_GROUP_PX : 16}px)`
           : 'min(480px, calc(100vw - 280px))',
@@ -88,7 +89,7 @@ export function AgentChatHeader({
     >
       <Flex align="center" gap="2" style={{ minWidth: 0 }}>
         {sharedWithoutAgent ? (
-          <Text size="3" weight="medium" style={{ padding: 'var(--space-1) var(--space-2)', color: 'var(--slate-12)' }}>
+          <Text size="3" weight="medium" style={{ padding: 'var(--space-1) var(--space-2)', color: 'var(--text-primary)' }}>
             {title}
           </Text>
         ) : (
@@ -96,6 +97,7 @@ export function AgentChatHeader({
           <DropdownMenu.Trigger>
             <button
               type="button"
+              className="hover-fill"
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -113,10 +115,10 @@ export function AgentChatHeader({
               {/* Named by its words, the agent's name first (WCAG 2.5.3); an aria-label would drop the name. */}
               <span
                 style={{
-                  fontSize: 15,
+                  fontSize: 'var(--font-size-3)',
                   fontWeight: 500,
                   lineHeight: 'var(--line-height-3)',
-                  color: 'var(--slate-12)',
+                  color: 'var(--text-primary)',
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                   whiteSpace: 'nowrap',
@@ -126,7 +128,7 @@ export function AgentChatHeader({
                 {title}
               </span>
               <VisuallyHidden>{`, ${t('chat.agentHeaderMenuAria')}`}</VisuallyHidden>
-              <MaterialIcon name="expand_more" size={22} color="var(--slate-11)" />
+              <MaterialIcon name="expand_more" size={22} color="var(--text-secondary)" />
             </button>
           </DropdownMenu.Trigger>
           <DropdownMenu.Content align="start" size="2">
@@ -157,7 +159,7 @@ export function AgentChatHeader({
         )}
         {serviceAgent && (
           <Tooltip content={t('agentBuilder.serviceAgentBadgeTooltip')}>
-            <Badge size="1" color="jade" variant="soft" style={{ flexShrink: 0, cursor: 'default', whiteSpace: 'nowrap' }}>
+            <Badge tone="accent" style={{ flexShrink: 0, cursor: 'default', whiteSpace: 'nowrap' }}>
               {t('agentBuilder.serviceAgentBadge')}
             </Badge>
           </Tooltip>

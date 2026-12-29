@@ -132,7 +132,7 @@ describe('ToolsetToolRulesDialog', () => {
     toolsets.getToolsetRegistrySchema.mockRejectedValue(refusal(404, 'This toolset is no longer in the registry'));
     openDialog();
 
-    expect((await screen.findByRole('alert')).textContent).toBe(
+    expect((await screen.findByRole('alert')).querySelector('.rt-CalloutText')?.textContent).toBe(
       "Couldn't load this toolset's tools. This toolset is no longer in the registry. Reference: req-e9e",
     );
   });
@@ -141,7 +141,7 @@ describe('ToolsetToolRulesDialog', () => {
     toolsets.getToolsetRegistrySchema.mockRejectedValue(refusal(500, 'TypeError: cannot read properties of undefined'));
     openDialog();
 
-    expect((await screen.findByRole('alert')).textContent).toBe("Couldn't load this toolset's tools.");
+    expect((await screen.findByRole('alert')).querySelector('.rt-CalloutText')?.textContent).toBe("Couldn't load this toolset's tools.");
   });
 });
 

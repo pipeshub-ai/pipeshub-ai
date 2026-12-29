@@ -1,11 +1,16 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Box, Button, Dialog, Flex, Select, Text, TextField } from '@radix-ui/themes';
+import { Box, Flex, Select, Text } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
+import { Card } from '@/app/components/ui/card';
+import { Notice } from '@/app/components/ui/notice';
+import { SearchField } from '@/app/components/ui/search-field';
 import { useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
 import { formatRelativeTime } from '@/lib/utils/formatters';
 import {
   RepositoryApi,
@@ -21,6 +26,7 @@ import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 export const CONNECT_GITHUB_HREF = '/workspace/actions/personal?toolsetType=github';
 
 const SEARCH_DELAY_MS = 250;
+const ROW_HEIGHT = 40;
 
 type Load<T> = { state: 'loading' } | { state: 'failed' } | { state: 'ready'; value: T };
 
@@ -39,39 +45,12 @@ export interface RepositoryPickerDialogProps {
 export function RepositoryPickerDialog({ session, agentId }: RepositoryPickerDialogProps) {
   const open = useRepositoryStore((s) => s.pickerOpen);
   const close = useRepositoryStore((s) => s.closePicker);
-  const isMobile = useIsMobile();
-  return (
-    <Dialog.Root open={open} onOpenChange={(next) => (next ? undefined : close())}>
-      <Dialog.Content
-        data-testid="repo-picker"
-        aria-describedby={undefined}
-        style={
-          isMobile
-            ? {
-                width: '100vw',
-                maxWidth: '100vw',
-                height: '100dvh',
-                maxHeight: '100dvh',
-                borderRadius: 0,
-                padding: 'var(--space-4)',
-                display: 'flex',
-                flexDirection: 'column',
-              }
-            : { width: 520, maxWidth: 'calc(100vw - 32px)', padding: 'var(--space-4)' }
-        }
-      >
-        {open ? <PickerBody session={session} agentId={agentId} isMobile={isMobile} onClose={close} /> : null}
-      </Dialog.Content>
-    </Dialog.Root>
-  );
+  // Its state is one visit's: gone once it has closed, not when it starts to.
+  const shown = useLingeringValue(open || null);
+  return shown.value ? <Picker session={session} agentId={agentId} open={shown.open} onClose={close} /> : null;
 }
 
-function PickerBody({
-  session,
-  agentId,
-  isMobile,
-  onClose,
-}: RepositoryPickerDialogProps & { isMobile: boolean; onClose: () => void }) {
+function Picker({ session, agentId, open, onClose }: RepositoryPickerDialogProps & { open: boolean; onClose: () => void }) {
   const { t } = useTranslation();
   const router = useRouter();
   const [connections, setConnections] = useState<Load<GithubConnection[]>>({ state: 'loading' });
@@ -174,218 +153,203 @@ function PickerBody({
     onClose();
   };
 
-  const title = (
-    <Dialog.Title style={{ margin: 0 }}>
-      {t('chat.repository.picker.title')}
-    </Dialog.Title>
+  const dialog = {
+    open,
+    onOpenChange: (next: boolean) => {
+      if (!next) onClose();
+    },
+    title: t('chat.repository.picker.title'),
+    'data-testid': 'repo-picker',
+  };
+  const cancel = (
+    <Button intent="secondary" onClick={onClose}>
+      {t('chat.repository.picker.cancel')}
+    </Button>
   );
-  const rowHeight = isMobile ? 44 : 40;
 
   if (connections.state === 'loading') {
     return (
-      <Flex direction="column" gap="4">
-        {title}
+      <AppDialog {...dialog} footer={cancel}>
         <div data-testid="repo-picker-loading">
-          <ListSkeleton variant="menu-row" rowHeight={rowHeight} count={5} statusLabel={t('chat.repository.picker.loading')} />
+          <ListSkeleton variant="menu-row" rowHeight={ROW_HEIGHT} count={5} statusLabel={t('chat.repository.picker.loading')} />
         </div>
-      </Flex>
+      </AppDialog>
     );
   }
 
   if (connections.state === 'failed' || connections.value.length === 0) {
     const failed = connections.state === 'failed';
     return (
-      <Flex direction="column" gap="4" data-testid={failed ? 'repo-picker-connections-failed' : 'repo-picker-connect'}>
-        {title}
-        <Box
-          style={{
-            background: failed ? 'var(--red-a3)' : 'var(--amber-a3)',
-            color: failed ? 'var(--red-11)' : 'var(--amber-11)',
-            borderRadius: 'var(--radius-2)',
-            padding: 'var(--space-3)',
-          }}
-        >
-          <Text size="2">{failed ? t('chat.repository.picker.connectionsFailed') : t('chat.repository.picker.connectFirst')}</Text>
-        </Box>
-        <Flex justify="end" gap="2" style={{ marginTop: isMobile ? 'auto' : undefined }}>
-          <Button variant="outline" color="gray" size={isMobile ? '3' : '2'} onClick={onClose}>
-            {t('chat.repository.picker.cancel')}
-          </Button>
-          {failed ? null : (
-            <Button
-              size={isMobile ? '3' : '2'}
-              data-testid="repo-picker-connect-github"
-              onClick={() => {
-                onClose();
-                router.push(CONNECT_GITHUB_HREF);
-              }}
-            >
-              {t('chat.repository.picker.connectGithub')}
-            </Button>
-          )}
-        </Flex>
-      </Flex>
+      <AppDialog
+        {...dialog}
+        footer={
+          <>
+            {cancel}
+            {failed ? null : (
+              <Button
+                data-testid="repo-picker-connect-github"
+                onClick={() => {
+                  onClose();
+                  router.push(CONNECT_GITHUB_HREF);
+                }}
+              >
+                {t('chat.repository.picker.connectGithub')}
+              </Button>
+            )}
+          </>
+        }
+      >
+        <Notice tone={failed ? 'danger' : 'warning'} data-testid={failed ? 'repo-picker-connections-failed' : 'repo-picker-connect'}>
+          {failed ? t('chat.repository.picker.connectionsFailed') : t('chat.repository.picker.connectFirst')}
+        </Notice>
+      </AppDialog>
     );
   }
 
   const list = connections.value;
   return (
-    <Flex direction="column" gap="4" style={isMobile ? { flex: 1, minHeight: 0 } : undefined}>
-      {title}
-      <Flex direction="column" gap="1">
-        <Text size="1" weight="bold" as="label">
-          {t('chat.repository.picker.connection')}
-        </Text>
-        <Select.Root value={instanceId ?? undefined} onValueChange={(value) => { setSelected(null); setInstanceId(value); }} size={isMobile ? '3' : '2'}>
-          <Select.Trigger data-testid="repo-picker-connection" aria-label={t('chat.repository.picker.connection')} />
-          <Select.Content position="popper">
-            {list.map((c) => (
-              <Select.Item key={c.instanceId} value={c.instanceId}>
-                {c.name}
-              </Select.Item>
-            ))}
-          </Select.Content>
-        </Select.Root>
-      </Flex>
-
-      <Flex direction="column" gap="1" style={isMobile ? { flex: 1, minHeight: 0 } : undefined}>
-        <Text size="1" weight="bold" as="label" htmlFor="repo-picker-search">
-          {t('chat.repository.picker.repository')}
-        </Text>
-        <TextField.Root
-          id="repo-picker-search"
-          data-testid="repo-picker-search"
-          size={isMobile ? '3' : '2'}
-          value={search}
-          placeholder={t('chat.repository.picker.search')}
-          onChange={(e) => setSearch(e.target.value)}
-        >
-          <TextField.Slot side="right">
-            <MaterialIcon name="search" size={16} color="var(--slate-11)" />
-          </TextField.Slot>
-        </TextField.Root>
-        <Box
-          role="listbox"
-          aria-label={t('chat.repository.picker.repository')}
-          data-testid="repo-picker-list"
-          style={{
-            border: '1px solid var(--olive-5)',
-            borderRadius: 'var(--radius-2)',
-            overflowY: 'auto',
-            maxHeight: isMobile ? undefined : 220,
-            flex: isMobile ? 1 : undefined,
-            minHeight: rowHeight * 2,
-          }}
-        >
-          {repos.state === 'loading' ? (
-            <ListSkeleton variant="menu-row" count={6} statusLabel={t('chat.repository.picker.loading')} />
-          ) : repos.state === 'failed' ? (
-            <Text as="p" size="2" color="gray" style={{ padding: 'var(--space-3)', margin: 0 }}>
-              {t('chat.repository.picker.reposFailed')}
-            </Text>
-          ) : repos.value.items.length === 0 ? (
-            <Text as="p" size="2" color="gray" data-testid="repo-picker-empty" style={{ padding: 'var(--space-3)', margin: 0 }}>
-              {query.trim() ? t('chat.repository.picker.noMatch') : t('chat.repository.picker.none')}
-            </Text>
-          ) : (
-            <>
-              {repos.value.items.map((repo, index) => (
-                <RepositoryRow
-                  key={repo.fullName}
-                  repo={repo}
-                  first={index === 0}
-                  height={rowHeight}
-                  selected={selected?.fullName === repo.fullName}
-                  onSelect={() => setSelected(repo)}
-                />
-              ))}
-              {repos.value.hasMore ? (
-                <Flex justify="center" style={{ borderTop: '1px solid var(--olive-5)' }}>
-                  <Button variant="ghost" size="2" onClick={() => void loadMore()} style={{ minHeight: rowHeight, margin: 0 }}>
-                    {t('chat.repository.picker.loadMore')}
-                  </Button>
-                </Flex>
-              ) : null}
-            </>
-          )}
-        </Box>
-      </Flex>
-
-      <Flex direction="column" gap="1">
-        <Text size="1" weight="bold" as="label">
-          {t('chat.repository.picker.branch')}
-        </Text>
-        <Select.Root value={branch || undefined} onValueChange={setBranch} disabled={!selected} size={isMobile ? '3' : '2'}>
-          <Select.Trigger
-            data-testid="repo-picker-branch"
-            aria-label={t('chat.repository.picker.branch')}
-            placeholder={t('chat.repository.picker.branchFirst')}
-          />
-          <Select.Content position="popper">
-            {branchOptions.map((b) => (
-              <Select.Item key={b.name} value={b.name}>
-                {b.default ? t('chat.repository.picker.defaultBranch', { branch: b.name }) : b.name}
-              </Select.Item>
-            ))}
-          </Select.Content>
-        </Select.Root>
-      </Flex>
-
-      {selected ? (
-        <Box data-testid="repo-picker-note" style={{ background: 'var(--olive-2)', borderRadius: 'var(--radius-2)', padding: 'var(--space-3)' }}>
-          <Text as="p" size="2" color="gray" style={{ margin: 0 }}>
-            {t('chat.repository.picker.whatHappens')}
+    <AppDialog
+      {...dialog}
+      footer={
+        <>
+          {cancel}
+          <Button data-testid="repo-picker-use" disabled={!selected || saving} loading={saving} onClick={() => void use()}>
+            {t('chat.repository.picker.use')}
+          </Button>
+        </>
+      }
+    >
+      <Flex direction="column" gap="4" className="enter-fade">
+        <Flex direction="column" gap="1">
+          <Text size="2" weight="medium" as="label">
+            {t('chat.repository.picker.connection')}
           </Text>
-          <Box asChild style={{ margin: 'var(--space-1) 0 0', paddingLeft: 18, color: 'var(--slate-11)', fontSize: 'var(--font-size-2)' }}>
-            <ul>
-              <li>{t('chat.repository.picker.noteCopy', { repository: selected.fullName })}</li>
-              <li>{t('chat.repository.picker.noteBranch')}</li>
-              <li>{t('chat.repository.picker.noteToken', { branch: branch || selected.defaultBranch })}</li>
-              <li>{t('chat.repository.picker.notePullRequest', { branch: branch || selected.defaultBranch })}</li>
-            </ul>
+          <Select.Root value={instanceId ?? undefined} onValueChange={(value) => { setSelected(null); setInstanceId(value); }}>
+            <Select.Trigger data-testid="repo-picker-connection" aria-label={t('chat.repository.picker.connection')} />
+            <Select.Content position="popper">
+              {list.map((c) => (
+                <Select.Item key={c.instanceId} value={c.instanceId}>
+                  {c.name}
+                </Select.Item>
+              ))}
+            </Select.Content>
+          </Select.Root>
+        </Flex>
+
+        <Flex direction="column" gap="1">
+          <Text size="2" weight="medium" as="label" htmlFor="repo-picker-search">
+            {t('chat.repository.picker.repository')}
+          </Text>
+          <SearchField
+            id="repo-picker-search"
+            data-testid="repo-picker-search"
+            value={search}
+            placeholder={t('chat.repository.picker.search')}
+            onChange={setSearch}
+          />
+          <Box
+            role="listbox"
+            aria-label={t('chat.repository.picker.repository')}
+            data-testid="repo-picker-list"
+            style={{
+              border: '1px solid var(--border-default)',
+              borderRadius: 'var(--radius-3)',
+              overflowY: 'auto',
+              maxHeight: 220,
+              minHeight: ROW_HEIGHT * 2,
+            }}
+          >
+            {repos.state === 'loading' ? (
+              <ListSkeleton variant="menu-row" count={6} statusLabel={t('chat.repository.picker.loading')} />
+            ) : repos.state === 'failed' ? (
+              <Text as="p" size="2" color="gray" style={{ padding: 'var(--space-3)', margin: 0 }}>
+                {t('chat.repository.picker.reposFailed')}
+              </Text>
+            ) : repos.value.items.length === 0 ? (
+              <Text as="p" size="2" color="gray" data-testid="repo-picker-empty" style={{ padding: 'var(--space-3)', margin: 0 }}>
+                {query.trim() ? t('chat.repository.picker.noMatch') : t('chat.repository.picker.none')}
+              </Text>
+            ) : (
+              <>
+                {repos.value.items.map((repo, index) => (
+                  <RepositoryRow
+                    key={repo.fullName}
+                    repo={repo}
+                    first={index === 0}
+                    selected={selected?.fullName === repo.fullName}
+                    onSelect={() => setSelected(repo)}
+                  />
+                ))}
+                {repos.value.hasMore ? (
+                  <Flex justify="center" p="1" style={{ borderTop: '1px solid var(--border-subtle)' }}>
+                    <Button intent="link" size="sm" onClick={() => void loadMore()}>
+                      {t('chat.repository.picker.loadMore')}
+                    </Button>
+                  </Flex>
+                ) : null}
+              </>
+            )}
           </Box>
-        </Box>
-      ) : null}
+        </Flex>
 
-      {refusal ? (
-        <Text as="p" size="2" role="alert" data-testid="repo-picker-refusal" style={{ color: 'var(--red-11)', margin: 0 }}>
-          {refusal}
-        </Text>
-      ) : null}
+        <Flex direction="column" gap="1">
+          <Text size="2" weight="medium" as="label">
+            {t('chat.repository.picker.branch')}
+          </Text>
+          <Select.Root value={branch || undefined} onValueChange={setBranch} disabled={!selected}>
+            <Select.Trigger
+              data-testid="repo-picker-branch"
+              aria-label={t('chat.repository.picker.branch')}
+              placeholder={t('chat.repository.picker.branchFirst')}
+            />
+            <Select.Content position="popper">
+              {branchOptions.map((b) => (
+                <Select.Item key={b.name} value={b.name}>
+                  {b.default ? t('chat.repository.picker.defaultBranch', { branch: b.name }) : b.name}
+                </Select.Item>
+              ))}
+            </Select.Content>
+          </Select.Root>
+        </Flex>
 
-      <Flex justify="end" gap="2">
-        <Button variant="outline" color="gray" size={isMobile ? '3' : '2'} onClick={onClose}>
-          {t('chat.repository.picker.cancel')}
-        </Button>
-        <Button
-          size={isMobile ? '3' : '2'}
-          data-testid="repo-picker-use"
-          disabled={!selected || saving}
-          loading={saving}
-          onClick={() => void use()}
-        >
-          {t('chat.repository.picker.use')}
-        </Button>
+        {selected ? (
+          <Card data-testid="repo-picker-note" surface="subtle" padding="sm">
+            <Text as="p" size="2" color="gray" style={{ margin: 0 }}>
+              {t('chat.repository.picker.whatHappens')}
+            </Text>
+            <Box asChild style={{ margin: 'var(--space-1) 0 0', paddingLeft: 18, color: 'var(--text-secondary)', fontSize: 'var(--font-size-2)' }}>
+              <ul>
+                <li>{t('chat.repository.picker.noteCopy', { repository: selected.fullName })}</li>
+                <li>{t('chat.repository.picker.noteBranch')}</li>
+                <li>{t('chat.repository.picker.noteToken', { branch: branch || selected.defaultBranch })}</li>
+                <li>{t('chat.repository.picker.notePullRequest', { branch: branch || selected.defaultBranch })}</li>
+              </ul>
+            </Box>
+          </Card>
+        ) : null}
+
+        {refusal ? (
+          <Notice tone="danger" role="alert" data-testid="repo-picker-refusal">
+            {refusal}
+          </Notice>
+        ) : null}
       </Flex>
-    </Flex>
+    </AppDialog>
   );
 }
 
 function RepositoryRow({
   repo,
   first,
-  height,
   selected,
   onSelect,
 }: {
   repo: GithubRepository;
   first: boolean;
-  height: number;
   selected: boolean;
   onSelect: () => void;
 }) {
   const { t } = useTranslation();
-  const [hovered, setHovered] = useState(false);
   const updated = Date.parse(repo.updatedAt);
   return (
     <Flex
@@ -398,8 +362,7 @@ function RepositoryRow({
       justify="between"
       gap="2"
       onClick={onSelect}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      className="hover-fill focus-ring-inset"
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
@@ -407,10 +370,10 @@ function RepositoryRow({
         }
       }}
       style={{
-        minHeight: height,
+        minHeight: ROW_HEIGHT,
         padding: '0 var(--space-3)',
-        borderTop: first ? undefined : '1px solid var(--olive-5)',
-        background: selected ? 'var(--accent-a3)' : hovered ? 'var(--olive-3)' : undefined,
+        borderTop: first ? undefined : '1px solid var(--border-subtle)',
+        backgroundColor: selected ? 'var(--accent-a3)' : undefined,
         cursor: 'pointer',
       }}
     >
@@ -419,13 +382,9 @@ function RepositoryRow({
           {repo.fullName}
         </Text>
         {repo.private ? (
-          <Text
-            size="1"
-            data-testid="repo-picker-private"
-            style={{ color: 'var(--slate-11)', border: '1px solid var(--olive-6)', borderRadius: 'var(--radius-1)', padding: '0 4px', flexShrink: 0 }}
-          >
+          <Badge data-testid="repo-picker-private" style={{ flexShrink: 0 }}>
             {t('chat.repository.picker.private')}
-          </Text>
+          </Badge>
         ) : null}
       </Flex>
       {Number.isFinite(updated) ? (

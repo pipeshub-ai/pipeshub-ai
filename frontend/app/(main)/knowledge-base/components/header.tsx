@@ -1,13 +1,15 @@
 'use client';
 
-import React, { useMemo, useState, useRef, useEffect } from 'react';
-import { Flex, Text, Button, IconButton, Box, DropdownMenu, SegmentedControl } from '@radix-ui/themes';
+import React, { useMemo, useState } from 'react';
+import { Flex, Text, DropdownMenu } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { IconMenuItem } from '@/app/components/ui/icon-menu-item';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { SidebarExpandButton } from '@/app/components/sidebar/sidebar-expand-button';
 import { useKnowledgeBaseStore } from '../store';
-import type { ViewMode, PageViewMode, Breadcrumb, NodeType } from '../types';
+import type { PageViewMode, Breadcrumb, NodeType } from '../types';
 import { KbNodeNameIcon } from '../utils/kb-node-name-icon';
 import { FolderIcon } from '@/app/components/ui';
 import { useTranslation } from 'react-i18next';
@@ -15,24 +17,9 @@ import { ShareHeaderGroup } from '@/app/components/share';
 import type { SharedAvatarMember } from '@/app/components/share';
 import { PermissionLockIcon } from '@/config';
 import { HeaderOverflowMenu } from '@/app/(main)/workspace/components/header-overflow-menu';
+import { ViewToggle } from '@/app/components/data-display/view-toggle';
+import { RenameField } from './rename-field';
 
-
-// Radix offsets ghost buttons by their own padding; these set their own, so the
-// offset only pushes the hover box into the neighbouring control.
-const HEADER_TEXT_BUTTON: React.CSSProperties = {
-  cursor: 'pointer',
-  height: 28,
-  minHeight: 28,
-  boxSizing: 'border-box',
-  padding: '0 8px',
-  gap: 6,
-  margin: 0,
-  fontSize: '14px',
-  fontWeight: 400,
-  color: 'var(--neutral-11)',
-  borderRadius: 'var(--radius-2)',
-};
-const HEADER_ICON_BUTTON: React.CSSProperties = { cursor: 'pointer', margin: 0 };
 interface KBHeaderProps {
   pageViewMode: PageViewMode;
   breadcrumbs?: Breadcrumb[];
@@ -99,45 +86,6 @@ function BreadcrumbItem({
   const canRename = isLast && !!onRename && crumb.nodeType !== 'kb' && crumb.nodeType !== 'all-records';
 
   const [isEditing, setIsEditing] = useState(false);
-  const [editValue, setEditValue] = useState('');
-  const inputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (isEditing && inputRef.current) {
-      inputRef.current.focus();
-      inputRef.current.select();
-    }
-  }, [isEditing]);
-
-  const startEditing = () => {
-    setEditValue(crumb.name);
-    setIsEditing(true);
-  };
-
-  const handleSave = async () => {
-    const trimmed = editValue.trim();
-    if (!trimmed || trimmed === crumb.name) {
-      setIsEditing(false);
-      return;
-    }
-    try {
-      await onRename!(crumb.id, crumb.nodeType, trimmed);
-    } catch {
-      // Error toast handled by parent; revert
-    }
-    setIsEditing(false);
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      handleSave();
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      setIsEditing(false);
-    }
-  };
-
   return (
     // A long name ends in "…": an ancestor's past 192px, the current one's when the row runs out of room. Icons and
     // the info button never shrink, so they always show.
@@ -146,24 +94,10 @@ function BreadcrumbItem({
         <CrumbIcon crumb={crumb} connector={connector} size={18} />
       </Flex>
       {isEditing ? (
-        <input
-          ref={inputRef}
-          value={editValue}
-          onChange={(e) => setEditValue(e.target.value)}
-          onBlur={handleSave}
-          onKeyDown={handleKeyDown}
-          style={{
-            font: 'inherit',
-            fontSize: '14px',
-            fontWeight: 500,
-            color: 'var(--slate-12)',
-            backgroundColor: 'var(--slate-1)',
-            border: '1px solid var(--accent-8)',
-            borderRadius: 'var(--radius-1)',
-            padding: 'var(--space-1) var(--space-2)',
-            outline: 'none',
-            minWidth: '100px',
-          }}
+        <RenameField
+          name={crumb.name}
+          onSave={(name) => onRename!(crumb.id, crumb.nodeType, name)}
+          onClose={() => setIsEditing(false)}
         />
       ) : (
         <Text
@@ -172,9 +106,9 @@ function BreadcrumbItem({
           weight="medium"
           truncate
           title={crumb.name}
-          onClick={canRename ? startEditing : (isClickable ? onClick : undefined)}
+          onClick={canRename ? () => setIsEditing(true) : (isClickable ? onClick : undefined)}
           style={{
-            color: isLast ? 'var(--slate-12)' : 'var(--slate-11)',
+            color: isLast ? 'var(--text-primary)' : 'var(--text-secondary)',
             cursor: canRename ? 'text' : (isClickable ? 'pointer' : 'default'),
             minWidth: 0,
             maxWidth: isLast ? undefined : 'calc(var(--space-9) * 3)',
@@ -192,14 +126,9 @@ function BreadcrumbItem({
       )}
       {isLast && !isEditing && crumb.nodeType !== 'all-records' && (
         <IconButton
-          variant="ghost"
-          color="gray"
-          size="1"
-          className="touch-hit ghost-box"
           aria-label={t('common.showDetails')}
           title={t('common.showDetails')}
           onClick={onInfoClick}
-          style={{ flexShrink: 0 }}
         >
           <MaterialIcon name="info" size={16} color="var(--emerald-11)" />
         </IconButton>
@@ -209,7 +138,7 @@ function BreadcrumbItem({
 }
 
 function BreadcrumbSeparator() {
-  return <MaterialIcon name="chevron_right" size={16} color="var(--slate-11)" style={{ flexShrink: 0 }} />;
+  return <MaterialIcon name="chevron_right" size={16} color="var(--text-secondary)" style={{ flexShrink: 0 }} />;
 }
 
 export function Header({
@@ -262,21 +191,10 @@ export function Header({
   const trailConnector = breadcrumbs?.find((c) => c.nodeType === 'app')?.subType;
 
   const renderBreadcrumbs = () => {
-    // if (!breadcrumbs || breadcrumbs.length === 0) {
-    //   return (
-    //     <Flex align="center" gap="2">
-    //       <FolderIcon variant="default" size={18} color="var(--emerald-11)" />
-    //       <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-    //         {currentTitle}
-    //       </Text>
-    //     </Flex>
-    //   );
-    // }
-
     // The root has no trail; name the page so the toolbar is not blank.
     if (!breadcrumbs || breadcrumbs.length === 0) {
       return (
-        <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', whiteSpace: 'nowrap' }}>
+        <Text size="2" weight="medium" style={{ color: 'var(--text-primary)', whiteSpace: 'nowrap' }}>
           {isCollectionsMode ? t('nav.collections') : t('nav.allRecords')}
         </Text>
       );
@@ -309,9 +227,7 @@ export function Header({
       items.push(
         <DropdownMenu.Root key="hidden-crumbs">
           <DropdownMenu.Trigger>
-            <IconButton variant="soft" color="gray" size="1" className="touch-hit" aria-label={t('common.more')} style={{ flexShrink: 0 }}>
-              <MaterialIcon name="more_horiz" size={16} />
-            </IconButton>
+            <IconButton icon="more_horiz" aria-label={t('common.more')} />
           </DropdownMenu.Trigger>
           <DropdownMenu.Content align="start">
             {hiddenCrumbs.map((crumb) => (
@@ -359,7 +275,7 @@ export function Header({
       style={{
         height: '40px',
         padding: isDrawerLayout ? '0 var(--space-2) 0 var(--space-3)' : '0 var(--space-3)',
-        borderBottom: '1px solid var(--olive-3)',
+        borderBottom: '1px solid var(--border-subtle)',
         backdropFilter: 'var(--frost-filter-subtle)',
         backgroundColor: 'var(--effects-translucent)',
         flexShrink: 0,
@@ -384,7 +300,7 @@ export function Header({
         >
           {isSearchActive ? (
             <Flex align="center" gap="2">
-              <Text asChild size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+              <Text asChild size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
                 <h1>{t('kb.searchResults')}</h1>
               </Text>
             </Flex>
@@ -395,38 +311,24 @@ export function Header({
       </Flex>
 
       {/* Right: Actions */}
-      <Flex align="center" gap={isMobile ? '1' : '4'} style={{ flexShrink: 0 }}>
-        {/* Common actions - always shown. Icon-only on mobile to save room. */}
-        <Flex align="center" gap={isMobile ? '1' : '2'}>
-          {isMobile ? (
-            <IconButton className="touch-hit" variant="ghost" size="3" color="gray" onClick={onFind} style={HEADER_ICON_BUTTON} aria-label={t('action.find')}>
-              <MaterialIcon name="search" size={18} color="var(--slate-11)" />
-            </IconButton>
-          ) : (
-            <Button variant="ghost" size="1" color="gray" onClick={onFind} style={HEADER_TEXT_BUTTON}>
-              <MaterialIcon name="search" size={14} color="var(--neutral-11)" />
-              {t('action.find')}
-            </Button>
-          )}
-          {!foldActions && (
-            <Button variant="ghost" size="1" color="gray" onClick={onRefresh} style={HEADER_TEXT_BUTTON}>
-              <MaterialIcon name="refresh" size={14} color="var(--neutral-11)" />
-              {t('action.refresh')}
-            </Button>
-          )}
-          {!foldActions && showIndexingStatus && onIndexingStatusClick && (
-            <Button
-              variant="ghost"
-              size="1"
-              color="gray"
-              onClick={onIndexingStatusClick}
-              style={HEADER_TEXT_BUTTON}
-            >
-              <MaterialIcon name="analytics" size={14} color="var(--slate-11)" />
-              {t('collections.stats.menuLabel', { defaultValue: 'Analytics' })}
-            </Button>
-          )}
-        </Flex>
+      <Flex align="center" gap={isMobile ? '1' : '2'} style={{ flexShrink: 0 }}>
+        {isMobile ? (
+          <IconButton size="md" icon="search" onClick={onFind} aria-label={t('action.find')} />
+        ) : (
+          <Button intent="quiet" size="sm" icon="search" onClick={onFind}>
+            {t('action.find')}
+          </Button>
+        )}
+        {!foldActions && (
+          <Button intent="quiet" size="sm" icon="refresh" onClick={onRefresh}>
+            {t('action.refresh')}
+          </Button>
+        )}
+        {!foldActions && showIndexingStatus && onIndexingStatusClick && (
+          <Button intent="quiet" size="sm" icon="analytics" onClick={onIndexingStatusClick}>
+            {t('collections.stats.menuLabel', { defaultValue: 'Analytics' })}
+          </Button>
+        )}
 
         {/* Collections mode only actions */}
         {isCollectionsMode && (
@@ -438,28 +340,24 @@ export function Header({
                 <DropdownMenu.Trigger>
                   {isMobile ? (
                     <IconButton
-                      className="touch-hit"
-                      variant="solid"
-                      size="3"
-                      style={{ cursor: createPermissionDenied ? 'not-allowed' : 'pointer' }}
+                      intent="primary"
+                      size="md"
                       aria-label={t('action.new')}
                       data-testid="new-dropdown-trigger"
                       data-tour={onUpload ? 'kb-new' : undefined}
                       disabled={createPermissionDenied}
                     >
-                      <MaterialIcon name="add" size={18} color="white" />
+                      <MaterialIcon name="add" size={18} />
                       {createPermissionDenied && <PermissionLockIcon />}
                     </IconButton>
                   ) : (
                     <Button
-                      variant="solid"
-                      size="1"
-                      style={{ cursor: createPermissionDenied ? 'not-allowed' : 'pointer' }}
+                      size="sm"
+                      icon="add"
                       data-testid="new-dropdown-trigger"
                       data-tour={onUpload ? 'kb-new' : undefined}
                       disabled={createPermissionDenied}
                     >
-                      <MaterialIcon name="add" size={16} color="white" />
                       {t('action.new')}
                       {createPermissionDenied && <PermissionLockIcon />}
                     </Button>
@@ -498,28 +396,24 @@ export function Header({
               </DropdownMenu.Root>
             )}
 
-            {onPublish && (
-              <Button type="button" variant="soft" size={isMobile ? '2' : '1'} onClick={onPublish} aria-label={t('publications.open')}>
-                <MaterialIcon name="campaign" size={16} />
+            {onPublish && (isMobile ? (
+              <IconButton intent="accent" size="md" icon="campaign" type="button" onClick={onPublish} aria-label={t('publications.open')} />
+            ) : (
+              <Button intent="accent" size="sm" icon="campaign" type="button" onClick={onPublish}>
                 {t('publications.open')}
               </Button>
-            )}
+            ))}
 
             {/* Share: the full avatar group on desktop, a single icon button on phones */}
             {onShare && (isMobile ? (
               <Flex align="center" gap="1">
                 <IconButton
-                  className="touch-hit"
-                  variant="ghost"
-                  size="3"
-                  color="gray"
+                  size="md"
+                  icon="person_add"
                   onClick={sharePermissionDenied ? () => undefined : onShare}
                   aria-disabled={sharePermissionDenied || undefined}
-                  style={HEADER_ICON_BUTTON}
                   aria-label={t('dialog.shareCollection')}
-                >
-                  <MaterialIcon name="person_add" size={18} color="var(--slate-11)" />
-                </IconButton>
+                />
                 {sharePermissionDenied && <PermissionLockIcon />}
               </Flex>
             ) : (
@@ -548,23 +442,7 @@ export function Header({
             ]}
           />
         ) : (
-          <SegmentedControl.Root
-            value={viewMode}
-            onValueChange={(value) => setViewMode(value as ViewMode)}
-            size="1"
-            data-icon-only=""
-          >
-            <SegmentedControl.Item value="grid" aria-label={t('artifacts.gridView')}>
-              <Flex align="center" justify="center">
-                <MaterialIcon name="grid_on" size={16} />
-              </Flex>
-            </SegmentedControl.Item>
-            <SegmentedControl.Item value="list" aria-label={t('artifacts.listView')}>
-              <Flex align="center" justify="center">
-                <MaterialIcon name="view_list" size={16} />
-              </Flex>
-            </SegmentedControl.Item>
-          </SegmentedControl.Root>
+          <ViewToggle value={viewMode} onChange={setViewMode} />
         )}
       </Flex>
     </Flex>

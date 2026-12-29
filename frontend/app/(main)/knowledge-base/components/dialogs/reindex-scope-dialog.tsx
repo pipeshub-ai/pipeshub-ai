@@ -1,8 +1,9 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Dialog, Flex, Text, Button, RadioGroup, VisuallyHidden } from '@radix-ui/themes';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { Flex, RadioGroup, Text } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import {
   getReindexMenuLabel,
@@ -11,6 +12,11 @@ import {
 import { FOLDER_REINDEX_DEPTH, REINDEX_SELF_DEPTH } from '../../constants';
 
 export type ReindexScopeChoice = 'self' | 'subtree';
+
+const CHOICES: { value: ReindexScopeChoice; labelKey: string; defaultLabel: string }[] = [
+  { value: 'self', labelKey: 'reindexScope.thisItemOnly', defaultLabel: 'This item only' },
+  { value: 'subtree', labelKey: 'reindexScope.withChildren', defaultLabel: 'This item and all children' },
+];
 
 export interface ReindexScopeDialogProps {
   open: boolean;
@@ -49,77 +55,41 @@ export function ReindexScopeDialog({
   };
 
   return (
-    <Dialog.Root open={open} onOpenChange={(next) => !isSubmitting && onOpenChange(next)}>
-      <Dialog.Content
-        style={{
-          maxWidth: '28rem',
-          padding: 'var(--space-5)',
-        }}
+    <AppDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      busy={isSubmitting}
+      width="sm"
+      title={primaryLabel}
+      description={t('reindexScope.description', {
+        name: itemName,
+        defaultValue: 'Choose what to index for "{{name}}".',
+      })}
+      footer={
+        <>
+          <Button intent="secondary" disabled={isSubmitting} onClick={() => onOpenChange(false)}>
+            {t('common.cancel', { defaultValue: 'Cancel' })}
+          </Button>
+          <Button loading={isSubmitting} onClick={() => void handleConfirm()}>
+            {primaryLabel}
+          </Button>
+        </>
+      }
+    >
+      <RadioGroup.Root
+        aria-label={primaryLabel}
+        value={scope}
+        onValueChange={(v) => setScope(v as ReindexScopeChoice)}
       >
-        <VisuallyHidden>
-          <Dialog.Title>{primaryLabel}</Dialog.Title>
-        </VisuallyHidden>
-        <Flex direction="column" gap="4">
-          <Flex direction="column" gap="1">
-            <Text size="5" weight="bold">
-              {primaryLabel}
-            </Text>
-            <Text size="2" style={{ color: 'var(--slate-11)' }}>
-              {t('reindexScope.description', {
-                name: itemName,
-                defaultValue: 'Choose what to index for "{{name}}".',
-              })}
-            </Text>
-          </Flex>
-
-          <RadioGroup.Root
-            value={scope}
-            onValueChange={(v) => setScope(v as ReindexScopeChoice)}
-          >
-            <Flex direction="column" gap="3">
-              <Text as="label" size="2">
-                <Flex align="start" gap="2" style={{ cursor: 'pointer' }}>
-                  <RadioGroup.Item value="self" style={{ marginTop: 2 }} />
-                  <Flex direction="column" gap="0">
-                    <Text weight="medium">
-                      {t('reindexScope.thisItemOnly', { defaultValue: 'This item only' })}
-                    </Text>
-                  </Flex>
-                </Flex>
-              </Text>
-              <Text as="label" size="2">
-                <Flex align="start" gap="2" style={{ cursor: 'pointer' }}>
-                  <RadioGroup.Item value="subtree" style={{ marginTop: 2 }} />
-                  <Flex direction="column" gap="0">
-                    <Text weight="medium">
-                      {t('reindexScope.withChildren', {
-                        defaultValue: 'This item and all children',
-                      })}
-                    </Text>
-                  </Flex>
-                </Flex>
-              </Text>
+        {CHOICES.map(({ value, labelKey, defaultLabel }) => (
+          <Text key={value} as="label" size="2" style={{ cursor: 'pointer' }}>
+            <Flex align="center" gap="2" py="1">
+              <RadioGroup.Item value={value} />
+              {t(labelKey, { defaultValue: defaultLabel })}
             </Flex>
-          </RadioGroup.Root>
-
-          <Flex justify="end" gap="2">
-            <Button
-              variant="outline"
-              color="gray"
-              disabled={isSubmitting}
-              onClick={() => onOpenChange(false)}
-            >
-              {t('common.cancel', { defaultValue: 'Cancel' })}
-            </Button>
-            <LoadingButton
-              loading={isSubmitting}
-              onClick={() => void handleConfirm()}
-            >
-              {primaryLabel}
-            </LoadingButton>
-          </Flex>
-        </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
+          </Text>
+        ))}
+      </RadioGroup.Root>
+    </AppDialog>
   );
 }

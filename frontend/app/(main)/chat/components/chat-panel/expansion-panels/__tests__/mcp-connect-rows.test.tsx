@@ -108,7 +108,6 @@ describe('McpConnectRows', () => {
     renderInTheme(
       <McpConnectRows
         servers={mcpServersToConnect(entries, { isAdmin: false, listed: new Set() })}
-        rowStyle={{}}
         onConnected={onConnected}
       />,
     );

@@ -2,9 +2,9 @@
 
 import React, { useRef, useState, useSyncExternalStore } from 'react';
 import { useScrollEdges } from '@/lib/hooks/use-scroll-edges';
-import { Box, Flex, Text, IconButton } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { KbNodeNameIcon } from '@/app/(main)/knowledge-base/utils/kb-node-name-icon';
 import type { NodeType } from '@/app/(main)/knowledge-base/types';
 import type { SelectedNodeKind } from '@/chat/utils/tree-selection';
@@ -81,11 +81,8 @@ export function AttachmentRemoveButton({
   const shown = visible || coarse;
   return (
     <IconButton
-      size="1"
-      variant="solid"
-      color="gray"
-      highContrast
-      className="touch-hit"
+      intent="secondary"
+      icon="close"
       data-chip-remove=""
       aria-label={label}
       onClick={(event) => {
@@ -104,16 +101,13 @@ export function AttachmentRemoveButton({
         border: 'calc(var(--space-1) * 0.75) solid transparent',
         backgroundClip: 'padding-box',
         padding: 0,
-        margin: 0,
         borderRadius: '50%',
         boxShadow: 'var(--shadow-2)',
         zIndex: 1,
         opacity: shown ? 1 : 0,
         transition: 'opacity var(--motion-micro) var(--motion-ease)',
       }}
-    >
-      <MaterialIcon name="close" size={12} />
-    </IconButton>
+     />
   );
 }
 
@@ -143,7 +137,7 @@ function CollectionPill({ item, removable = false, onRemove }: CollectionPillPro
         paddingRight: 'calc(var(--space-2) + var(--space-1) / 2)',
         backgroundColor: 'var(--surface-raised)',
         border: '1px solid var(--border-strong)',
-        borderRadius: 'var(--radius-4)',
+        borderRadius: 'var(--radius-3)',
       }}
     >
       <Flex align="center" justify="center" aria-hidden style={{ flexShrink: 0 }}>
@@ -185,9 +179,10 @@ function RailArrow({ dir, onClick }: { dir: 'left' | 'right'; onClick: () => voi
   const { t } = useTranslation();
   return (
     <IconButton
-      size="1"
-      variant="ghost"
-      color="gray"
+      intent="secondary"
+      size="sm"
+      round
+      icon={dir === 'left' ? 'chevron_left' : 'chevron_right'}
       aria-label={dir === 'left' ? t('chat.scrollAttachmentsLeft') : t('chat.scrollAttachmentsRight')}
       onClick={(event) => {
         event.stopPropagation();
@@ -198,19 +193,11 @@ function RailArrow({ dir, onClick }: { dir: 'left' | 'right'; onClick: () => voi
         [dir]: 0,
         top: '50%',
         transform: 'translateY(-50%)',
-        width: 'var(--space-5)',
-        height: 'var(--space-5)',
-        minWidth: 'var(--space-5)',
-        margin: 0,
-        padding: 0,
-        borderRadius: '50%',
-        background: 'var(--color-background)',
+        backgroundColor: 'var(--surface-raised)',
         boxShadow: 'var(--shadow-2)',
         zIndex: 2,
       }}
-    >
-      <MaterialIcon name={dir === 'left' ? 'chevron_left' : 'chevron_right'} size={16} color="var(--text-secondary)" />
-    </IconButton>
+    />
   );
 }
 

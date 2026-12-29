@@ -3,8 +3,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Flex, Spinner, Text } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Box, Flex, Spinner, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { ChoiceRows, defaultFirst, icon, logo, type Choice } from '@/app/(main)/components/choice-rows';
 import { toast } from '@/lib/store/toast-store';
 import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
@@ -184,7 +184,7 @@ export function SetupStepCard({
             overflow: 'hidden',
           }}
         >
-          <Flex direction="column" gap="1" px="4" py="2" style={{ borderBottom: '1px solid var(--olive-4)' }}>
+          <Flex direction="column" gap="1" px="4" py="2" style={{ borderBottom: '1px solid var(--border-default)' }}>
             <Text size="1" color="gray">
               {t('setupChat.card.eyebrow')}
             </Text>
@@ -205,8 +205,8 @@ export function SetupStepCard({
             )}
           </Box>
           {(locked || SKIPPABLE_STEPS.includes(step)) && (
-            <Flex justify="end" px="4" py="2" style={{ borderTop: '1px solid var(--olive-4)' }}>
-              <Button size="2" variant="soft" color="gray" onClick={() => onSkip(step)}>
+            <Flex justify="end" px="4" py="2" style={{ borderTop: '1px solid var(--border-default)' }}>
+              <Button intent="secondary" onClick={() => onSkip(step)}>
                 {t('setupChat.notNow')}
               </Button>
             </Flex>

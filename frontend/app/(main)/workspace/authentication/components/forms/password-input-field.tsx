@@ -35,7 +35,7 @@ export function PasswordInputField({ field, value, onChange, revealed = false }:
         </TextField.Slot>
       </SecretTextField>
       {field.helperText && (
-        <Text size="1" style={{ color: 'var(--slate-11)' }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
           {field.helperText}
         </Text>
       )}

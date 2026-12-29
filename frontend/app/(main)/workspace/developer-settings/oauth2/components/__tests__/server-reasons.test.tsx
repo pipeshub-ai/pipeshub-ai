@@ -108,7 +108,7 @@ describe('Manage OAuth application', () => {
     );
   });
 
-  it('a refused load says why, next to Retry', async () => {
+  it('a refused load says why, next to Try again', async () => {
     fakeApi({
       'GET /api/v1/oauth-clients/a1': refusal(404, 'This application was deleted'),
       'GET /api/v1/oauth-clients/scopes': SCOPES,
@@ -154,7 +154,7 @@ describe('Create OAuth application', () => {
 });
 
 describe('OAuth applications page', () => {
-  it('a refused list says why, next to Retry', async () => {
+  it('a refused list says why, next to Try again', async () => {
     fakeApi({ 'GET /api/v1/oauth-clients': refusal(403, 'Only an administrator can see OAuth applications') });
     // The page waits for the signed-in profile before it asks for the list.
     useUserStore.setState({ isInitialized: true });
@@ -165,6 +165,6 @@ describe('OAuth applications page', () => {
         `${text.errorGeneric}. Only an administrator can see OAuth applications. Reference: req-3`
       )
     ).toBeTruthy();
-    expect(screen.getByRole('button', { name: text.retry })).toBeTruthy();
+    expect(screen.getByRole('button', { name: en.action.tryAgain })).toBeTruthy();
   });
 });

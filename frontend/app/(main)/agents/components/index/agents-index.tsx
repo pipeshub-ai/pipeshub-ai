@@ -1,7 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { Box, Button, Flex, IconButton, Text, TextField } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -9,6 +11,7 @@ import { PaginationFooter } from '@/app/components/data-display/pagination-foote
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { useDeferredLoading } from '@/app/components/ui/use-deferred-loading';
 import { EmptyState, NoResults } from '@/app/components/ui/empty-state';
+import { SearchField } from '@/app/components/ui/search-field';
 import { SidebarExpandButton } from '@/app/components/sidebar/sidebar-expand-button';
 import { useDebouncedSearch } from '@/knowledge-base/hooks/use-debounced-search';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
@@ -67,17 +70,6 @@ const HEADER_CELL: CSSProperties = {
   boxSizing: 'border-box',
   display: 'flex',
   alignItems: 'center',
-};
-
-/** The quiet Find of the Collections, All records and All artifacts headers (28px), on tokens. */
-const FIND_BUTTON: CSSProperties = {
-  height: 'calc(var(--space-5) + var(--space-1))',
-  padding: '0 var(--space-2)',
-  gap: 'calc(var(--space-1) * 1.5)',
-  margin: 0,
-  fontWeight: 'var(--font-weight-regular)',
-  color: 'var(--text-secondary)',
-  borderRadius: 'var(--radius-2)',
 };
 
 /** The Agents index: every agent you can use, a page at a time, with its owner and when it last changed. */
@@ -213,9 +205,13 @@ export function AgentsIndex() {
       />
     );
   } else if (ready && result.agents.length > 0) {
-    body = result.agents.map((agent) => (
-      <AgentIndexRow key={agentKeyOf(agent)} agent={agent} owner={ownerOf(agent)} onDeleted={handleDeleted} />
-    ));
+    body = (
+      <div className="enter-fade">
+        {result.agents.map((agent) => (
+          <AgentIndexRow key={agentKeyOf(agent)} agent={agent} owner={ownerOf(agent)} onDeleted={handleDeleted} />
+        ))}
+      </div>
+    );
   }
 
   let emptyState: ReactNode = null;
@@ -262,50 +258,24 @@ export function AgentsIndex() {
         {/* Find, then the page's primary furthest right: the Collections header's order. */}
         <Flex align="center" gap="2" style={{ flexShrink: 0 }}>
           {searchOpen ? (
-            <IconButton
-              variant="ghost"
-              size="2"
-              color="gray"
-              className="ghost-box touch-hit"
-              onClick={closeSearch}
-              aria-label={t('agents.index.closeSearch')}
-            >
-              <MaterialIcon name="close" size={18} color="var(--text-secondary)" />
-            </IconButton>
+            <IconButton icon="close" onClick={closeSearch} aria-label={t('agents.index.closeSearch')} />
           ) : isMobile ? (
-            <IconButton
-              variant="ghost"
-              size="2"
-              color="gray"
-              className="ghost-box touch-hit"
-              onClick={() => setSearchOpen(true)}
-              aria-label={t('action.find')}
-            >
-              <MaterialIcon name="search" size={18} color="var(--text-secondary)" />
-            </IconButton>
+            <IconButton icon="search" onClick={() => setSearchOpen(true)} aria-label={t('action.find')} />
           ) : (
-            <Button variant="ghost" size="1" color="gray" onClick={() => setSearchOpen(true)} style={FIND_BUTTON}>
-              <MaterialIcon name="search" size={14} color="var(--text-secondary)" />
+            <Button intent="quiet" size="sm" icon="search" onClick={() => setSearchOpen(true)}>
               {t('action.find')}
             </Button>
           )}
           {canCreateAgent && harnessOn && (
             <IconButton
-              variant="ghost"
-              size="2"
-              color="gray"
-              className="ghost-box touch-hit"
-              style={isMobile ? undefined : { width: FIND_BUTTON.height, height: FIND_BUTTON.height }}
+              icon="upload_file"
               onClick={() => setImportOpen(true)}
               aria-label={t('agentTransfer.import.button')}
               title={t('agentTransfer.import.button')}
-            >
-              <MaterialIcon name="upload_file" size={18} color="var(--text-secondary)" />
-            </IconButton>
+            />
           )}
           {canCreateAgent && (
-            <Button data-tour="new-agent" size="1" variant="solid" className="touch-hit" style={{ height: FIND_BUTTON.height }} onClick={() => router.push('/agents/new')}>
-              <MaterialIcon name="add" size={16} />
+            <Button size="sm" icon="add" data-tour="new-agent" onClick={() => router.push('/agents/new')}>
               {t('chat.newAgent')}
             </Button>
           )}
@@ -323,21 +293,18 @@ export function AgentsIndex() {
             flexShrink: 0,
           }}
         >
-          <TextField.Root
+          <SearchField
             autoFocus
             value={searchInput}
-            onChange={(e) => setSearchInput(e.target.value)}
+            onChange={setSearchInput}
             onKeyDown={(e) => {
               if (e.key === 'Escape') closeSearch();
             }}
             placeholder={t('agents.index.searchPlaceholder')}
             aria-label={t('agents.index.searchLabel')}
+            loading={isLoading && result !== null}
             style={{ width: '100%' }}
-          >
-            <TextField.Slot>
-              <MaterialIcon name="search" size={16} color="var(--text-secondary)" />
-            </TextField.Slot>
-          </TextField.Root>
+          />
         </Flex>
       )}
 
@@ -346,7 +313,7 @@ export function AgentsIndex() {
           title={t('agents.index.loadFailedTitle')}
           description={t('agents.index.loadFailedDescription')}
           action={
-            <Button variant="soft" color="gray" onClick={() => void load(query)}>
+            <Button intent="secondary" onClick={() => void load(query)}>
               {t('action.tryAgain')}
             </Button>
           }
@@ -369,7 +336,7 @@ export function AgentsIndex() {
                 paddingInline: 'var(--space-2)',
                 position: 'sticky',
                 top: 0,
-                zIndex: 1,
+                zIndex: 'var(--z-sticky)',
                 backgroundColor: 'var(--surface-subtle)',
                 borderBottom: '1px solid var(--border-subtle)',
               }}

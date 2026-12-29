@@ -1,7 +1,8 @@
 'use client';
 
 import React from 'react';
-import { Flex, Text, Button } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 
 // Integration icon components
@@ -74,9 +75,7 @@ interface SuggestionChipProps {
 export function SuggestionChip({ text, icons, onClick, fullWidth, locked }: SuggestionChipProps) {
   return (
     <Button
-      variant="surface"
-      size="2"
-      color="gray"
+      intent="secondary"
       onClick={onClick}
       style={{
         width: fullWidth ? '100%' : undefined,
@@ -89,7 +88,7 @@ export function SuggestionChip({ text, icons, onClick, fullWidth, locked }: Sugg
     >
       <Flex align="center" gap="2" style={{ flex: fullWidth ? 1 : undefined, minWidth: 0 }}>
         <Flex align="center" gap="1" style={{ flexShrink: 0 }}>
-          {locked && <MaterialIcon name="lock" size={14} color="var(--slate-11)" />}
+          {locked && <MaterialIcon name="lock" size={14} color="var(--text-secondary)" />}
           {icons.map((icon, idx) => {
             const IconComponent = iconMap[icon];
             return <IconComponent key={idx} />;
@@ -99,7 +98,7 @@ export function SuggestionChip({ text, icons, onClick, fullWidth, locked }: Sugg
           size="1"
           weight="medium"
           style={{
-            color: 'var(--slate-11)',
+            color: 'var(--text-secondary)',
             whiteSpace: fullWidth ? 'normal' : undefined,
             lineHeight: fullWidth ? '1.4' : undefined,
           }}
@@ -111,7 +110,7 @@ export function SuggestionChip({ text, icons, onClick, fullWidth, locked }: Sugg
         <MaterialIcon
           name="north_east"
           size={14}
-          color="var(--slate-11)"
+          color="var(--text-secondary)"
           style={{ flexShrink: 0, marginLeft: 'var(--space-2)' }}
         />
       )}

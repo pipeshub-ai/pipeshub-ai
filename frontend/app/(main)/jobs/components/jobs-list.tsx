@@ -1,12 +1,11 @@
 'use client';
 
 import { useId, useMemo } from 'react';
-import { Button, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { VirtualRows } from '@/chat/components/virtual-rows/virtual-rows';
 import { toast } from '@/lib/store/toast-store';
-import { touchTarget } from '@/app/components/ui/responsive';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { useJobsStore } from '@/lib/harness-jobs/jobs-store';
 import { isLive } from '@/lib/harness-jobs/job-status';
 import { jobRowOfPersonRun, jobsSections, type JobRow, type JobsSection } from '@/lib/harness-jobs/jobs-list';
@@ -25,7 +24,7 @@ function Section({ section, now, action }: { section: JobsSection; now: number; 
   return (
     <section aria-labelledby={headingId} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
       <Flex align="center" justify="between" gap="2" style={{ minHeight: 28 }}>
-        <h2 id={headingId} style={{ margin: 0, fontSize: 'var(--font-size-2)', fontWeight: 'var(--font-weight-medium)', color: 'var(--slate-12)' }}>
+        <h2 id={headingId} style={{ margin: 0, fontSize: 'var(--font-size-2)', fontWeight: 'var(--font-weight-medium)', color: 'var(--text-primary)' }}>
           {section.label}
         </h2>
         {action}
@@ -50,7 +49,6 @@ function Section({ section, now, action }: { section: JobsSection; now: number; 
  */
 export function JobsList() {
   const { t } = useTranslation();
-  const isMobile = useIsMobile();
   const jobs = usePersonJobs();
   const cleared = useJobsStore((s) => s.cleared);
   const rows = useMemo(() => jobs.runs.map((run) => jobRowOfPersonRun(run, t, { whole: true })), [jobs.runs, t]);
@@ -72,9 +70,9 @@ export function JobsList() {
   const nothingRunning = rows.length > 0 && !rows.some((r) => isLive(r.status));
 
   return (
-    <Flex direction="column" gap="5">
+    <Flex direction="column" gap="5" className="enter-fade">
       {nothingRunning && (
-        <Text size="2" color="gray">
+        <Text size="2" style={{ color: 'var(--text-secondary)' }}>
           {t('jobsPage.nothingRunning')}
         </Text>
       )}
@@ -85,7 +83,7 @@ export function JobsList() {
           now={now}
           action={
             section.id === 'finished' && finished.length > 0 ? (
-              <Button size="1" variant="ghost" color="gray" onClick={clearFinished} style={{ margin: 0, ...touchTarget(isMobile) }}>
+              <Button intent="quiet" size="sm" onClick={clearFinished}>
                 {t('jobsPage.clearFinished')}
               </Button>
             ) : undefined
@@ -95,7 +93,7 @@ export function JobsList() {
       {sections.length === 0 && rows.length > 0 && <JobsMessage text={t('jobsPage.allCleared')} />}
       {jobs.hasMore && (
         <Flex justify="center">
-          <Button size="2" variant="soft" color="gray" onClick={jobs.loadMore} loading={jobs.loadingMore}>
+          <Button intent="secondary" onClick={jobs.loadMore} loading={jobs.loadingMore}>
             {t('jobsPage.loadMore')}
           </Button>
         </Flex>

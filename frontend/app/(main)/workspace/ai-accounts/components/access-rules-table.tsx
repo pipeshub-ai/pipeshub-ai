@@ -2,20 +2,11 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Flex, Table, Text } from '@radix-ui/themes';
+import { Flex, Table, Text, VisuallyHidden } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
 import { accountKindKey, providerName, reasonKey, rowAvailability } from '../access-copy';
 import type { AccessRule } from '../types';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
-
-// Radix's Table.Root puts its props on a wrapper, so the table is named by its caption.
-const VISUALLY_HIDDEN: React.CSSProperties = {
-  position: 'absolute',
-  width: 1,
-  height: 1,
-  overflow: 'hidden',
-  clip: 'rect(0 0 0 0)',
-  whiteSpace: 'nowrap',
-};
 
 export interface AccessRulesTableProps {
   rules: AccessRule[];
@@ -34,7 +25,7 @@ export function AccessRulesTable({ rules, label, control, controlHeader }: Acces
   const account = (rule: AccessRule) => (
     <Flex direction="column" gap="1">
       <Text size="2">{t(accountKindKey(rule.accountKind))}</Text>
-      <Text size="1" style={{ color: 'var(--slate-11)' }}>
+      <Text size="1" style={{ color: 'var(--text-secondary)' }}>
         {t(`aiAccounts.routes.${rule.route}`, { defaultValue: rule.route })}
         {rule.consumer ? ` · ${t('aiAccounts.table.consumer')}` : ''}
       </Text>
@@ -43,7 +34,10 @@ export function AccessRulesTable({ rules, label, control, controlHeader }: Acces
   const engines = (rule: AccessRule) => (rule.engines === null ? t('aiAccounts.table.allEngines') : rule.engines.join(', '));
   return (
     <Table.Root size="1" variant="ghost">
-      <caption style={VISUALLY_HIDDEN}>{label}</caption>
+      {/* Table.Root puts its props on a wrapper, so the table is named by its caption. */}
+      <VisuallyHidden asChild>
+        <caption>{label}</caption>
+      </VisuallyHidden>
       <Table.Header>
         <Table.Row>
           <Table.ColumnHeaderCell>{t('aiAccounts.table.provider')}</Table.ColumnHeaderCell>
@@ -63,7 +57,7 @@ export function AccessRulesTable({ rules, label, control, controlHeader }: Acces
                   <Flex direction="column" gap="1">
                     <Text size="2" weight="medium">{providerName(rule.provider)}</Text>
                     {account(rule)}
-                    <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                    <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                       {t('aiAccounts.table.engines')}: {engines(rule)}
                     </Text>
                   </Flex>
@@ -79,15 +73,15 @@ export function AccessRulesTable({ rules, label, control, controlHeader }: Acces
               )}
               <Table.Cell>
                 {reason === 'available' ? (
-                  <Badge color="green" variant="soft" highContrast>
+                  <Badge tone="success">
                     {t('aiAccounts.reasons.available')}
                   </Badge>
                 ) : (
                   <Flex direction="column" gap="1" align="start">
-                    <Badge color="gray" variant="soft" highContrast>
+                    <Badge>
                       {t('aiAccounts.table.notAvailable')}
                     </Badge>
-                    <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                    <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                       {t(reasonKey(reason))}
                     </Text>
                   </Flex>

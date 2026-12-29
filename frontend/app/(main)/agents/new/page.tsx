@@ -29,7 +29,7 @@ export default function NewAgentPage() {
   return (
     <ServiceGate services={['query']}>
       <Box style={{ height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column', 
-                    opacity: isLeaving ? 0 : 1, transition: 'opacity 0.2s ease', }}>
+                    opacity: isLeaving ? 0 : 1, transition: 'opacity var(--motion-control) var(--motion-ease)' }}>
         <CreateAgentDialog open={dialogOpen} onOpenChange={handleOpenChange} />
         <AgentBuilder agentKey={null} />
       </Box>

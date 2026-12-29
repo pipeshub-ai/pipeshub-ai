@@ -1,8 +1,7 @@
 'use client';
 
-import { AlertDialog, Button, Flex } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
 
 interface LeaveProjectDialogProps {
   open: boolean;
@@ -16,26 +15,16 @@ interface LeaveProjectDialogProps {
 export function LeaveProjectDialog({ open, onOpenChange, projectName, onConfirm, isLeaving = false }: LeaveProjectDialogProps) {
   const { t } = useTranslation();
   return (
-    <AlertDialog.Root open={open} onOpenChange={(next) => !isLeaving && onOpenChange(next)}>
-      <AlertDialog.Content style={{ maxWidth: '26rem' }}>
-        <AlertDialog.Title>{t('chat.projects.leaveDialog.title', { name: projectName })}</AlertDialog.Title>
-        <AlertDialog.Description size="2">{t('chat.projects.leaveDialog.description')}</AlertDialog.Description>
-        <Flex gap="2" justify="end" mt="4">
-          <AlertDialog.Cancel>
-            <Button variant="outline" color="gray" disabled={isLeaving}>
-              {t('action.cancel')}
-            </Button>
-          </AlertDialog.Cancel>
-          <LoadingButton
-            color="red"
-            onClick={() => void onConfirm()}
-            loading={isLeaving}
-            loadingLabel={t('chat.projects.leaveDialog.leaving')}
-          >
-            {t('chat.projects.leaveProject')}
-          </LoadingButton>
-        </Flex>
-      </AlertDialog.Content>
-    </AlertDialog.Root>
+    <ConfirmationDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={t('chat.projects.leaveDialog.title', { name: projectName })}
+      message={t('chat.projects.leaveDialog.description')}
+      confirmLabel={t('chat.projects.leaveProject')}
+      cancelLabel={t('action.cancel')}
+      confirmLoadingLabel={t('chat.projects.leaveDialog.leaving')}
+      isLoading={isLeaving}
+      onConfirm={() => void onConfirm()}
+    />
   );
 }

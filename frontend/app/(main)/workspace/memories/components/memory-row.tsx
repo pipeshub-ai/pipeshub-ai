@@ -2,8 +2,10 @@
 
 import React, { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Button, Flex, Text, TextArea } from '@radix-ui/themes';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { Flex, Text, TextArea } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
+import { Card } from '@/app/components/ui/card';
 import { ConfirmationDialog } from '../../components/confirmation-dialog';
 import { formatDateTime } from '../../harness-ui/format';
 import { isHarnessError, refusalText, toHarnessError } from '../../harness-ui/refusal';
@@ -52,144 +54,144 @@ export function MemoryRow({
   const reviewable = memory.status !== 'accepted';
 
   return (
-    <Flex
-      direction="column"
-      gap="2"
+    <Card
+      padding="sm"
       role="group"
       aria-label={t('memories.rowLabel', { date: formatDateTime(memory.createdAt, i18n.language) })}
       data-testid="memory-row"
-      style={{ borderBottom: '1px solid var(--olive-3)', paddingBottom: 'var(--space-3)' }}
     >
-      <Flex gap="2" align="center" wrap="wrap">
-        <Badge variant="soft" color={memory.status === 'accepted' ? 'green' : 'amber'}>
-          {t(`memories.status.${memory.status}`)}
-        </Badge>
-        <Badge variant="soft" color="gray">
-          {t(`memories.kind.${memory.kind}`)}
-        </Badge>
-        <Badge variant="soft" color="gray">
-          {t(`memories.scope.${memory.scope}`)}
-        </Badge>
-        {memory.origin === 'user' && (
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
-            {t('memories.editedByYou')}
+      <Flex direction="column" gap="2">
+        <Flex gap="2" align="center" wrap="wrap">
+          <Badge tone={memory.status === 'accepted' ? 'success' : 'warning'}>
+            {t(`memories.status.${memory.status}`)}
+          </Badge>
+          <Badge>
+            {t(`memories.kind.${memory.kind}`)}
+          </Badge>
+          <Badge>
+            {t(`memories.scope.${memory.scope}`)}
+          </Badge>
+          {memory.origin === 'user' && (
+            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
+              {t('memories.editedByYou')}
+            </Text>
+          )}
+        </Flex>
+
+        {editing ? (
+          <Flex direction="column" gap="2">
+            <Text as="label" htmlFor={`${id}-content`} size="2" weight="medium">
+              {t('memories.content')}
+            </Text>
+            <TextArea id={`${id}-content`} value={draft} maxLength={MAX_CHARS} rows={3} onChange={(e) => setDraft(e.target.value)} />
+            <Flex gap="2">
+              <Button
+                type="button"
+                loading={busy}
+                disabled={draft.trim() === '' || draft === memory.content}
+                onClick={() =>
+                  void run(async () => {
+                    await actions.edit(draft);
+                    setEditing(false);
+                  })
+                }
+              >
+                {t('common.save')}
+              </Button>
+              <Button
+                intent="secondary"
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setDraft(memory.content);
+                  setEditing(false);
+                  setError(null);
+                }}
+              >
+                {t('common.cancel')}
+              </Button>
+            </Flex>
+          </Flex>
+        ) : (
+          <Text size="2" style={{ color: 'var(--text-primary)', whiteSpace: 'pre-wrap' }}>
+            {memory.content}
           </Text>
         )}
-      </Flex>
 
-      {editing ? (
-        <Flex direction="column" gap="2">
-          <Text as="label" htmlFor={`${id}-content`} size="2" weight="medium">
-            {t('memories.content')}
+        {!memory.labelComplete && (
+          <Text size="1" role="note" style={{ color: 'var(--amber-11)' }}>
+            {t('memories.unknownOrigin')}
           </Text>
-          <TextArea id={`${id}-content`} value={draft} maxLength={MAX_CHARS} rows={3} onChange={(e) => setDraft(e.target.value)} />
-          <Flex gap="2">
-            <LoadingButton
-              type="button"
-              loading={busy}
-              disabled={draft.trim() === '' || draft === memory.content}
-              onClick={() =>
-                void run(async () => {
-                  await actions.edit(draft);
-                  setEditing(false);
-                })
-              }
-            >
-              {t('common.save')}
-            </LoadingButton>
+        )}
+
+        {reviewable && memory.targetChanged && (
+          <Text size="1" role="note" style={{ color: 'var(--amber-11)' }}>
+            {memory.targetChanged.currentMemoryId === null
+              ? t('memories.targetDeleted')
+              : currentVersion !== null
+                ? t('memories.targetChangedTo', { content: currentVersion })
+                : t('memories.targetChanged')}
+          </Text>
+        )}
+
+        {reviewable && memory.followedOutsideContent && (
+          <Text size="1" role="note" style={{ color: 'var(--amber-11)' }}>
+            {t('memories.followedOutsideContent')}
+          </Text>
+        )}
+
+        {!editing && (
+          <Flex gap="2" wrap="wrap">
+            {reviewable && (
+              <>
+                <Button size="sm" type="button" disabled={busy} onClick={() => void run(() => actions.review('accepted'))}>
+                  {t('memories.actions.accept')}
+                </Button>
+                <Button intent="dangerQuiet" size="sm" type="button" disabled={busy} onClick={() => setConfirm('reject')}>
+                  {t('memories.actions.reject')}
+                </Button>
+              </>
+            )}
             <Button
+              intent="secondary"
+              size="sm"
               type="button"
-              variant="outline"
-              color="gray"
               disabled={busy}
               onClick={() => {
                 setDraft(memory.content);
-                setEditing(false);
-                setError(null);
+                setEditing(true);
               }}
             >
-              {t('common.cancel')}
+              {t('memories.actions.edit')}
             </Button>
+            {!reviewable && (
+              <Button intent="dangerQuiet" size="sm" type="button" disabled={busy} onClick={() => setConfirm('remove')}>
+                {t('memories.actions.delete')}
+              </Button>
+            )}
           </Flex>
-        </Flex>
-      ) : (
-        <Text size="2" style={{ color: 'var(--slate-12)', whiteSpace: 'pre-wrap' }}>
-          {memory.content}
-        </Text>
-      )}
+        )}
 
-      {!memory.labelComplete && (
-        <Text size="1" role="note" style={{ color: 'var(--amber-11)' }}>
-          {t('memories.unknownOrigin')}
-        </Text>
-      )}
+        {error && (
+          <Text size="1" role="alert" style={{ color: 'var(--red-11)' }}>
+            {error}
+          </Text>
+        )}
 
-      {reviewable && memory.targetChanged && (
-        <Text size="1" role="note" style={{ color: 'var(--amber-11)' }}>
-          {memory.targetChanged.currentMemoryId === null
-            ? t('memories.targetDeleted')
-            : currentVersion !== null
-              ? t('memories.targetChangedTo', { content: currentVersion })
-              : t('memories.targetChanged')}
-        </Text>
-      )}
-
-      {reviewable && memory.followedOutsideContent && (
-        <Text size="1" role="note" style={{ color: 'var(--amber-11)' }}>
-          {t('memories.followedOutsideContent')}
-        </Text>
-      )}
-
-      {!editing && (
-        <Flex gap="2" wrap="wrap">
-          {reviewable && (
-            <>
-              <Button type="button" disabled={busy} onClick={() => void run(() => actions.review('accepted'))}>
-                {t('memories.actions.accept')}
-              </Button>
-              <Button type="button" variant="soft" color="red" disabled={busy} onClick={() => setConfirm('reject')}>
-                {t('memories.actions.reject')}
-              </Button>
-            </>
-          )}
-          <Button
-            type="button"
-            variant="soft"
-            disabled={busy}
-            onClick={() => {
-              setDraft(memory.content);
-              setEditing(true);
-            }}
-          >
-            {t('memories.actions.edit')}
-          </Button>
-          {!reviewable && (
-            <Button type="button" variant="soft" color="red" disabled={busy} onClick={() => setConfirm('remove')}>
-              {t('memories.actions.delete')}
-            </Button>
-          )}
-        </Flex>
-      )}
-
-      {error && (
-        <Text size="1" role="alert" style={{ color: 'var(--red-11)' }}>
-          {error}
-        </Text>
-      )}
-
-      <ConfirmationDialog
-        open={confirm !== null}
-        onOpenChange={(open) => !open && setConfirm(null)}
-        title={t(confirm === 'reject' ? 'memories.confirmReject.title' : 'memories.confirmDelete.title')}
-        message={t(confirm === 'reject' ? 'memories.confirmReject.message' : 'memories.confirmDelete.message')}
-        confirmLabel={t(confirm === 'reject' ? 'memories.actions.reject' : 'memories.actions.delete')}
-        isLoading={busy}
-        onConfirm={() => {
-          const chosen = confirm;
-          setConfirm(null);
-          void run(() => (chosen === 'reject' ? actions.review('rejected') : actions.remove()));
-        }}
-      />
-    </Flex>
+        <ConfirmationDialog
+          open={confirm !== null}
+          onOpenChange={(open) => !open && setConfirm(null)}
+          title={t(confirm === 'reject' ? 'memories.confirmReject.title' : 'memories.confirmDelete.title')}
+          message={t(confirm === 'reject' ? 'memories.confirmReject.message' : 'memories.confirmDelete.message')}
+          confirmLabel={t(confirm === 'reject' ? 'memories.actions.reject' : 'memories.actions.delete')}
+          isLoading={busy}
+          onConfirm={() => {
+            const chosen = confirm;
+            setConfirm(null);
+            void run(() => (chosen === 'reject' ? actions.review('rejected') : actions.remove()));
+          }}
+        />
+      </Flex>
+    </Card>
   );
 }

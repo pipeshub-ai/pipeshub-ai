@@ -151,7 +151,8 @@ describe('the permission picker', () => {
     await openCreateForm();
 
     const boxes = screen.getAllByRole('checkbox');
-    expect(boxes).toHaveLength(SCOPES.length);
+    // One for each permission and one for each category, which holds one permission here.
+    expect(boxes).toHaveLength(SCOPES.length * 2);
     boxes.forEach((box) => expect(box.getAttribute('data-state')).toBe('unchecked'));
   });
 
@@ -159,7 +160,7 @@ describe('the permission picker', () => {
     renderPanel();
     await openCreateForm();
 
-    fireEvent.click(screen.getByText(tokensCopy.selectAllScopes));
+    fireEvent.click(screen.getByText(en.workspace.oauth2.create.selectAllScopes));
 
     await waitFor(() =>
       screen
@@ -167,15 +168,15 @@ describe('the permission picker', () => {
         .forEach((box) => expect(box.getAttribute('data-state')).toBe('checked'))
     );
     // Having selected everything, the same control now clears it.
-    expect(screen.getByText(tokensCopy.clearAllScopes)).toBeTruthy();
+    expect(screen.getByText(en.workspace.oauth2.create.clearAllScopes)).toBeTruthy();
   });
 
   it('clears every permission again', async () => {
     renderPanel();
     await openCreateForm();
 
-    fireEvent.click(screen.getByText(tokensCopy.selectAllScopes));
-    fireEvent.click(await screen.findByText(tokensCopy.clearAllScopes));
+    fireEvent.click(screen.getByText(en.workspace.oauth2.create.selectAllScopes));
+    fireEvent.click(await screen.findByText(en.workspace.oauth2.create.clearAllScopes));
 
     await waitFor(() =>
       screen
@@ -191,7 +192,7 @@ describe('the permission picker', () => {
     fireEvent.change(screen.getByPlaceholderText(tokensCopy.namePlaceholder), {
       target: { value: 'Release digest job' },
     });
-    fireEvent.click(screen.getByText(tokensCopy.selectAllScopes));
+    fireEvent.click(screen.getByText(en.workspace.oauth2.create.selectAllScopes));
     fireEvent.click(screen.getByText(tokensCopy.mint));
 
     await waitFor(() => expect(createToken).toHaveBeenCalledTimes(1));
@@ -209,8 +210,8 @@ describe('the permission picker', () => {
     const view = renderPanel();
     await openCreateForm();
 
-    fireEvent.click(screen.getByText(tokensCopy.selectAllScopes));
-    expect(await screen.findByText(tokensCopy.clearAllScopes)).toBeTruthy();
+    fireEvent.click(screen.getByText(en.workspace.oauth2.create.selectAllScopes));
+    expect(await screen.findByText(en.workspace.oauth2.create.clearAllScopes)).toBeTruthy();
 
     getScopes.mockResolvedValue({
       scopes: [
@@ -233,7 +234,7 @@ describe('the permission picker', () => {
 
     // Same number of permissions, but the replacement is not ticked, so the
     // control offers to select rather than to clear.
-    expect(screen.getAllByRole('checkbox')).toHaveLength(SCOPES.length);
-    expect(screen.getByText(tokensCopy.selectAllScopes)).toBeTruthy();
+    expect(screen.getAllByRole('checkbox')).toHaveLength(SCOPES.length * 2);
+    expect(screen.getByText(en.workspace.oauth2.create.selectAllScopes)).toBeTruthy();
   });
 });

@@ -2,8 +2,9 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Callout, Flex, Text } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Flex, Text } from '@radix-ui/themes';
+import { Notice } from '@/app/components/ui/notice';
+import { Button } from '@/app/components/ui/button';
 import type { ConnectorInstance } from '../../types';
 
 /** What the connector's admin has to do, on its overview. A known item is shown in the reader's
@@ -28,20 +29,26 @@ export function ActionItemsCallout({
     });
 
   return (
-    <Callout.Root color={anError ? 'red' : 'amber'} variant="surface" size="1" role="status">
-      <Callout.Icon>
-        <MaterialIcon name="priority_high" size={16} />
-      </Callout.Icon>
-      <Flex direction="column" gap="2" style={{ minWidth: 0 }}>
-        <Text size="2" weight="medium">
-          {t('workspace.connectors.actionItems.title')}
-        </Text>
+    <Notice
+      tone={anError ? 'danger' : 'warning'}
+      icon="priority_high"
+      role="status"
+      title={t('workspace.connectors.actionItems.title')}
+      action={
+        needsAuthentication && onOpenAuthentication ? (
+          <Button intent="secondary" size="sm" onClick={onOpenAuthentication}>
+            {t('workspace.connectors.actionItems.openAuthentication')}
+          </Button>
+        ) : null
+      }
+    >
+      <Flex direction="column" gap="2">
         {items.map((item) => (
           <Flex key={item.code} direction="column" gap="1">
             <Text size="2" weight="medium">
               {text(item, 'title')}
             </Text>
-            <Text size="1" style={{ color: 'var(--gray-11)' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
               {text(item, 'message')}
             </Text>
             {item.docsUrl && /^https:\/\//i.test(item.docsUrl) ? (
@@ -58,14 +65,7 @@ export function ActionItemsCallout({
             ) : null}
           </Flex>
         ))}
-        {needsAuthentication && onOpenAuthentication ? (
-          <Flex>
-            <Button size="2" variant="soft" color={anError ? 'red' : 'amber'} onClick={onOpenAuthentication} style={{ minHeight: 44 }}>
-              {t('workspace.connectors.actionItems.openAuthentication')}
-            </Button>
-          </Flex>
-        ) : null}
       </Flex>
-    </Callout.Root>
+    </Notice>
   );
 }

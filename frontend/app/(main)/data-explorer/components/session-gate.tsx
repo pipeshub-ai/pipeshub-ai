@@ -1,7 +1,13 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Box, Button, Callout, Card, Flex, Heading, IconButton, RadioCards, Select, Text } from '@radix-ui/themes';
+import { Box, Flex, Heading, RadioCards, Select, Text } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
+import { Card } from '@/app/components/ui/card';
+import { IconTile } from '@/app/components/ui/icon-tile';
+import { Badge } from '@/app/components/ui/badge';
+import { Notice } from '@/app/components/ui/notice';
 import Link from 'next/link';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -33,33 +39,26 @@ export function SessionGate({ status, starting, ended, failed, onStart }: Sessio
 
   return (
     <Flex align="center" justify="center" style={{ height: '100%', padding: 'var(--space-4)', overflowY: 'auto' }}>
-      <Card size="3" style={{ width: '100%', maxWidth: 560 }}>
+      <Card padding="lg" className="enter" style={{ width: '100%', maxWidth: 560 }}>
         <Flex direction="column" gap="4">
           <Flex align="start" gap="3">
-            <Flex
-              align="center"
-              justify="center"
-              style={{ width: 40, height: 40, borderRadius: 'var(--radius-3)', background: 'var(--accent-a3)', flexShrink: 0 }}
-            >
-              <MaterialIcon name="account_tree" size={22} color="var(--accent-11)" />
-            </Flex>
+            <IconTile icon="account_tree" tone="accent" size="lg" />
             <Box style={{ flex: 1, minWidth: 0 }}>
               <Heading as="h1" size="5" weight="medium">{t('dataExplorer.title')}</Heading>
               <Text as="p" size="2" color="gray">{t('dataExplorer.session.subtitle')}</Text>
             </Box>
             {/* The page has no sidebar, so this is the way out. */}
-            <IconButton asChild variant="ghost" color="gray" size="2" style={{ margin: 0 }}>
+            <IconButton size="md" asChild aria-label={t('common.close')}>
               <Link href="/chat/" aria-label={t('common.close')}>
-                <MaterialIcon name="close" size={18} color="var(--gray-11)" />
+                <MaterialIcon name="close" size={18} color="var(--text-secondary)" />
               </Link>
             </IconButton>
           </Flex>
 
           {ended ? (
-            <Callout.Root color={ended === 'refused' ? 'red' : 'amber'} size="1">
-              <Callout.Icon><MaterialIcon name="timer_off" size={16} /></Callout.Icon>
-              <Callout.Text>{t(`dataExplorer.session.${ended}`)}</Callout.Text>
-            </Callout.Root>
+            <Notice tone={ended === 'refused' ? 'danger' : 'warning'} icon="timer_off">
+              {t(`dataExplorer.session.${ended}`)}
+            </Notice>
           ) : null}
 
           <Flex direction="column" gap="2">
@@ -94,21 +93,19 @@ export function SessionGate({ status, starting, ended, failed, onStart }: Sessio
                 </Select.Content>
               </Select.Root>
             </Flex>
-            <Button size="2" loading={starting} onClick={() => onStart(reason, Number(minutes))}>
-              <MaterialIcon name="play_arrow" size={16} />
+            <Button icon="play_arrow" loading={starting} onClick={() => onStart(reason, Number(minutes))}>
               {t('dataExplorer.session.start')}
             </Button>
           </Flex>
 
           {failed ? (
-            <Callout.Root color="red" size="1" role="alert">
-              <Callout.Icon><MaterialIcon name="error" size={16} /></Callout.Icon>
-              <Callout.Text>{t('dataExplorer.session.startFailed')}</Callout.Text>
-            </Callout.Root>
+            <Notice tone="danger" role="alert">
+              {t('dataExplorer.session.startFailed')}
+            </Notice>
           ) : null}
 
           <Flex gap="2" align="start" style={{ borderTop: '1px solid var(--gray-a4)', paddingTop: 'var(--space-3)' }}>
-            <MaterialIcon name="shield_lock" size={16} color="var(--gray-11)" style={{ marginTop: 2, flexShrink: 0 }} />
+            <MaterialIcon name="shield_lock" size={16} color="var(--text-secondary)" style={{ marginTop: 2, flexShrink: 0 }} />
             <Text size="1" color="gray">{t('dataExplorer.session.notice')}</Text>
           </Flex>
         </Flex>
@@ -134,20 +131,10 @@ export function SessionTimer({ expiresAt, onExpire, onEnd }: { expiresAt: number
   const soon = left < 5 * 60000;
   return (
     <Flex align="center" gap="2">
-      <Flex
-        align="center"
-        gap="1"
-        px="2"
-        style={{ height: 28, borderRadius: 'var(--radius-2)', background: soon ? 'var(--amber-a3)' : 'var(--gray-a3)' }}
-        aria-live="off"
-        title={t('dataExplorer.session.timerHint')}
-      >
-        <MaterialIcon name="timer" size={14} color={soon ? 'var(--amber-11)' : 'var(--gray-11)'} />
-        <Text size="1" weight="medium" style={{ fontVariantNumeric: 'tabular-nums', color: soon ? 'var(--amber-11)' : 'var(--gray-11)' }}>
-          {mm}:{ss}
-        </Text>
-      </Flex>
-      <Button size="1" variant="soft" color="gray" onClick={onEnd}>{t('dataExplorer.session.end')}</Button>
+      <Badge size="md" icon="timer" tone={soon ? 'warning' : 'neutral'} className="figures" aria-live="off" title={t('dataExplorer.session.timerHint')}>
+        {mm}:{ss}
+      </Badge>
+      <Button intent="secondary" size="sm" onClick={onEnd}>{t('dataExplorer.session.end')}</Button>
     </Flex>
   );
 }

@@ -24,11 +24,11 @@ export function useUsageNotice(answer: OrgExistsAnswer, disabled: boolean): Sign
     contactOptOut,
     node: (
       <Flex direction="column" gap="2">
-        <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: '18px' }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)', lineHeight: '18px' }}>
           {t('auth.signUp.telemetryNotice')}
         </Text>
         <Flex align="center" gap="3" wrap="wrap">
-          <Text as="label" size="1" style={{ color: 'var(--gray-12)', cursor: 'pointer' }}>
+          <Text as="label" size="1" style={{ color: 'var(--text-primary)', cursor: 'pointer' }}>
             <Flex align="center" gap="2">
               <Checkbox
                 checked={contactOptOut}

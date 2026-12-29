@@ -18,7 +18,7 @@ const CHIP_STYLE: React.CSSProperties = {
   maxWidth: '100%',
   padding: '0 6px',
   margin: '0 2px',
-  borderRadius: 6,
+  borderRadius: 'var(--radius-2)',
   backgroundColor: 'var(--accent-a3)',
   color: 'var(--accent-a11)',
   // A hairline edge, so the pill reads as a tag on any surface.
@@ -83,7 +83,7 @@ export function WithheldSourceChip() {
       className="ph-mention-chip"
       data-testid="withheld-source-chip"
       title={t('chat.withheldSource.tooltip')}
-      style={{ ...CHIP_STYLE, backgroundColor: 'var(--gray-a3)', color: 'var(--gray-11)', boxShadow: 'inset 0 0 0 1px var(--gray-a6)' }}
+      style={{ ...CHIP_STYLE, backgroundColor: 'var(--fill-ghost-hover)', color: 'var(--text-secondary)', boxShadow: 'inset 0 0 0 1px var(--gray-a6)' }}
     >
       <span aria-hidden style={{ display: 'inline-flex', lineHeight: 0, flexShrink: 0 }}>
         {/* Drawn, not a font's glyph: a copy of the line keeps no icon's name. */}

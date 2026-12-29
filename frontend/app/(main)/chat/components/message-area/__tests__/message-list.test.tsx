@@ -946,7 +946,7 @@ describe('MessageList — scrolling', () => {
 
       act(() => useChatStore.getState().updateSlot(slotId, { messagePagination: { currentPage: 1, hasOlderMessages: true, isLoadingOlder: true } }));
       expect(document.activeElement).toBe(button);
-      expect(button.getAttribute('aria-busy')).toBe('true');
+      expect(button.closest('[aria-busy="true"]')).not.toBeNull();
 
       act(() => useChatStore.getState().updateSlot(slotId, pagination(2, false)));
       expect(screen.queryByRole('button', { name: 'Load older messages' })).toBeNull();
@@ -1953,8 +1953,7 @@ describe('MessageList — jump to newest', () => {
       scrollTo(100);
 
       const button = jumpButton() as HTMLElement;
-      // The shared touch target (globals.css) grows a 44px box around it on a coarse pointer.
-      expect(button.classList.contains('touch-hit')).toBe(true);
+      // design-system.css grows a 44px box around every kit button on a coarse pointer.
       expect(button.classList.contains('rt-BaseButton')).toBe(true);
     } finally {
       viewport.isMobile = false;

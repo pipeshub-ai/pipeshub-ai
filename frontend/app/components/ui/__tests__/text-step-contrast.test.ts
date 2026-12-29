@@ -81,47 +81,14 @@ const EXEMPT: readonly Exempt[] = [
     near: ".rt-SwitchRoot.rt-variant-surface[data-state='unchecked']",
     why: 'line, fill or focus ring: no text',
   },
-  { file: 'app/components/upload-progress-tracker.tsx', line: "borderTopColor: 'var(--slate-10)'", why: 'line, fill or focus ring: no text' },
-  { file: 'app/(main)/workspace/general/data-collection/use-general-data-collection.tsx', line: "backgroundColor: 'var(--slate-9)'", why: 'line, fill or focus ring: no text' },
   {
     file: 'app/(main)/chat/components/message-area/message-bubble.tsx',
     line: "backgroundColor: 'var(--slate-9)'",
     why: 'line, fill or focus ring: no text',
   },
-  {
-    file: 'app/(main)/knowledge-base/components/dialogs/upload-data-sidebar.tsx',
-    line: "border: `1px dashed ${isDragOver ? 'var(--accent-9)' : 'var(--slate-9)'}`",
-    why: 'line, fill or focus ring: no text',
-  },
-  {
-    file: 'app/(main)/workspace/schedules/components/schedule-drawer.tsx',
-    line: "style={blocked === null ? undefined : { color: 'var(--slate-10)' }}",
-    why: 'disabled control',
-  },
-  {
-    file: 'app/(main)/chat/components/message-area/sandbox-result-rows.tsx',
-    line: "color: choice.available ? undefined : 'var(--gray-10)'",
-    why: 'disabled control',
-  },
-  {
-    file: 'app/(main)/workspace/connectors/components/instance-card/index.tsx',
-    line: `<MaterialIcon name="refresh" size={18} color={removing ? 'var(--gray-a8)' : 'var(--gray-11)'} />`,
-    why: 'disabled control',
-  },
-  {
-    file: 'app/(main)/workspace/connectors/components/instance-card/index.tsx',
-    line: `<MaterialIcon name="chevron_right" size={18} color={removing ? 'var(--gray-a8)' : 'var(--gray-11)'} />`,
-    why: 'disabled control',
-  },
   // R31-AXET-FU-1: hue steps 9/10 that are a fill, and faint neutrals that are disabled or sit on a solid fill.
-  { file: 'app/globals.css', line: '--mode-chat-active-toggle: var(--iris-9)', why: 'line, fill or focus ring: no text' },
-  { file: 'app/globals.css', line: '--mode-search-toggle: var(--accent-9)', why: 'line, fill or focus ring: no text' },
-  { file: 'app/globals.css', line: '--mode-web-search-toggle: var(--orange-9)', why: 'line, fill or focus ring: no text' },
-  { file: 'app/globals.css', line: '--mode-image-toggle: var(--blue-9)', why: 'line, fill or focus ring: no text' },
   { file: 'app/globals.css', line: '--mode-agent-toggle: var(--green-9)', why: 'line, fill or focus ring: no text' },
   { file: 'app/components/indexing-stats/ai-enrichment-section.tsx', line: "COMPLETED_COLOR = 'var(--accent-9)'", why: 'line, fill or focus ring: no text' },
-  { file: 'app/(main)/components/tours/onboarding/pixel-loader.tsx', line: "COLOR_ACTIVE = 'var(--accent-9)'", why: 'line, fill or focus ring: no text' },
-  { file: 'app/(main)/support/components/details-table.tsx', line: "accentColor: 'var(--accent-9)'", why: 'line, fill or focus ring: no text' },
   {
     file: 'app/(main)/chat/components/message-area/agent-activity.tsx',
     line: "return { kind: 'dot', color: 'var(--accent-9)' }",
@@ -137,28 +104,8 @@ const EXEMPT: readonly Exempt[] = [
     line: "const DOT_COLOR: Record<'needsYou' | 'finished', string> = { needsYou: 'var(--amber-9)'",
     why: 'line, fill or focus ring: no text',
   },
-  {
-    file: 'app/(main)/chat/components/message-area/message-actions.tsx',
-    line: '<MaterialIcon name="arrow_upward" size={14} color="var(--gray-1)" />',
-    why: 'text on a solid fill',
-  },
-  { file: 'app/(main)/components/getting-started/guide.tsx', line: "color: 'var(--gray-1)',", why: 'text on a solid fill' },
-  {
-    file: 'app/(main)/components/getting-started/guide.tsx',
-    line: '<MaterialIcon name="close" size={14} color="var(--gray-1)" />',
-    why: 'text on a solid fill',
-  },
   { file: 'app/globals.css', line: 'color: var(--gray-7);', near: '.segmented-tab:disabled', why: 'disabled control' },
-  { file: 'app/(main)/knowledge-base/components/dialogs/move-folder-sidebar.tsx', line: "if (isDisabled) return 'var(--slate-8)'", why: 'disabled control' },
   { file: 'app/(main)/knowledge-base/components/dialogs/move-folder-sidebar.tsx', line: "color={isDisabled ? 'var(--slate-8)'", why: 'disabled control' },
-  { file: 'app/(main)/chat/components/chat-panel/plus-menu-button.tsx', line: "color={disabled ? 'var(--slate-5)'", why: 'disabled control' },
-  {
-    file: 'app/(main)/workspace/connectors/components/configure-tab/import-date-section.tsx',
-    line: "color: importAllTime ? 'var(--gray-8)'",
-    why: 'disabled control',
-  },
-  { file: 'app/(main)/chat/components/chat-input.tsx', line: "isRegenerateMode ? 'var(--slate-5)'", why: 'disabled control' },
-  { file: 'app/(public)/forms/otp-sign-in-flow.tsx', line: "color: canSendOtp ? 'var(--accent-11)' : 'var(--gray-8)'", why: 'disabled control' },
 ];
 
 const isSource = (name: string) => /\.(tsx?|css)$/.test(name) && !/\.(test|spec)\./.test(name);
@@ -299,8 +246,6 @@ describe('text colours across the classic UI', () => {
   it('TEXTSTEP-3: every exemption still names a use, so none outlives the code it was written for', () => {
     const used = new Set(USES.map((use) => use.exempt).filter((at): at is number => at !== null));
     expect(EXEMPT.filter((_, at) => !used.has(at))).toEqual([]);
-    // The tour bubble's two exemptions cover one line each: a second match there would be let through unread.
-    expect(USES.filter((use) => use.exempt !== null && EXEMPT[use.exempt].file.endsWith('getting-started/guide.tsx'))).toHaveLength(2);
   });
 
   it("TEXTSTEP-4: Radix's own surface and classic placeholders are gray-a10, and globals.css raises them to gray-a11", () => {

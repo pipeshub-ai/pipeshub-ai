@@ -36,7 +36,7 @@ export function JobsTabs({
         style={{
           minHeight: 44,
           padding: isMobile ? `0 var(--space-2) 0 ${MOBILE_HAMBURGER_GUTTER_PX}px` : '0 var(--space-3)',
-          borderBottom: '1px solid var(--olive-3)',
+          borderBottom: '1px solid var(--border-subtle)',
           flexShrink: 0,
         }}
       >
@@ -46,10 +46,7 @@ export function JobsTabs({
           <h1>{t('jobsPage.title')}</h1>
         </VisuallyHidden>
         <AnimatedTabsList aria-label={t('jobsPage.tabsLabel')} size="2" style={{ boxShadow: 'none' }}>
-          <Tabs.Trigger
-            value="needs-you"
-            style={{ minHeight: 44 }}
-          >
+          <Tabs.Trigger value="needs-you" style={{ minHeight: 44 }}>
             {t('jobsPage.tab.needsYou')}
             {/* The pill's digits would join the name ("Needs you3"), and an aria-label would hide the visible text
                 from voice control (axe label-content-name-mismatch); the count is said in words after the label. */}
@@ -57,6 +54,7 @@ export function JobsTabs({
             {waiting > 0 && (
               <span
                 aria-hidden
+                className="pop-in"
                 style={{
                   marginInlineStart: 6,
                   minWidth: 18,
@@ -69,8 +67,9 @@ export function JobsTabs({
                   justifyContent: 'center',
                   backgroundColor: 'var(--amber-9)',
                   color: 'var(--amber-contrast)',
-                  fontSize: 12,
+                  fontSize: 'var(--font-size-1)',
                   fontWeight: 500,
+                  fontVariantNumeric: 'tabular-nums',
                 }}
               >
                 {waiting > 99 ? '99+' : waiting}

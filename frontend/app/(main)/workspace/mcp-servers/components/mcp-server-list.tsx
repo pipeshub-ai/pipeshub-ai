@@ -1,13 +1,17 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Box, Flex, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Badge } from '@/app/components/ui/badge';
+import { Card } from '@/app/components/ui/card';
+import { IconTile } from '@/app/components/ui/icon-tile';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LoadingButton } from '@/app/components/ui/loading-button';
 import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { asArray } from '@/lib/utils/safe';
+import { CatalogToolbar } from '@/app/(main)/workspace/components/catalog-card';
 import { McpInstanceBadges } from '@/config';
 import {
   McpStatusBadge,
@@ -33,6 +37,8 @@ const FILTER_LABEL_KEYS: Record<Filter, string> = {
 const GROUP_ORDER: Record<McpStatusGroup, number> = { action: 0, unavailable: 1, ready: 2 };
 
 interface McpServerListProps {
+  /** Shown at the end of the filter row; it stays while its query matches nothing. */
+  search: ReactNode;
   instances: McpMyServerEntry[];
   /** The catalog, to name the service a server was made from. */
   templates: McpServerTemplate[];
@@ -48,7 +54,7 @@ interface McpServerListProps {
 
 /** Every server, one row each, with how it is doing and the one button that fixes it. Servers
  * that need something come first. */
-export function McpServerList({ instances, templates, isAdmin, busyInstanceId, onOpen, onConnect, onReconnect, onEdit }: McpServerListProps) {
+export function McpServerList({ search, instances, templates, isAdmin, busyInstanceId, onOpen, onConnect, onReconnect, onEdit }: McpServerListProps) {
   const { t } = useTranslation();
   const [filter, setFilter] = useState<Filter>('all');
 
@@ -72,28 +78,22 @@ export function McpServerList({ instances, templates, isAdmin, busyInstanceId, o
 
   return (
     <Flex direction="column" gap="3" style={{ width: '100%' }}>
-      <Box className="no-scrollbar tab-scroll-fade" style={{ maxWidth: '100%', overflowX: 'auto' }}>
-        <SegmentedTabs
-          value={filter}
-          onValueChange={(next) => setFilter(next as Filter)}
-          aria-label={t('workspace.mcpServers.filters.label')}
-          items={FILTERS.map((id) => ({ value: id, label: `${t(FILTER_LABEL_KEYS[id])} (${counts[id]})` }))}
-          style={{ minWidth: 'max-content' }}
-        />
-      </Box>
-      <Flex
-        direction="column"
-        style={{
-          width: '100%',
-          backgroundColor: 'var(--olive-2)',
-          border: '1px solid var(--olive-3)',
-          borderRadius: 'var(--radius-3)',
-          overflow: 'hidden',
-        }}
-      >
+      <CatalogToolbar
+        tabs={
+          <SegmentedTabs
+            value={filter}
+            onValueChange={(next) => setFilter(next as Filter)}
+            aria-label={t('workspace.mcpServers.filters.label')}
+            items={FILTERS.map((id) => ({ value: id, label: `${t(FILTER_LABEL_KEYS[id])} (${counts[id]})` }))}
+            style={{ minWidth: 'max-content' }}
+          />
+        }
+        search={search}
+      />
+      <Card padding="none" className="enter-fade" style={{ overflow: 'hidden' }}>
         {shown.length === 0 ? (
-          <Text size="2" align="center" style={{ color: 'var(--gray-11)', padding: 'var(--space-5)' }}>
-            {t('workspace.mcpServers.personal.noneInTab')}
+          <Text as="p" size="2" align="center" style={{ color: 'var(--text-secondary)', padding: 'var(--space-5)' }}>
+            {t(rows.length === 0 ? 'workspace.mcpServers.noResults' : 'workspace.mcpServers.personal.noneInTab')}
           </Text>
         ) : (
           shown.map(({ instance, state }, index) => (
@@ -111,7 +111,7 @@ export function McpServerList({ instances, templates, isAdmin, busyInstanceId, o
             />
           ))
         )}
-      </Flex>
+      </Card>
     </Flex>
   );
 }
@@ -139,7 +139,6 @@ function McpServerRow({
 }) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
-  const [hovered, setHovered] = useState(false);
 
   const toolCount = asArray(instance.tools).length;
   const details = [
@@ -152,10 +151,9 @@ function McpServerRow({
   const fix = mcpFixAction(state);
   const fixButton =
     fix && (fix !== 'edit' || onEdit) ? (
-      <LoadingButton
-        size={isMobile ? '3' : '2'}
-        variant="soft"
-        color="amber"
+      <Button
+        intent="secondary"
+        size="sm"
         loading={isBusy}
         onClick={(e) => {
           e.stopPropagation();
@@ -165,7 +163,7 @@ function McpServerRow({
         }}
       >
         {t(fix === 'connect' ? 'workspace.mcpServers.cta.connect' : fix === 'reconnect' ? 'workspace.mcpServers.cta.reconnect' : 'workspace.mcpServers.configPanel.editServer')}
-      </LoadingButton>
+      </Button>
     ) : null;
 
   const status = state === 'disabled' ? <McpDisabledBadge instance={instance} /> : <McpStatusBadge state={state} />;
@@ -176,25 +174,17 @@ function McpServerRow({
     <Flex
       data-testid="mcp-server-row"
       onClick={onOpen}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      className="hover-row"
       align={isMobile ? 'start' : 'center'}
       gap="3"
       style={{
         padding: 'var(--space-3) var(--space-4)',
-        borderBottom: isLast ? 'none' : '1px solid var(--olive-3)',
-        backgroundColor: hovered ? 'var(--olive-3)' : 'transparent',
-        cursor: 'pointer',
-        transition: 'background-color 150ms ease',
+        borderBottom: isLast ? 'none' : '1px solid var(--border-subtle)',
       }}
     >
-      <Flex
-        align="center"
-        justify="center"
-        style={{ width: 36, height: 36, borderRadius: 'var(--radius-2)', backgroundColor: 'var(--gray-a3)', flexShrink: 0 }}
-      >
+      <IconTile>
         <McpServerIcon instanceId={instance._id} typeId={instance.typeId} name={instance.name} size={18} />
-      </Flex>
+      </IconTile>
 
       <Flex direction="column" gap="1" style={{ flex: 1, minWidth: 0 }}>
         <Flex align="center" gap="2" style={{ minWidth: 0 }}>
@@ -205,26 +195,14 @@ function McpServerRow({
               e.stopPropagation();
               onOpen();
             }}
-            style={{
-              appearance: 'none',
-              margin: 0,
-              padding: 0,
-              border: 'none',
-              background: 'none',
-              font: 'inherit',
-              textAlign: 'left',
-              minWidth: 0,
-              cursor: 'pointer',
-            }}
+            className="title-link"
           >
-            <Text as="span" size="2" weight="medium" truncate style={{ color: 'var(--gray-12)', display: 'block' }}>
+            <Text as="span" size="2" weight="medium" truncate style={{ color: 'var(--text-primary)', display: 'block' }}>
               {instance.name}
             </Text>
           </button>
           {isPersonalMcpInstance(instance) && (
-            <Badge size="1" color="gray" variant="soft" style={{ flexShrink: 0 }}>
-              {t('workspace.mcpServers.personal.yours')}
-            </Badge>
+            <Badge style={{ flexShrink: 0 }}>{t('workspace.mcpServers.personal.yours')}</Badge>
           )}
           <McpInstanceBadges instance={instance} />
         </Flex>
@@ -236,17 +214,24 @@ function McpServerRow({
               ? t('workspace.mcpServers.toolsCachedAt', { time: new Date(instance.toolsCachedAt).toLocaleString(appLocale()) })
               : undefined
           }
-          style={{ color: 'var(--gray-11)' }}
+          style={{ color: 'var(--text-secondary)' }}
         >
           {details.join(' · ')}
         </Text>
         {instance.toolsError && (state === 'slow' || mcpStatusGroup(state) === 'unavailable') && (
+          // The badge says it failed; the reason beside it is plain text, whole on two lines in most cases.
           <Text
             size="1"
-            truncate
             title={instance.toolsError}
-            // A slow server still works in chat, so it isn't shown as a failure.
-            style={{ color: state === 'slow' ? 'var(--gray-11)' : 'var(--red-11)' }}
+            style={{
+              color: 'var(--text-secondary)',
+              display: '-webkit-box',
+              WebkitLineClamp: 2,
+              WebkitBoxOrient: 'vertical',
+              overflow: 'hidden',
+              overflowWrap: 'anywhere',
+              maxWidth: '72ch',
+            }}
           >
             {instance.toolsError}
           </Text>
@@ -267,7 +252,7 @@ function McpServerRow({
           </Flex>
         </>
       )}
-      <MaterialIcon name="chevron_right" size={20} color="var(--gray-11)" style={{ flexShrink: 0, alignSelf: 'center' }} />
+      <MaterialIcon name="chevron_right" size={20} color="var(--text-secondary)" style={{ flexShrink: 0, alignSelf: 'center' }} />
     </Flex>
   );
 }

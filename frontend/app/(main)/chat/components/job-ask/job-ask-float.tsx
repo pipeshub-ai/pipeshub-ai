@@ -1,9 +1,10 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Box, Button, Flex, IconButton, Link, Text } from '@radix-ui/themes';
+import { Box, Flex, Link, Text } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { AgentTile } from '@/app/components/harness-jobs';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { approvalAskRules } from '@/config';
@@ -254,23 +255,17 @@ export function JobAskFloat() {
   const pager =
     items.length > 1 ? (
       <Flex align="center" gap="1" data-testid="job-ask-pager" style={{ flexShrink: 0 }}>
-        <IconButton size="1" variant="ghost" color="gray" aria-label={t('jobAsk.previous')} disabled={at === 0} onClick={() => setIndex(at - 1)} style={touch}>
-          <MaterialIcon name="chevron_left" size={16} />
-        </IconButton>
-        <Text size="1" data-testid="job-ask-position" style={{ color: 'var(--gray-11)', fontVariantNumeric: 'tabular-nums' }}>
+        <IconButton icon="chevron_left" aria-label={t('jobAsk.previous')} disabled={at === 0} onClick={() => setIndex(at - 1)} style={touch} />
+        <Text size="1" data-testid="job-ask-position" style={{ color: 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums' }}>
           {t('jobAsk.position', { n: at + 1, total: items.length })}
         </Text>
         <IconButton
-          size="1"
-          variant="ghost"
-          color="gray"
+          icon="chevron_right"
           aria-label={t('jobAsk.next')}
           disabled={at >= items.length - 1}
           onClick={() => setIndex(at + 1)}
           style={touch}
-        >
-          <MaterialIcon name="chevron_right" size={16} />
-        </IconButton>
+         />
       </Flex>
     ) : null;
 
@@ -284,11 +279,11 @@ export function JobAskFloat() {
         size="2"
         weight="medium"
         data-testid="job-ask-headline"
-        style={{ color: 'var(--gray-12)', outline: 'none', ...CLAMP }}
+        style={{ color: 'var(--text-primary)', outline: 'none', ...CLAMP }}
       >
         {headline}
       </Text>
-      <Text as="div" id={actionId} size="2" data-testid="job-ask-action" style={{ color: 'var(--gray-11)', ...CLAMP }}>
+      <Text as="div" id={actionId} size="2" data-testid="job-ask-action" style={{ color: 'var(--text-secondary)', ...CLAMP }}>
         {offer.action}
       </Text>
       {offer.errorCode ? (
@@ -300,12 +295,12 @@ export function JobAskFloat() {
           full card, once open in Details, draws its own). */}
       {item.kind === 'approval' && !detailsOpen ? <CardSendNotice sendKey={item.group.items.map((a) => approvalKey(a))} /> : null}
       <Flex align="center" gap="1" style={{ minWidth: 0 }}>
-        <Text size="1" data-testid="job-ask-where" style={{ minWidth: 0, color: 'var(--gray-11)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        <Text size="1" data-testid="job-ask-where" style={{ minWidth: 0, color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {where}
         </Text>
         {canOpen ? (
           <>
-            <Text size="1" aria-hidden="true" style={{ color: 'var(--gray-11)', flexShrink: 0 }}>
+            <Text size="1" aria-hidden="true" style={{ color: 'var(--text-secondary)', flexShrink: 0 }}>
               ·
             </Text>
             <Link asChild size="1" color="gray" underline="always">
@@ -315,7 +310,7 @@ export function JobAskFloat() {
             </Link>
           </>
         ) : null}
-        <Text size="1" aria-hidden="true" style={{ color: 'var(--gray-11)', flexShrink: 0 }}>
+        <Text size="1" aria-hidden="true" style={{ color: 'var(--text-secondary)', flexShrink: 0 }}>
           ·
         </Text>
         <Link asChild size="1" color="gray" underline="always">
@@ -339,16 +334,15 @@ export function JobAskFloat() {
   const actions = (
     <Flex align="center" gap="2" wrap={isMobile ? 'wrap' : 'nowrap'} style={isMobile ? { width: '100%' } : { flexShrink: 0 }}>
       {canOpen ? (
-        <Button size={isMobile ? '2' : '1'} variant="soft" color="gray" data-testid="job-ask-see-job" onClick={() => openJob(item.runId)} style={button}>
+        <Button intent="secondary" size={isMobile ? 'md' : 'sm'} data-testid="job-ask-see-job" onClick={() => openJob(item.runId)} style={button}>
           {t('jobAsk.seeJob')}
         </Button>
       ) : null}
       {!decisionsShown ? null : offer.kind === 'decide' ? (
         <>
           <Button
-            size={isMobile ? '2' : '1'}
-            variant="soft"
-            color="gray"
+            intent="secondary"
+            size={isMobile ? 'md' : 'sm'}
             data-testid="job-ask-keep"
             disabled={offer.sending}
             aria-label={offer.keep.name}
@@ -358,7 +352,7 @@ export function JobAskFloat() {
             {offer.keep.text}
           </Button>
           <Button
-            size={isMobile ? '2' : '1'}
+            size={isMobile ? 'md' : 'sm'}
             data-testid="job-ask-allow"
             disabled={offer.sending}
             aria-label={offer.allow.name}
@@ -369,7 +363,7 @@ export function JobAskFloat() {
           </Button>
         </>
       ) : (
-        <Button size={isMobile ? '2' : '1'} data-testid="job-ask-open" aria-haspopup={isMobile ? 'dialog' : undefined} onClick={openDetails} style={button}>
+        <Button size={isMobile ? 'md' : 'sm'} data-testid="job-ask-open" aria-haspopup={isMobile ? 'dialog' : undefined} onClick={openDetails} style={button}>
           {offer.primary}
         </Button>
       )}

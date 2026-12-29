@@ -9,7 +9,7 @@ vi.mock('@/app/components/ui/MaterialIcon', () => ({
   MaterialIcon: ({ name }: { name: string }) => <span>{name}</span>,
 }));
 // jsdom has no matchMedia.
-vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false }));
+vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false, useIsBelowDesktop: () => false }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn(), push: vi.fn() }) }));
 
 // The store persists to localStorage; stand in for the selectors the page reads.

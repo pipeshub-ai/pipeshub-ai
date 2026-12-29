@@ -1,7 +1,8 @@
 'use client';
 
 import React from 'react';
-import { Flex, IconButton, Text, Tooltip } from '@radix-ui/themes';
+import { Flex, Text, Tooltip } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useTranslation } from 'react-i18next';
 import { Link } from '@/lib/navigation';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -46,7 +47,7 @@ export function ConnectMoreApps({
         flexDirection: 'column',
         gap: 6,
         padding: 'var(--space-2) var(--space-3) var(--space-3)',
-        borderTop: '1px solid var(--olive-3)',
+        borderTop: '1px solid var(--border-subtle)',
       }}
     >
       {/* Light from behind the top-right corner rather than a card around the block. */}
@@ -71,7 +72,7 @@ export function ConnectMoreApps({
           size="2"
           weight="medium"
           style={{
-            color: 'var(--neutral-12)',
+            color: 'var(--text-primary)',
             lineHeight: '20px',
             overflow: 'hidden',
             textOverflow: 'ellipsis',
@@ -82,24 +83,18 @@ export function ConnectMoreApps({
           {t('sidebar.connectMoreApps')}
         </Text>
         <Tooltip content={t('sidebar.seeMoreConnectors')} side="top">
-          <IconButton
-            asChild
-            size="1"
-            variant="ghost"
-            color="gray"
-            style={{ width: 24, height: 24, margin: 0, flexShrink: 0, cursor: 'pointer' }}
-          >
+          <IconButton asChild aria-label={t('sidebar.seeMoreConnectors')}>
             <Link
               href={connectorsHref}
               aria-label={t('sidebar.seeMoreConnectors')}
               onClick={(e: React.MouseEvent) => follow(e, onNavigateToConnectors)}
             >
-              <MaterialIcon name="add" size={16} color="var(--neutral-11)" />
+              <MaterialIcon name="add" size={16} color="var(--text-secondary)" />
             </Link>
           </IconButton>
         </Tooltip>
       </Flex>
-      <Text as="p" size="1" style={{ margin: 0, color: 'var(--neutral-11)', lineHeight: '16px' }}>
+      <Text as="p" size="1" style={{ margin: 0, color: 'var(--text-secondary)', lineHeight: '16px' }}>
         {t('sidebar.connectMoreAppsHint')}
       </Text>
       <Flex align="center" style={{ marginTop: 6, paddingLeft: 4, height: 32 }}>
@@ -118,7 +113,7 @@ export function ConnectMoreApps({
                 width: 28,
                 height: 28,
                 marginLeft: i === 0 ? 0 : -4,
-                backgroundColor: 'var(--olive-3)',
+                backgroundColor: 'var(--fill-muted)',
                 borderRadius: 'var(--radius-3)',
                 // Ring in the rail's own ground, so overlapping tiles get a clean cut.
                 boxShadow: '0 0 0 2px var(--olive-1), 0 2px 6px var(--black-a4)',

@@ -2,7 +2,12 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Flex, Heading, Table, Text } from '@radix-ui/themes';
+import { Box, Table, Text } from '@radix-ui/themes';
+import { Notice } from '@/app/components/ui/notice';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
+import { Badge } from '@/app/components/ui/badge';
+import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
+import { Button } from '@/app/components/ui/button';
 import { toast } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api';
 import { loadFailureText } from '@/app/(main)/workspace/components/load-failure-text';
@@ -50,72 +55,77 @@ export function SlackIdentityLinks() {
   };
 
   return (
-    <Flex direction="column" gap="2" style={{ width: '100%' }} data-testid="slack-identity-links">
-      <Heading size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
-        {t('workspace.bots.identityLinks.title')}
-      </Heading>
-      <Text size="2" style={{ color: 'var(--gray-11)' }}>
-        {t('workspace.bots.identityLinks.subtitle')}
-      </Text>
-      {loadFailure ? (
-        <Text size="2" color="red">
-          {loadFailureText(t('workspace.bots.identityLinks.loadFailed'), loadFailure.error)}
-        </Text>
-      ) : links === null ? null : links.length === 0 ? (
-        <Text size="2" style={{ color: 'var(--gray-11)' }}>
-          {t('workspace.bots.identityLinks.empty')}
-        </Text>
-      ) : (
-        <Table.Root size="1" variant="surface">
-          <Table.Header>
-            <Table.Row>
-              <Table.ColumnHeaderCell>{t('workspace.bots.identityLinks.slackPerson')}</Table.ColumnHeaderCell>
-              <Table.ColumnHeaderCell>{t('workspace.bots.identityLinks.account')}</Table.ColumnHeaderCell>
-              <Table.ColumnHeaderCell>{t('workspace.bots.identityLinks.linkedAt')}</Table.ColumnHeaderCell>
-              <Table.ColumnHeaderCell />
-            </Table.Row>
-          </Table.Header>
-          <Table.Body>
-            {links.map((link) => {
-              const key = `${link.teamId}/${link.slackUserId}`;
-              return (
-                <Table.Row key={key}>
-                  <Table.Cell>
-                    {link.slackName ?? link.slackUserId}
-                    <Text as="div" size="1" style={{ color: 'var(--gray-11)' }}>
-                      {link.teamId} · {link.slackUserId}
-                    </Text>
-                  </Table.Cell>
-                  <Table.Cell>
-                    {link.active ? (
-                      link.fullName ?? link.email
-                    ) : (
-                      <Text color="amber">{t('workspace.bots.identityLinks.inactive')}</Text>
-                    )}
-                    {link.active && link.fullName && link.email ? (
-                      <Text as="div" size="1" style={{ color: 'var(--gray-11)' }}>
-                        {link.email}
+    <Box data-testid="slack-identity-links" style={{ width: '100%' }}>
+      <SettingsSection title={t('workspace.bots.identityLinks.title')} description={t('workspace.bots.identityLinks.subtitle')}>
+        {loadFailure ? (
+          <Notice
+            tone="danger"
+            role="alert"
+            action={
+              <Button intent="secondary" size="sm" onClick={() => void load()}>
+                {t('action.tryAgain')}
+              </Button>
+            }
+          >
+            {loadFailureText(t('workspace.bots.identityLinks.loadFailed'), loadFailure.error)}
+          </Notice>
+        ) : links === null ? (
+          <ListSkeleton variant="two-line" count={2} statusLabel={t('common.loading')} />
+        ) : links.length === 0 ? (
+          <Text size="2" style={{ color: 'var(--text-secondary)' }}>
+            {t('workspace.bots.identityLinks.empty')}
+          </Text>
+        ) : (
+          <Table.Root size="1" variant="surface">
+            <Table.Header>
+              <Table.Row>
+                <Table.ColumnHeaderCell>{t('workspace.bots.identityLinks.slackPerson')}</Table.ColumnHeaderCell>
+                <Table.ColumnHeaderCell>{t('workspace.bots.identityLinks.account')}</Table.ColumnHeaderCell>
+                <Table.ColumnHeaderCell>{t('workspace.bots.identityLinks.linkedAt')}</Table.ColumnHeaderCell>
+                <Table.ColumnHeaderCell />
+              </Table.Row>
+            </Table.Header>
+            <Table.Body>
+              {links.map((link) => {
+                const key = `${link.teamId}/${link.slackUserId}`;
+                return (
+                  <Table.Row key={key}>
+                    <Table.Cell>
+                      {link.slackName ?? link.slackUserId}
+                      <Text as="div" size="1" style={{ color: 'var(--text-secondary)' }}>
+                        {link.teamId} · {link.slackUserId}
                       </Text>
-                    ) : null}
-                  </Table.Cell>
-                  <Table.Cell>{new Date(link.linkedAt).toLocaleDateString(appLocale())}</Table.Cell>
-                  <Table.Cell>
-                    <Button
-                      size="1"
-                      variant="soft"
-                      color="red"
-                      disabled={removing === key}
-                      onClick={() => void remove(link)}
-                    >
-                      {t('workspace.bots.identityLinks.remove')}
-                    </Button>
-                  </Table.Cell>
-                </Table.Row>
-              );
-            })}
-          </Table.Body>
-        </Table.Root>
-      )}
-    </Flex>
+                    </Table.Cell>
+                    <Table.Cell>
+                      {link.active ? (
+                        link.fullName ?? link.email
+                      ) : (
+                        <Badge tone="warning">{t('workspace.bots.identityLinks.inactive')}</Badge>
+                      )}
+                      {link.active && link.fullName && link.email ? (
+                        <Text as="div" size="1" style={{ color: 'var(--text-secondary)' }}>
+                          {link.email}
+                        </Text>
+                      ) : null}
+                    </Table.Cell>
+                    <Table.Cell>{new Date(link.linkedAt).toLocaleDateString(appLocale())}</Table.Cell>
+                    <Table.Cell>
+                      <Button
+                        intent="dangerQuiet"
+                        size="sm"
+                        loading={removing === key}
+                        onClick={() => void remove(link)}
+                      >
+                        {t('workspace.bots.identityLinks.remove')}
+                      </Button>
+                    </Table.Cell>
+                  </Table.Row>
+                );
+              })}
+            </Table.Body>
+          </Table.Root>
+        )}
+      </SettingsSection>
+    </Box>
   );
 }

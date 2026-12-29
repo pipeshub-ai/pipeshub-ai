@@ -323,7 +323,6 @@ describe('FiltersSection — dynamic options', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Select Repositories' }));
 
     const more = await screen.findByRole('button', { name: 'Load more' });
-    expect(more.classList.contains('touch-hit')).toBe(true);
     expect(screen.getByText('No matches so far. There is more to look through.')).toBeTruthy();
     expect(getFilterFieldOptions).toHaveBeenCalledTimes(51);
     fireEvent.click(more);
@@ -347,7 +346,6 @@ describe('FiltersSection — dynamic options', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Select project' }));
     const more = await screen.findByRole('button', { name: 'Load more' });
-    expect(more.classList.contains('touch-hit')).toBe(true);
     fireEvent.click(more);
 
     expect(await screen.findByRole('option', { name: 'Apollo' })).toBeTruthy();

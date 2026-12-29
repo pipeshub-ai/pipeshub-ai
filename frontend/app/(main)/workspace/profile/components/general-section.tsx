@@ -2,8 +2,8 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, Text, TextField, IconButton } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Flex, Text, TextField } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { AvatarUploadWidget } from '../../components';
 import { SettingsSection } from './settings-section';
 import { SettingsRow, SettingsRowTextField } from './settings-row';
@@ -104,20 +104,10 @@ export function GeneralSection({
           readOnly
           variant="soft"
           color="gray"
-          style={{ color: 'var(--gray-11)' }}
+          style={{ color: 'var(--text-secondary)' }}
         >
           <TextField.Slot side="right">
-            <IconButton
-              aria-label={t('action.edit')}
-              variant="ghost"
-              className="touch-hit"
-              color="gray"
-              size="1"
-              onClick={onEditEmailClick}
-              style={{ cursor: 'pointer' }}
-            >
-              <MaterialIcon name="edit" size={14} color="var(--gray-11)" />
-            </IconButton>
+            <IconButton icon="edit" aria-label={t('action.edit')} onClick={onEditEmailClick} />
           </TextField.Slot>
         </SettingsRowTextField>
       </SettingsRow>

@@ -254,7 +254,7 @@ describe('An extra kind from the extension point (Tags)', () => {
     const onOpenChange = vi.fn();
     wrap(
       <ComposerFiltersPopover open onOpenChange={onOpenChange}>
-        <ComposerFiltersButton iconColor="var(--gray-11)" />
+        <ComposerFiltersButton />
       </ComposerFiltersPopover>,
     );
     openKind('Tags');

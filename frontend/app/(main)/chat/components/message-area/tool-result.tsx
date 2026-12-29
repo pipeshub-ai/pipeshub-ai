@@ -10,7 +10,9 @@ import { useTranslation } from 'react-i18next';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Box, Table, Text } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Button } from '@/app/components/ui/button';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { IconSwap } from '@/app/components/ui/icon-swap';
 import { Fold } from '@/app/components/ui/fold';
 import { useCopyText } from '@/lib/hooks/use-copy-text';
 import type { MessagePart } from '../../types';
@@ -87,7 +89,7 @@ const SUMMARY_COMPONENTS: Components = {
  * http(s) and mailto, in a new tab. */
 export function ToolSummaryText({ content }: { content: string }) {
   return (
-    <Box style={{ fontSize: 'var(--font-size-1)', color: 'var(--slate-11)', lineHeight: 1.6 }}>
+    <Box style={{ fontSize: 'var(--font-size-1)', color: 'var(--text-secondary)', lineHeight: 1.6 }}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         skipHtml
@@ -127,34 +129,18 @@ function RawToolPayload({ raw }: { raw: string }) {
       style={{
         position: 'relative',
         marginTop: 'var(--space-1)',
-        border: '1px solid var(--slate-5)',
+        border: '1px solid var(--border-strong)',
         borderRadius: 'var(--radius-2)',
-        backgroundColor: 'var(--slate-1)',
+        backgroundColor: 'var(--surface-raised)',
       }}
     >
-      <button
-        type="button"
-        onClick={() => void copy(text)}
+      <IconButton
         aria-label={copied ? t('chatStream.copiedCode') : t('chatStream.copyCode')}
-        style={{
-          position: 'absolute',
-          top: 4,
-          right: 4,
-          display: 'inline-flex',
-          alignItems: 'center',
-          background: 'var(--slate-3)',
-          border: 'none',
-          borderRadius: 'var(--radius-1)',
-          padding: 2,
-          cursor: 'pointer',
-        }}
+        onClick={() => void copy(text)}
+        style={{ position: 'absolute', top: 'var(--space-1)', right: 'var(--space-1)' }}
       >
-        <MaterialIcon
-          name={copied ? 'check' : 'content_copy'}
-          size={13}
-          color={copied ? 'var(--accent-11)' : 'var(--slate-11)'}
-        />
-      </button>
+        <IconSwap from="content_copy" to="check" swapped={copied} size={14} />
+      </IconButton>
       <Box
         onWheel={(e) => e.stopPropagation()}
         style={{
@@ -164,7 +150,7 @@ function RawToolPayload({ raw }: { raw: string }) {
           paddingRight: 'var(--space-6)',
           fontFamily: 'monospace',
           fontSize: 'var(--font-size-1)',
-          color: 'var(--slate-11)',
+          color: 'var(--text-secondary)',
           whiteSpace: 'pre-wrap',
           wordBreak: 'break-word',
         }}
@@ -185,18 +171,18 @@ function ToolResultViewBlock({ view }: { view: ToolResultView }) {
         style={{
           marginTop: 'var(--space-1)',
           padding: 'var(--space-2)',
-          border: '1px solid var(--slate-5)',
+          border: '1px solid var(--border-strong)',
           borderRadius: 'var(--radius-2)',
-          backgroundColor: 'var(--slate-1)',
+          backgroundColor: 'var(--surface-raised)',
         }}
       >
         <Box style={{ display: 'grid', gridTemplateColumns: 'minmax(5rem, max-content) 1fr', columnGap: 'var(--space-3)', rowGap: 4 }}>
           {view.fields.map((field, index) => (
             <React.Fragment key={index}>
-              <Text size="1" style={{ color: 'var(--slate-11)' }}>
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                 {field.label}
               </Text>
-              <Text size="1" style={{ color: 'var(--slate-12)', overflowWrap: 'anywhere' }}>
+              <Text size="1" style={{ color: 'var(--text-primary)', overflowWrap: 'anywhere' }}>
                 {field.value}
               </Text>
             </React.Fragment>
@@ -247,7 +233,7 @@ function ToolResultViewBlock({ view }: { view: ToolResultView }) {
         </Table.Body>
       </Table.Root>
       {view.total > view.rows.length && (
-        <Text as="p" size="1" mt="1" style={{ color: 'var(--slate-11)' }}>
+        <Text as="p" size="1" mt="1" style={{ color: 'var(--text-secondary)' }}>
           {t('chat.toolCard.showingOf', { shown: view.rows.length, total: view.total })}
         </Text>
       )}
@@ -260,27 +246,18 @@ function Collapsed({ show, hide, testId, children }: { show: string; hide: strin
   const [open, setOpen] = useState(false);
   return (
     <Box data-testid={testId}>
-      <button
+      <Button
+        intent="quiet"
+        size="sm"
         type="button"
+        icon={open ? 'expand_less' : 'expand_more'}
         aria-expanded={open}
         onClick={() => setOpen((prev) => !prev)}
-        style={{
-          appearance: 'none',
-          background: 'none',
-          border: 'none',
-          padding: 0,
-          cursor: 'pointer',
-          color: 'var(--slate-11)',
-          fontSize: 'var(--font-size-1)',
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: 2,
-        }}
+        style={{ marginInlineStart: 'calc(var(--space-2) * -1)' }}
       >
-        <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={14} color="var(--slate-11)" />
         {open ? hide : show}
-      </button>
-      {open && children}
+      </Button>
+      <Fold open={open}>{children}</Fold>
     </Box>
   );
 }
@@ -288,34 +265,10 @@ function Collapsed({ show, hide, testId, children }: { show: string; hide: strin
 /** The raw result behind a toggle, when a view of it is shown. */
 function RawResultToggle({ raw }: { raw: string }) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
   return (
-    <Box>
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen((prev) => !prev)}
-        style={{
-          appearance: 'none',
-          background: 'none',
-          border: 'none',
-          padding: 0,
-          marginTop: 'var(--space-1)',
-          cursor: 'pointer',
-          color: 'var(--slate-11)',
-          fontSize: 'var(--font-size-1)',
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: 2,
-        }}
-      >
-        <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={14} color="var(--slate-11)" />
-        {open ? t('chat.toolCard.hideRaw') : t('chat.toolCard.viewRaw')}
-      </button>
-      <Fold open={open}>
-        <RawToolPayload raw={raw} />
-      </Fold>
-    </Box>
+    <Collapsed show={t('chat.toolCard.viewRaw')} hide={t('chat.toolCard.hideRaw')}>
+      <RawToolPayload raw={raw} />
+    </Collapsed>
   );
 }
 
@@ -330,7 +283,7 @@ function PlainResultText({ text }: { text: string }) {
         maxHeight: 240,
         overflow: 'auto',
         fontSize: 'var(--font-size-1)',
-        color: 'var(--slate-11)',
+        color: 'var(--text-secondary)',
         lineHeight: 1.5,
         whiteSpace: 'pre-wrap',
         wordBreak: 'break-word',
@@ -352,7 +305,7 @@ const RESULT_LABEL_KEY: Record<ToolStatus, string> = {
 function ResultLabel({ status }: { status: ToolStatus }) {
   const { t } = useTranslation();
   return (
-    <Text size="1" weight="medium" style={{ color: status === 'failed' ? 'var(--red-11)' : 'var(--slate-11)' }}>
+    <Text size="1" weight="medium" style={{ color: status === 'failed' ? 'var(--red-11)' : 'var(--text-secondary)' }}>
       {t(RESULT_LABEL_KEY[status])}
     </Text>
   );
@@ -361,7 +314,7 @@ function ResultLabel({ status }: { status: ToolStatus }) {
 const TOOL_TEXT_STYLE: React.CSSProperties = {
   fontFamily: 'monospace',
   fontSize: 'var(--font-size-1)',
-  color: 'var(--slate-11)',
+  color: 'var(--text-secondary)',
   whiteSpace: 'pre-wrap',
   wordBreak: 'break-word',
 };
@@ -396,7 +349,7 @@ export function ToolArguments({ part }: { part: MessagePart }) {
   if (mcp ? !part.argsSummary && !hasRawArgs : !part.argsSummary && !part.args) return null;
   return (
     <Box data-testid="tool-arguments">
-      <Text size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
+      <Text size="1" weight="medium" style={{ color: 'var(--text-secondary)' }}>
         {t('chat.toolCard.arguments')}
       </Text>
       {mcp ? (
@@ -416,7 +369,7 @@ export function ToolArguments({ part }: { part: MessagePart }) {
       )}
       {sqlQuery && (
         <Box>
-          <Text size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
+          <Text size="1" weight="medium" style={{ color: 'var(--text-secondary)' }}>
             {t('chat.toolCard.query')}
           </Text>
           {/* No copy or download for a cut-off query: it can still run, e.g. when the cut falls in a `--` comment. */}
@@ -428,7 +381,7 @@ export function ToolArguments({ part }: { part: MessagePart }) {
             style={{ marginBottom: 0, marginTop: 'var(--space-1)' }}
           />
           {sqlQuery.cutOff && (
-            <Text as="p" size="1" mt="1" style={{ color: 'var(--slate-11)' }}>
+            <Text as="p" size="1" mt="1" style={{ color: 'var(--text-secondary)' }}>
               {t('chat.toolCard.queryCutOff')}
             </Text>
           )}

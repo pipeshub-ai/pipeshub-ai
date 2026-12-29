@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Box, Button, Text } from '@radix-ui/themes';
+import { Box, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import type { PreviewField } from '../../approval-preview';
 import { MarkedText } from './display-safety';
@@ -31,7 +32,7 @@ export function PreviewValue({ field }: { field: PreviewField }) {
         </Text>
       ) : null}
       {field.truncated ? (
-        <Button variant="ghost" size="1" onClick={() => setOpen((v) => !v)} aria-expanded={open} style={{ marginTop: 'var(--space-1)' }}>
+        <Button intent="link" size="sm" onClick={() => setOpen((v) => !v)} aria-expanded={open} style={{ marginTop: 'var(--space-1)' }}>
           {open ? t('approvalCard.flow.showLess') : t('approvalCard.flow.showAll')}
         </Button>
       ) : null}

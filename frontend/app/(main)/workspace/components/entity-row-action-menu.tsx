@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useId, useRef, useState } from 'react';
-import { Box, DropdownMenu, Flex, IconButton, Spinner, Text, Tooltip } from '@radix-ui/themes';
+import { Box, DropdownMenu, Flex, Spinner, Text, Tooltip } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { IconMenuItem } from '@/app/components/ui/icon-menu-item';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { pressable } from '@/app/components/ui/pressable';
@@ -87,10 +88,7 @@ export function EntityRowActionMenu({ actions }: EntityRowActionMenuProps) {
 
   const trigger = (
     <IconButton
-      className="touch-hit"
-      variant="ghost"
-      size={isMobile ? '3' : '1'}
-      color="gray"
+      size={isMobile ? 'lg' : 'sm'}
       // On a desktop Radix gives the id that names its menu.
       {...(isMobile && { id: triggerId })}
       aria-label={t('common.moreOptions')}
@@ -102,10 +100,9 @@ export function EntityRowActionMenu({ actions }: EntityRowActionMenuProps) {
         e.stopPropagation();
         setOpen(true);
       }}
-      style={{ cursor: 'pointer' }}
     >
       <Spinner loading={running.length > 0}>
-        <MaterialIcon name="more_horiz" size={16} color="var(--slate-11)" />
+        <MaterialIcon name="more_horiz" size={16} color="var(--text-secondary)" />
       </Spinner>
     </IconButton>
   );
@@ -144,7 +141,7 @@ export function EntityRowActionMenu({ actions }: EntityRowActionMenuProps) {
                         <Flex direction="column">
                           <Text size="2">{option.label}</Text>
                           {option.description && (
-                            <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                               {option.description}
                             </Text>
                           )}
@@ -207,6 +204,7 @@ export function EntityRowActionMenu({ actions }: EntityRowActionMenuProps) {
                 tabIndex={isDisabled ? -1 : 0}
                 align="center"
                 gap="2"
+                className="hover-fill"
                 onClick={(e) => {
                   e.stopPropagation();
                   if (isDisabled) return;
@@ -232,8 +230,8 @@ export function EntityRowActionMenu({ actions }: EntityRowActionMenuProps) {
                 }}
                 style={{
                   height: 44,
-                  padding: '0 8px',
-                  borderRadius: 'var(--radius-1)',
+                  padding: '0 var(--space-2)',
+                  borderRadius: 'var(--radius-2)',
                   cursor: isDisabled ? 'not-allowed' : 'pointer',
                   opacity: isDisabled ? 0.45 : 1,
                 }}
@@ -244,7 +242,7 @@ export function EntityRowActionMenu({ actions }: EntityRowActionMenuProps) {
                 <Text
                   size="2"
                   style={{
-                    color: isDanger ? 'var(--red-11)' : 'var(--text-secondary)',
+                    color: isDanger ? 'var(--red-11)' : 'var(--text-primary)',
                   }}
                 >
                   {action.label}
@@ -296,12 +294,12 @@ export function EntityRowActionMenu({ actions }: EntityRowActionMenuProps) {
                     <Text
                       size="2"
                       weight={isSelected ? 'medium' : 'regular'}
-                      style={{ color: 'var(--slate-12)' }}
+                      style={{ color: 'var(--text-primary)' }}
                     >
                       {option.label}
                     </Text>
                     {option.description && (
-                      <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                      <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                         {option.description}
                       </Text>
                     )}
@@ -312,7 +310,7 @@ export function EntityRowActionMenu({ actions }: EntityRowActionMenuProps) {
                       width: 16,
                       height: 16,
                       borderRadius: '50%',
-                      border: `2px solid ${isSelected ? 'var(--accent-9)' : 'var(--slate-a7)'}`,
+                      border: `2px solid ${isSelected ? 'var(--accent-9)' : 'var(--gray-a7)'}`,
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',

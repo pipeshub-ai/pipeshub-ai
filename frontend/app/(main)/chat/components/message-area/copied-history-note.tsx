@@ -26,7 +26,7 @@ export function CopiedHistoryNote() {
       <Box aria-hidden="true" style={rule} />
       <Flex align="center" gap="1" style={{ maxWidth: '80%' }}>
         <span aria-hidden="true" style={{ display: 'inline-flex', flexShrink: 0 }}>
-          <MaterialIcon name="call_split" size={14} color="var(--gray-11)" />
+          <MaterialIcon name="call_split" size={14} color="var(--text-secondary)" />
         </span>
         <Text size="1" color="gray" align="center">
           {t('chat.copiedHistory.note')}

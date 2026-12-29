@@ -2,7 +2,11 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Dialog, Flex, Text, TextField } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { IconTile } from '@/app/components/ui/icon-tile';
+import { SearchField } from '@/app/components/ui/search-field';
+import { Button } from '@/app/components/ui/button';
+import { AppDialog } from '@/app/components/ui/app-dialog';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import type { McpServerTemplate } from '../../types';
 import { offeredForPersonalServers } from '../../catalog-replacement';
@@ -45,74 +49,51 @@ export function McpAddServerDialog({
   }, [templates, query]);
 
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Content
-        style={{
-          maxWidth: '34rem',
-          padding: 'var(--space-5)',
-          borderRadius: 'var(--radius-5)',
-          border: '1px solid var(--olive-a3)',
-        }}
-      >
-        <Dialog.Title style={{ color: 'var(--slate-12)' }}>
-          {t('workspace.mcpServers.addDialog.title')}
-        </Dialog.Title>
-        <Dialog.Description size="2" style={{ color: 'var(--slate-11)', marginTop: 4 }}>
-          {t('workspace.mcpServers.addDialog.description')}
-        </Dialog.Description>
+    <AppDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={t('workspace.mcpServers.addDialog.title')}
+      description={t('workspace.mcpServers.addDialog.description')}
+      footer={
+        <Button intent="secondary" type="button" onClick={() => onOpenChange(false)}>
+          {t('common.cancel')}
+        </Button>
+      }
+    >
+      <Flex direction="column" gap="3">
+        <SearchField
+          placeholder={t('workspace.mcpServers.searchPlaceholder')}
+          value={query}
+          onChange={setQuery}
+          autoFocus
+        />
 
-        <Flex direction="column" gap="3" mt="4">
-          <TextField.Root
-            size="2"
-            placeholder={t('workspace.mcpServers.searchPlaceholder')}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            autoFocus
-          >
-            <TextField.Slot>
-              <MaterialIcon name="search" size={16} color="var(--gray-11)" />
-            </TextField.Slot>
-          </TextField.Root>
-
-          <Flex direction="column" gap="1" style={{ maxHeight: 360, overflowY: 'auto' }}>
+        <Flex direction="column" gap="1" style={{ maxHeight: 360, overflowY: 'auto' }}>
+          <PickerRow
+            icon={<MaterialIcon name="add_link" size={18} color="var(--accent-11)" />}
+            title={t('workspace.mcpServers.addDialog.custom')}
+            description={t('workspace.mcpServers.addDialog.customDescription')}
+            onClick={onPickCustom}
+          />
+          {remoteTemplates.map((tpl) => (
             <PickerRow
-              icon={<MaterialIcon name="add_link" size={16} color="var(--accent-11)" />}
-              title={t('workspace.mcpServers.addDialog.custom')}
-              description={t('workspace.mcpServers.addDialog.customDescription')}
-              onClick={onPickCustom}
+              key={tpl.typeId}
+              icon={
+                tpl.icon ? <img src={tpl.icon} alt="" width={18} height={18} /> : <MaterialIcon name="hub" size={18} />
+              }
+              title={tpl.displayName}
+              description={tpl.description}
+              onClick={() => onPickTemplate(tpl)}
             />
-            {remoteTemplates.map((tpl) => (
-              <PickerRow
-                key={tpl.typeId}
-                icon={
-                  tpl.icon ? (
-                    <img src={tpl.icon} alt="" width={16} height={16} />
-                  ) : (
-                    <MaterialIcon name="hub" size={16} color="var(--gray-11)" />
-                  )
-                }
-                title={tpl.displayName}
-                description={tpl.description}
-                onClick={() => onPickTemplate(tpl)}
-              />
-            ))}
-            {remoteTemplates.length === 0 && query.trim() && (
-              <Text size="2" style={{ color: 'var(--gray-11)', padding: 'var(--space-2)' }}>
-                {t('workspace.mcpServers.noResults')}
-              </Text>
-            )}
-          </Flex>
-        </Flex>
-
-        <Flex justify="end" mt="4">
-          <Dialog.Close>
-            <Text as="span" size="2" style={{ padding: '8px 14px', cursor: 'pointer', color: 'var(--gray-11)' }}>
-              {t('common.cancel')}
+          ))}
+          {remoteTemplates.length === 0 && query.trim() && (
+            <Text size="2" style={{ color: 'var(--text-secondary)', padding: 'var(--space-2)' }}>
+              {t('workspace.mcpServers.noResults')}
             </Text>
-          </Dialog.Close>
+          )}
         </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
+      </Flex>
+    </AppDialog>
   );
 }
 
@@ -127,52 +108,30 @@ function PickerRow({
   description: string;
   onClick: () => void;
 }) {
-  const [isHovered, setIsHovered] = useState(false);
   return (
     <button
       type="button"
       onClick={onClick}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
+      className="hover-row"
       style={{
-        appearance: 'none',
         margin: 0,
         font: 'inherit',
         textAlign: 'left',
-        border: 'none',
         display: 'flex',
         alignItems: 'center',
         gap: 'var(--space-3)',
         width: '100%',
         padding: 'var(--space-2)',
         borderRadius: 'var(--radius-2)',
-        backgroundColor: isHovered ? 'var(--olive-3)' : 'transparent',
-        cursor: 'pointer',
-        transition: 'background-color 150ms ease',
+        flexShrink: 0,
       }}
     >
-      <Flex
-        align="center"
-        justify="center"
-        style={{
-          width: 32,
-          height: 32,
-          backgroundColor: 'var(--gray-a2)',
-          borderRadius: 'var(--radius-1)',
-          flexShrink: 0,
-          overflow: 'hidden',
-        }}
-      >
-        {icon}
-      </Flex>
+      <IconTile>{icon}</IconTile>
       <Flex direction="column" gap="0" style={{ minWidth: 0 }}>
-        <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+        <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
           {title}
         </Text>
-        <Text
-          size="1"
-          style={{ color: 'var(--gray-11)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-        >
+        <Text size="1" truncate style={{ color: 'var(--text-secondary)' }}>
           {description}
         </Text>
       </Flex>

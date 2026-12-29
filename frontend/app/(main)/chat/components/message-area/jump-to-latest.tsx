@@ -1,8 +1,7 @@
 'use client';
 
-import React, { useState } from 'react';
-import { Button, Text } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import React from 'react';
+import { Button } from '@/app/components/ui/button';
 
 export interface JumpToLatestProps {
   /** "Latest messages", or the count of what arrived while the reader was scrolled up. */
@@ -20,38 +19,22 @@ export interface JumpToLatestProps {
  * menu shadow. On a touch screen it keeps a 44px target around the 28px pill.
  */
 export function JumpToLatest({ label, fresh = false, onJump, 'data-testid': testId }: JumpToLatestProps) {
-  const [hover, setHover] = useState(false);
-  // Emerald, not accent: this is a gray Radix control.
-  const tone = fresh ? 'var(--emerald-11)' : undefined;
   return (
     <Button
+      intent="secondary"
+      size="sm"
+      icon="arrow_downward"
       type="button"
-      variant="ghost"
-      color="gray"
-      size="1"
       data-testid={testId}
       onClick={onJump}
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => setHover(false)}
-      className="ghost-box conversation-fade-in touch-hit"
+      className="conversation-fade-in"
       style={{
         pointerEvents: 'auto',
-        height: 'calc(var(--space-6) - var(--space-1))',
-        paddingInline: 'var(--space-2) calc(var(--space-2) + var(--space-1) / 2)',
-        gap: 'var(--space-1)',
-        borderRadius: 'var(--radius-3)',
-        backgroundColor: hover ? 'var(--fill-muted)' : 'var(--surface-subtle)',
-        border: '1px solid var(--border-default)',
         boxShadow: 'var(--shadow-4)',
-        cursor: 'pointer',
+        ...(fresh ? { color: 'var(--emerald-11)' } : {}),
       }}
     >
-      <span aria-hidden style={{ display: 'inline-flex' }}>
-        <MaterialIcon name="arrow_downward" size={14} color={tone ?? 'var(--text-secondary)'} />
-      </span>
-      <Text size="1" weight="medium" style={{ color: tone ?? 'var(--text-primary)' }}>
-        {label}
-      </Text>
+      {label}
     </Button>
   );
 }

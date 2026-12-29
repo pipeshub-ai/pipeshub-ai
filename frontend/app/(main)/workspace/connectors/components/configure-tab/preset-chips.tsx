@@ -54,7 +54,7 @@ export function PresetChips({
 
   return (
     <Flex direction="column" gap="2">
-      <Text id={labelId} size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+      <Text id={labelId} size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
         {t('workspace.connectors.presets.title')}
       </Text>
       <RadioCards.Root
@@ -67,18 +67,18 @@ export function PresetChips({
         gap="2"
       >
         {presets.map((preset) => (
-          <RadioCards.Item key={preset.id} value={preset.id} style={{ minHeight: 44 }}>
+          <RadioCards.Item key={preset.id} value={preset.id}>
             <Text size="2">{name(preset.id)}</Text>
           </RadioCards.Item>
         ))}
         {custom ? (
-          <RadioCards.Item value={CUSTOM} disabled style={{ minHeight: 44 }}>
+          <RadioCards.Item value={CUSTOM} disabled>
             <Text size="2">{t('workspace.connectors.presets.custom')}</Text>
           </RadioCards.Item>
         ) : null}
       </RadioCards.Root>
       {suggestedId && suggestedId !== matched ? (
-        <Text size="1" style={{ color: 'var(--gray-11)' }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
           {t('workspace.connectors.presets.suggested', { name: name(suggestedId) })}
         </Text>
       ) : null}

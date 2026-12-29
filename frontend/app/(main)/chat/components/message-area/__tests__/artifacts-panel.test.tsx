@@ -143,7 +143,7 @@ describe('ArtifactsPanel card', () => {
     expect(preview.textContent).toBe('Preview');
     expect(preview.className).toContain('rt-variant-solid');
     const download = screen.getByRole('button', { name: `Download ${longName}` });
-    expect(download.className).toContain('rt-variant-soft');
+    expect(download.getAttribute('data-intent')).toBe('secondary');
     const row = preview.parentElement as HTMLElement;
     expect(download.parentElement === row || download.parentElement?.parentElement === row).toBe(true);
     expect(row.style.flexShrink).toBe('0');
@@ -154,7 +154,7 @@ describe('ArtifactsPanel card', () => {
     expect(name.style.overflow).toBe('hidden');
   });
 
-  it('shows the Radix loading state on Preview while it is busy', async () => {
+  it('shows a loading state on Preview while it is busy', async () => {
     let resolve: () => void = () => {};
     const onPreview = vi.fn(() => new Promise<void>((r) => { resolve = r; }));
     renderPanel([artifact({ mimeType: 'text/markdown', fileName: 'notes.md' })], { onPreview });
@@ -162,8 +162,7 @@ describe('ArtifactsPanel card', () => {
     const preview = screen.getByRole('button', { name: 'Preview notes.md' });
     fireEvent.click(preview);
     await waitFor(() => expect((preview as HTMLButtonElement).disabled).toBe(true));
-    // Radix's own loading state: its spinner, not a swapped-in one.
-    expect(preview.querySelector('.rt-Spinner')).not.toBeNull();
+    expect(preview.getAttribute('aria-busy')).toBe('true');
     resolve();
     await waitFor(() => expect((preview as HTMLButtonElement).disabled).toBe(false));
   });

@@ -2,7 +2,9 @@
 
 import React, { useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Button, Flex, RadioGroup, Text } from '@radix-ui/themes';
+import { Flex, RadioGroup, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
 import { isHarnessError, refusalText, toHarnessError } from '../../harness-ui/refusal';
 import { SCHEDULE_REFUSALS } from '../copy';
 import type { AgentVersionPin, Schedule } from '../types';
@@ -85,20 +87,20 @@ export function ScheduleVersion({
   return (
     <Flex direction="column" gap="2" data-testid="schedule-version">
       <Flex gap="2" align="center" wrap="wrap">
-        <Text size="1" style={{ color: 'var(--slate-11)' }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
           {pin === 'latest' ? t('schedules.version.runsLatest') : t('schedules.version.runs', { version: pin })}
         </Text>
         {behind ? (
-          <Badge size="1" color="amber" variant="soft">
+          <Badge tone="warning">
             {t('schedules.version.liveIs', { version: live })}
           </Badge>
         ) : null}
         {orgView ? (
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {t('schedules.version.ownerOnly')}
           </Text>
         ) : (
-          <Button type="button" size="1" variant="ghost" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+          <Button intent="link" size="sm" type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
             {t('schedules.version.change')}
           </Button>
         )}
@@ -109,7 +111,7 @@ export function ScheduleVersion({
           gap="2"
           role="group"
           aria-labelledby={`${id}-title`}
-          style={{ border: '1px solid var(--olive-4)', borderRadius: 'var(--radius-3)', padding: 'var(--space-3)', maxWidth: 520 }}
+          style={{ border: '1px solid var(--border-default)', borderRadius: 'var(--radius-3)', padding: 'var(--space-3)', maxWidth: 520 }}
         >
           <Text id={`${id}-title`} size="2" weight="medium">
             {t('schedules.version.label')}
@@ -125,7 +127,7 @@ export function ScheduleVersion({
                   <Text size="2" weight="medium">
                     {labels[option].title}
                   </Text>
-                  <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                  <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                     {labels[option].hint}
                   </Text>
                 </Flex>
@@ -138,10 +140,10 @@ export function ScheduleVersion({
             </Text>
           ) : null}
           <Flex gap="2">
-            <Button type="button" size="2" disabled={busy || choice === current} onClick={() => void save()}>
+            <Button type="button" disabled={busy || choice === current} onClick={() => void save()}>
               {t('schedules.version.save')}
             </Button>
-            <Button type="button" size="2" variant="outline" color="gray" disabled={busy} onClick={() => setOpen(false)}>
+            <Button intent="secondary" type="button" disabled={busy} onClick={() => setOpen(false)}>
               {t('common.cancel')}
             </Button>
           </Flex>

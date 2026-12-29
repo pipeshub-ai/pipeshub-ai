@@ -1,9 +1,11 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Box, Button, Dialog, Flex, Progress, Text, VisuallyHidden } from '@radix-ui/themes';
+import { Box, Flex, Progress, Text } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Button } from '@/app/components/ui/button';
+import { Notice } from '@/app/components/ui/notice';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { formatFileSize } from '@/app/components/file-preview/utils';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { AIModelsApi } from '../api';
@@ -138,78 +140,60 @@ export function EmbeddingDownloadProgress({
     void run();
 
     return () => controller.abort();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, modelName, trustRemoteCode, retryToken]);
 
   const isFailed = status === 'failed';
   // 'ready' closes the dialog via onReady before render.
 
   return (
-    <Dialog.Root open={open} onOpenChange={(next) => !next && onCancel()}>
-      <Dialog.Content style={{ maxWidth: '28rem', width: '100%' }}>
-        <VisuallyHidden>
-          <Dialog.Title>{t('workspace.aiModels.downloadDialogTitle')}</Dialog.Title>
-        </VisuallyHidden>
-        <Flex direction="column" gap="4">
-          <Flex align="center" gap="3">
-            <MaterialIcon
-              name={isFailed ? 'error' : 'downloading'}
-              size={24}
-              color={isFailed ? 'var(--red-11)' : 'var(--jade-11)'}
-            />
-            <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
-              <Text size="4" weight="bold">
-                {t('workspace.aiModels.downloadDialogTitle')}
+    <AppDialog
+      open={open}
+      onOpenChange={(next) => !next && onCancel()}
+      title={t('workspace.aiModels.downloadDialogTitle')}
+      description={t('workspace.aiModels.downloadDialogDescription', { modelName })}
+      footer={
+        <>
+          <Button intent="secondary" onClick={onCancel}>
+            {t('workspace.aiModels.downloadClose')}
+          </Button>
+          {isFailed && (
+            <Button onClick={() => setRetryToken((n) => n + 1)}>{t('workspace.aiModels.downloadRetry')}</Button>
+          )}
+        </>
+      }
+    >
+      <Flex direction="column" gap="3">
+        {!isFailed && (
+          <Box>
+            <Progress value={progress} max={100} size="2" />
+            <Flex justify="between" style={{ marginTop: 8 }}>
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
+                {t(statusLabelKey(status))}
               </Text>
-              <Text size="2" style={{ color: 'var(--gray-11)', wordBreak: 'break-word' }}>
-                {t('workspace.aiModels.downloadDialogDescription', { modelName })}
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
+                {totalBytes > 0
+                  ? t('workspace.aiModels.downloadProgressBytes', {
+                      downloaded: formatFileSize(downloadedBytes),
+                      total: formatFileSize(totalBytes),
+                    })
+                  : `${Math.round(progress)}%`}
               </Text>
             </Flex>
-          </Flex>
+          </Box>
+        )}
 
-          {!isFailed && (
-            <Box>
-              <Progress value={progress} max={100} size="2" color="jade" />
-              <Flex justify="between" style={{ marginTop: 8 }}>
-                <Text size="1" style={{ color: 'var(--gray-11)' }}>
-                  {t(statusLabelKey(status))}
-                </Text>
-                <Text size="1" style={{ color: 'var(--gray-11)' }}>
-                  {totalBytes > 0
-                    ? t('workspace.aiModels.downloadProgressBytes', {
-                        downloaded: formatFileSize(downloadedBytes),
-                        total: formatFileSize(totalBytes),
-                      })
-                    : `${Math.round(progress)}%`}
-                </Text>
-              </Flex>
-            </Box>
-          )}
+        {isFailed && (
+          <Notice tone="danger" role="alert">
+            {error || t('workspace.aiModels.downloadErrorFallback')}
+          </Notice>
+        )}
 
-          {isFailed && (
-            <Text size="2" style={{ color: 'var(--red-11)' }}>
-              {error || t('workspace.aiModels.downloadErrorFallback')}
-            </Text>
-          )}
-
-          {!isFailed && (
-            <Text size="1" style={{ color: 'var(--gray-11)' }}>
-              {t('workspace.aiModels.downloadDialogHint')}
-            </Text>
-          )}
-
-          <Flex gap="2" justify="end">
-            <Button variant="outline" color="gray" onClick={onCancel}>
-              {t('workspace.aiModels.downloadClose')}
-            </Button>
-            {isFailed && (
-              <Button color="jade" onClick={() => setRetryToken((n) => n + 1)}>
-                {t('workspace.aiModels.downloadRetry')}
-              </Button>
-            )}
-          </Flex>
-        </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
+        {!isFailed && (
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
+            {t('workspace.aiModels.downloadDialogHint')}
+          </Text>
+        )}
+      </Flex>
+    </AppDialog>
   );
 }

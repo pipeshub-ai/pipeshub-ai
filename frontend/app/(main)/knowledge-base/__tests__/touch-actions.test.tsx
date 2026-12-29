@@ -73,13 +73,13 @@ describe('folder tree meatball', () => {
 describe('grid card checkbox', () => {
   it('is hidden until hover on a mouse device', () => {
     renderGrid();
-    expect(screen.getByRole('checkbox', { hidden: true }).parentElement?.style.opacity).toBe('0');
+    expect(screen.getByRole('checkbox', { hidden: true }).closest('.hover-show')).not.toBeNull();
   });
 
   it('is visible without hover on a touch device', () => {
     canHover.value = false;
     renderGrid();
-    expect(screen.getByRole('checkbox').parentElement?.style.opacity).not.toBe('0');
+    expect(screen.getByRole('checkbox').closest('.hover-show')).toBeNull();
   });
 });
 

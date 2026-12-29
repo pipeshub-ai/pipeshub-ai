@@ -2,7 +2,9 @@
 
 import React, { useCallback, useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Flex, RadioGroup, Text } from '@radix-ui/themes';
+import { Box, Flex, RadioGroup, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Notice } from '@/app/components/ui/notice';
 import { ModelAccountsApi } from '@/app/(main)/workspace/ai-accounts/api';
 import { accountKindKey, kindAvailability, reasonKey } from '@/app/(main)/workspace/ai-accounts/access-copy';
 import type { EngineProfileNarrowing, ModelAccessView } from '@/app/(main)/workspace/ai-accounts/types';
@@ -43,7 +45,7 @@ export function AgentAccountChoice({ engineProfile, onChange, readOnly = false }
 
   return (
     <Box>
-      <Text as="p" size="2" weight="bold" id={headingId}>
+      <Text as="p" size="2" weight="medium" id={headingId}>
         {t('aiAccounts.agent.title')}
       </Text>
       <Text as="p" size="1" color="gray" mt="1">
@@ -62,12 +64,18 @@ export function AgentAccountChoice({ engineProfile, onChange, readOnly = false }
         </Text>
       )}
       {access.status === 'unavailable' && (
-        <Flex direction="column" gap="2" align="start" mt="2" role="alert">
-          <Text size="1">{t('aiAccounts.agent.unavailable')}</Text>
-          <Button type="button" size="1" variant="soft" color="gray" onClick={() => void load()}>
-            {t('aiAccounts.common.tryAgain')}
-          </Button>
-        </Flex>
+        <Notice
+          tone="danger"
+          role="alert"
+          mt="2"
+          action={
+            <Button intent="secondary" size="sm" type="button" onClick={() => void load()}>
+              {t('aiAccounts.common.tryAgain')}
+            </Button>
+          }
+        >
+          {t('aiAccounts.agent.unavailable')}
+        </Notice>
       )}
       {access.status === 'ready' && (
         <RadioGroup.Root

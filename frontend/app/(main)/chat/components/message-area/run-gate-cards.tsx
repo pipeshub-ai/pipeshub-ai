@@ -1,13 +1,15 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Box, Button, Card, Flex, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Card } from '@/app/components/ui/card';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import type { ApprovalDecision, MessagePart, PendingApproval, VerificationCheck } from '../../types';
-import { activeCardStyle, PausedLine, refusalText, TARGET } from './approval-card';
+import { activeCardStyle, PausedLine, refusalText } from './approval-card';
 import { DenyReasonForm } from './approval-effect';
 import { isPlanApproval } from '../../interaction-wording';
 import { Fold } from '@/app/components/ui/fold';
@@ -60,14 +62,14 @@ export function PlanApprovalCard({ approval, onDecide, canApprove, canDeny, acti
         {paused ? <PausedLine /> : null}
         <Flex align="center" gap="2">
           <MaterialIcon name="checklist" size={18} color="var(--amber-11)" />
-          <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+          <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
             {title}
           </Text>
         </Flex>
         <Text size="2" color="gray">
           {t('runGates.plan.why')}
         </Text>
-        <Text as="p" size="2" style={{ color: 'var(--gray-12)', margin: 0, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>
+        <Text as="p" size="2" style={{ color: 'var(--text-primary)', margin: 0, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>
           {plan.plan}
         </Text>
         <Box asChild style={{ margin: 0, paddingInlineStart: 'var(--space-5)' }}>
@@ -101,12 +103,12 @@ export function PlanApprovalCard({ approval, onDecide, canApprove, canDeny, acti
         ) : (
           <Flex gap="2" justify="end" wrap="wrap" direction={isMobile ? 'column-reverse' : 'row'}>
             {canDeny ? (
-              <Button variant="soft" color="gray" disabled={sending} onClick={() => setDeclining(true)} style={TARGET}>
+              <Button intent="secondary" disabled={sending} onClick={() => setDeclining(true)}>
                 {t('runGates.plan.declineMore')}
               </Button>
             ) : null}
             {canApprove ? (
-              <Button disabled={sending} onClick={() => onDecide('approved')} style={TARGET}>
+              <Button disabled={sending} onClick={() => onDecide('approved')}>
                 {sending ? t('approvalCard.sending') : t('runGates.plan.approve')}
               </Button>
             ) : null}
@@ -198,8 +200,15 @@ export function VerificationPanel({ parts }: { parts: readonly MessagePart[] | u
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
+        className="hover-fill focus-ring-inset"
         style={{
-          all: 'unset',
+          margin: 0,
+          border: 0,
+          borderRadius: 'var(--radius-3)',
+          background: 'none',
+          color: 'inherit',
+          font: 'inherit',
+          textAlign: 'start',
           boxSizing: 'border-box',
           display: 'flex',
           width: '100%',
@@ -218,7 +227,7 @@ export function VerificationPanel({ parts }: { parts: readonly MessagePart[] | u
         <Text size="1" color="gray" style={{ flex: 1 }}>
           {summary}
         </Text>
-        <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={18} color="var(--gray-11)" />
+        <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={18} color="var(--text-secondary)" />
       </button>
       <Fold open={open}>
         <Flex asChild direction="column" gap="1" style={{ margin: 0, padding: '0 var(--space-3) var(--space-3)', listStyle: 'none' }}>

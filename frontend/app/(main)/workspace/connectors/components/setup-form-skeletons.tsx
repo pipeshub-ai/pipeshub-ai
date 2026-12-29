@@ -13,8 +13,8 @@ import { isNoneAuthType, isOAuthType } from '../utils/auth-helpers';
 
 const CARD: React.CSSProperties = {
   padding: 16,
-  backgroundColor: 'var(--olive-2)',
-  border: '1px solid var(--olive-3)',
+  backgroundColor: 'var(--surface-subtle)',
+  border: '1px solid var(--border-subtle)',
   borderRadius: 'var(--radius-2)',
   width: '100%',
   boxSizing: 'border-box',

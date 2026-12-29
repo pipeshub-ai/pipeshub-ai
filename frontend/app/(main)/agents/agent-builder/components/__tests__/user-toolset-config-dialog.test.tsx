@@ -127,7 +127,7 @@ describe('UserToolsetConfigDialog', () => {
     const dialog = await configDialog();
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Remove credentials' }));
-    const confirm = await screen.findByRole('dialog', { name: 'Remove credentials?' });
+    const confirm = await screen.findByRole('alertdialog', { name: 'Remove credentials?' });
     fireEvent.click(within(confirm).getByRole('button', { name: 'Remove' }));
 
     await waitFor(() => expect(toolsetsApi.removeMyToolsetCredentials).toHaveBeenCalledWith('jira-instance-1'));

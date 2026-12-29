@@ -2,7 +2,10 @@
 
 import React, { useState, useLayoutEffect, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, Box, Text, Heading, Button } from '@radix-ui/themes';
+import { Flex, Text, Heading } from '@radix-ui/themes';
+import AuthField from '@/app/(public)/forms/form-components/auth-field';
+import { Button } from '@/app/components/ui/button';
+import { Card } from '@/app/components/ui/card';
 import { requestElectronServerUrlChange } from '@/lib/store/auth-store';
 import { ELECTRON_SERVER_URL_NAVIGATION_EVENT } from '@/config';
 import { getApiBaseUrl } from '@/lib/utils/api-base-url';
@@ -87,16 +90,15 @@ function ChangeServerLink() {
 
   return (
     <Button
+      intent="link"
+      size="sm"
       type="button"
-      variant="ghost"
-      size="1"
       onClick={() => requestElectronServerUrlChange()}
       style={{
         position: 'fixed',
         top: 'var(--space-4)',
         right: 'var(--space-4)',
-        zIndex: 10,
-        cursor: 'pointer',
+        zIndex: 'var(--z-float)',
       }}
     >
       {t('electron.serverUrlSetup.changeServer')}
@@ -146,20 +148,11 @@ function ServerUrlSetupScreen({ onComplete }: { onComplete: () => void }) {
       justify="center"
       className="viewport-height"
       style={{
-        width: '100vw',
-        backgroundColor: 'var(--color-background)',
+        padding: 'var(--space-4)',
+        backgroundColor: 'var(--surface-subtle)',
       }}
     >
-      <Box
-        style={{
-          width: '100%',
-          maxWidth: '460px',
-          padding: 'var(--space-7)',
-          borderRadius: 'var(--radius-4)',
-          backgroundColor: 'var(--color-surface)',
-          boxShadow: 'var(--shadow-4)',
-        }}
-      >
+      <Card padding="lg" className="enter" style={{ width: '100%', maxWidth: 440 }}>
         {/* Logo / header */}
         <Flex direction="column" align="center" gap="3" style={{ marginBottom: 'var(--space-6)' }}>
           <img
@@ -181,50 +174,30 @@ function ServerUrlSetupScreen({ onComplete }: { onComplete: () => void }) {
         {/* Form */}
         <form onSubmit={handleSubmit}>
           <Flex direction="column" gap="4">
-            <Flex direction="column" gap="1">
-              <Text as="label" size="2" weight="medium" htmlFor="server-url">
-                {t('electron.serverUrlSetup.label')}
-              </Text>
-              <input
-                id="server-url"
-                type="text"
-                value={url}
-                onChange={(e) => {
-                  setUrl(e.target.value);
-                  setError('');
-                }}
-                placeholder="http://localhost:3000"
-                autoFocus
-                style={{
-                  width: '100%',
-                  padding: 'var(--space-2) var(--space-3)',
-                  fontSize: 'var(--font-size-2)',
-                  lineHeight: 'var(--line-height-2)',
-                  borderRadius: 'var(--radius-2)',
-                  border: `1px solid ${error ? 'var(--red-7)' : 'var(--gray-6)'}`,
-                  backgroundColor: 'var(--color-surface)',
-                  color: 'var(--gray-12)',
-                  outline: 'none',
-                  boxSizing: 'border-box',
-                }}
-              />
-              {error && (
-                <Text size="1" color="red">
-                  {error}
-                </Text>
-              )}
-            </Flex>
+            <AuthField
+              id="server-url"
+              type="text"
+              label={t('electron.serverUrlSetup.label')}
+              value={url}
+              onChange={(value) => {
+                setUrl(value);
+                setError('');
+              }}
+              error={error}
+              placeholder="http://localhost:3000"
+              autoFocus
+            />
 
             <Button
+              size="lg"
               type="submit"
-              size="3"
-              style={{ width: '100%', cursor: 'pointer' }}
+              style={{ width: '100%' }}
             >
               {t('electron.serverUrlSetup.submit')}
             </Button>
           </Flex>
         </form>
-      </Box>
+      </Card>
     </Flex>
   );
 }

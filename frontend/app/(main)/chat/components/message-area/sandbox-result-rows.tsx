@@ -2,7 +2,9 @@
 
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import NextLink from 'next/link';
-import { Box, Button, Flex, IconButton, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
@@ -197,7 +199,7 @@ export function FilesBody({ result, row, rowKey }: { result: FilesResult; row: B
           >
             <Text size="1" weight={line.folder ? 'bold' : 'regular'} style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
               {line.folder ? (
-                <MaterialIcon name="expand_more" size={14} color="var(--gray-11)" style={{ verticalAlign: 'text-bottom' }} />
+                <MaterialIcon name="expand_more" size={14} color="var(--text-secondary)" style={{ verticalAlign: 'text-bottom' }} />
               ) : null}
               {line.path === undefined && !line.folder ? t('slashCommands.result.files.more', { label: line.label }) : line.label}
               {line.hidden ? (
@@ -208,25 +210,21 @@ export function FilesBody({ result, row, rowKey }: { result: FilesResult; row: B
             {line.path ? (
               <Flex gap="1">
                 <IconButton
-                  size="1"
-                  variant="ghost"
+                  intent="link"
+                  icon="chevron_right"
                   tabIndex={-1}
                   aria-label={t('slashCommands.result.files.open', { path: line.path })}
                   onClick={() => open(line.path as string)}
                   style={isMobile ? TOUCH : undefined}
-                >
-                  <MaterialIcon name="chevron_right" size={16} />
-                </IconButton>
+                 />
                 <IconButton
-                  size="1"
-                  variant="ghost"
+                  intent="link"
+                  icon="download"
                   tabIndex={-1}
                   aria-label={t('slashCommands.result.files.download', { path: line.path })}
                   onClick={() => save(line.path as string)}
                   style={isMobile ? TOUCH : undefined}
-                >
-                  <MaterialIcon name="download" size={16} />
-                </IconButton>
+                 />
               </Flex>
             ) : null}
           </Flex>
@@ -236,8 +234,8 @@ export function FilesBody({ result, row, rowKey }: { result: FilesResult; row: B
       <ReferenceLines references={references} />
       <Box>
         <Button
-          size="1"
-          variant="soft"
+          intent="accent"
+          size="sm"
           style={{ minHeight: isMobile ? 44 : 28 }}
           onClick={() =>
             void download(session, '', { folder: true, title: chatTitle(session.sessionId) ?? '' }, { ...at, typed: '/download' }, t)
@@ -293,7 +291,7 @@ function Preview({ result, row, rowKey }: { result: OpenResult; row: BuiltinRow;
   const bar = (detail: string) => (
     <Flex justify="between" gap="2" wrap="wrap" style={{ padding: 'var(--space-1) var(--space-2)', borderBottom: '1px solid var(--gray-a5)' }}>
       <Text size="1" color="gray" style={{ ...MONO, overflowWrap: 'anywhere' }}>{detail}</Text>
-      <Button size="1" variant="ghost" onClick={save}>{t('slashCommands.result.open.download')}</Button>
+      <Button intent="link" size="sm" onClick={save}>{t('slashCommands.result.open.download')}</Button>
     </Flex>
   );
   const frame: React.CSSProperties = { border: '1px solid var(--gray-a5)', borderRadius: 'var(--radius-2)', overflow: 'hidden' };
@@ -347,7 +345,7 @@ function Preview({ result, row, rowKey }: { result: OpenResult; row: BuiltinRow;
       <pre data-testid="sandbox-open-text" style={{ margin: 0, padding: 'var(--space-2)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 'var(--font-size-1)', ...MONO }}>
         {shown.map((line, i) => (
           <React.Fragment key={i}>
-            <span aria-hidden style={{ color: 'var(--gray-11)', userSelect: 'none', display: 'inline-block', width: '3em' }}>{i + 1}</span>
+            <span aria-hidden style={{ color: 'var(--text-secondary)', userSelect: 'none', display: 'inline-block', width: '3em' }}>{i + 1}</span>
             {line}
             {'\n'}
           </React.Fragment>
@@ -431,13 +429,12 @@ export function SandboxBody({ result, row, rowKey }: { result: SandboxResult; ro
         <Flex direction="column" gap="1" role="group" aria-label={t('slashCommands.result.sandbox.endConfirm')}>
           <Text size="1">{t('slashCommands.result.sandbox.endConfirm')}</Text>
           <Flex gap="2" wrap="wrap">
-            <Button size="1" color="red" disabled={result.kept === 'busy'} style={{ minHeight: height }} onClick={() => void endKeptSandbox(rowKey, row.id, true)}>
+            <Button intent="danger" size="sm" disabled={result.kept === 'busy'} style={{ minHeight: height }} onClick={() => void endKeptSandbox(rowKey, row.id, true)}>
               {t('slashCommands.result.sandbox.endNow')}
             </Button>
             <Button
-              size="1"
-              variant="soft"
-              color="gray"
+              intent="secondary"
+              size="sm"
               disabled={result.kept === 'busy'}
               style={{ minHeight: height }}
               onClick={() => useBuiltinResults.getState().update(rowKey, row.id, { ...result, kept: undefined })}
@@ -449,7 +446,7 @@ export function SandboxBody({ result, row, rowKey }: { result: SandboxResult; ro
       ) : null}
       {kept && !asking ? (
         <Box>
-          <Button size="1" variant="soft" style={{ minHeight: height }} onClick={() => void endKeptSandbox(rowKey, row.id, false)}>
+          <Button intent="accent" size="sm" style={{ minHeight: height }} onClick={() => void endKeptSandbox(rowKey, row.id, false)}>
             {t('slashCommands.result.sandbox.endNowAsk')}
           </Button>
         </Box>
@@ -484,13 +481,12 @@ export function UploadConfirmBody({ result, row, rowKey }: { result: UploadConfi
         ))}
       </Box>
       <Flex gap="2" wrap="wrap">
-        <Button size="1" color="red" disabled={result.busy === true} style={{ minHeight: height }} onClick={() => void confirmUpload(rowKey, row.id)}>
+        <Button intent="danger" size="sm" disabled={result.busy === true} style={{ minHeight: height }} onClick={() => void confirmUpload(rowKey, row.id)}>
           {t('slashCommands.result.upload.replaceButton')}
         </Button>
         <Button
-          size="1"
-          variant="soft"
-          color="gray"
+          intent="secondary"
+          size="sm"
           disabled={result.busy === true}
           style={{ minHeight: height }}
           onClick={() => useBuiltinResults.getState().dismiss(rowKey, row.id)}
@@ -528,9 +524,8 @@ export function UploadedBody({ result, row, rowKey }: { result: UploadedResult; 
       {session ? (
         <Box>
           <Button
-            size="1"
-            variant="soft"
-            color="gray"
+            intent="secondary"
+            size="sm"
             style={{ minHeight: isMobile ? 44 : 28 }}
             onClick={() => void startUndo(session, { rowKey, afterPairs: row.afterPairs, typed: '/undo' }, t)}
           >
@@ -585,7 +580,7 @@ export function EngineBody({ result, row, rowKey }: { result: EngineResult; row:
               border: '1px solid var(--gray-a5)',
               borderRadius: 'var(--radius-2)',
               minHeight: isMobile ? 44 : 32,
-              color: choice.available ? undefined : 'var(--gray-10)',
+              color: choice.available ? undefined : 'var(--text-tertiary)',
             }}
           >
             <input
@@ -617,8 +612,8 @@ export function EngineBody({ result, row, rowKey }: { result: EngineResult; row:
       <Flex align="center" gap="3" wrap="wrap">
         {result.current !== null && result.current !== result.myDefault ? (
           <Button
-            size={isMobile ? '2' : '1'}
-            variant="soft"
+            intent="accent"
+            size={isMobile ? 'md' : 'sm'}
             disabled={result.makeDefault === 'busy'}
             onClick={() => void makeEngineMyDefault(rowKey, row.id)}
           >

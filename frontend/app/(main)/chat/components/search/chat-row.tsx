@@ -1,12 +1,12 @@
 'use client';
 
 import React from 'react';
-import { Card, Text } from '@radix-ui/themes';
+import { Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { formatConversationDateForSearch } from '@/lib/utils/formatters';
 import type { Conversation } from '@/chat/types';
 import { chatExtension } from '@/config';
-import { CMDK_ROW_CLASS, cmdkRowStyle, cmdkRowTitleStyle, cmdkRowSubtitleStyle } from './row-styles';
+import { CMDK_ROW_CLASSES, cmdkRowStyle, cmdkRowTitleStyle, cmdkRowSubtitleStyle } from './row-styles';
 
 interface ChatRowProps {
   conversation: Conversation;
@@ -25,8 +25,7 @@ export function ChatRow({ conversation, onClick, showDate }: ChatRowProps) {
       : undefined;
 
   return (
-    <Card asChild variant="ghost">
-      <button type="button" className={CMDK_ROW_CLASS} onClick={onClick} style={cmdkRowStyle}>
+      <button type="button" className={CMDK_ROW_CLASSES} onClick={onClick} style={cmdkRowStyle}>
         <Text as="div" size="2" weight="medium" style={cmdkRowTitleStyle}>
           {chatExtension.formatConversationTitle(conversation.title)}
         </Text>
@@ -41,6 +40,5 @@ export function ChatRow({ conversation, onClick, showDate }: ChatRowProps) {
           </Text>
         )}
       </button>
-    </Card>
   );
 }

@@ -1,7 +1,8 @@
 'use client';
 
 import React from 'react';
-import { Avatar, Badge } from '@radix-ui/themes';
+import { Avatar } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
 
 // ─────────────────────────────────────────────
 // UserAvatar — standalone avatar circle
@@ -131,13 +132,12 @@ export function UserAvatar({
 
   return (
     <Badge
+      tone="accent"
       style={{
         backgroundColor: 'var(--accent-a3)',
         // accent-a11 on accent-a3 is 4.2:1 at this size, under WCAG AA's 4.5:1.
         color: 'var(--accent-12)',
         padding: 0,
-        // The size and shape the photo would have, so a face without one lines up with those that have it.
-        borderRadius: radius === 'full' ? '50%' : 'var(--radius-2)',
         flexShrink: 0,
         width: `${size}px`,
         height: `${size}px`,

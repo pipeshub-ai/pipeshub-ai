@@ -109,7 +109,7 @@ export function DeletionProgress({ instance }: { instance: ConnectorInstance }) 
   const started = formatRelativeTime(data.startedAt);
   return (
     <Flex direction="column" gap="1" role="status" aria-live="polite">
-      <Text size="1" style={{ color: 'var(--gray-11)' }}>
+      <Text size="1" style={{ color: 'var(--text-secondary)' }}>
         {data.recordsLeft === null
           ? t('workspace.connectors.instanceCard.removalStarted', { time: started })
           : t('workspace.connectors.instanceCard.removalProgress', {

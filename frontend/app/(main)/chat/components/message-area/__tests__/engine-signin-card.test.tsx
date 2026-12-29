@@ -106,11 +106,11 @@ describe('EngineSignInCard', () => {
     expect(state.calls).toEqual([]);
   });
 
-  it('CARD-8: touch targets are at least 44 px', async () => {
+  it('CARD-8: its buttons grow to 44 px on a touch screen', async () => {
     renderCard();
     await screen.findByRole('link', { name: /Open Anthropic's sign-in page/ });
     for (const name of ['Continue', 'Use organization account instead', 'Cancel']) {
-      expect((screen.getByRole('button', { name }) as HTMLElement).style.minHeight).toBe('44px');
+      expect(screen.getByRole('button', { name }).className).toContain('touch-size');
     }
   });
 });

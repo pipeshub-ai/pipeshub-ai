@@ -3,9 +3,10 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { Badge, Box, Flex, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
 import { ServiceReason } from './service-reason';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { IconTile } from '@/app/components/ui/icon-tile';
+import { SettingsItem } from '../components/settings-section';
 
 /** `agentHarness` in GET /api/v1/health: whether durable agent runs are on, and why not. */
 export type AgentHarnessHealth =
@@ -54,49 +55,21 @@ export function AgentHarnessHealthRow({ health }: { health: AgentHarnessHealth |
   const reason = agentHarnessReason(health, t);
 
   return (
-    <Flex
-      align="start"
-      gap="3"
-      style={{
-        padding: '12px 14px',
-        border: '1px solid var(--slate-4)',
-        borderRadius: 'var(--radius-2)',
-        backgroundColor: 'var(--slate-1)',
-      }}
-    >
-      <Flex
-        align="center"
-        justify="center"
-        style={{
-          width: 36,
-          height: 36,
-          borderRadius: 'var(--radius-2)',
-          backgroundColor: 'var(--slate-3)',
-          flexShrink: 0,
-        }}
-      >
-        <MaterialIcon name="smart_toy" size={18} color="var(--slate-11)" />
-      </Flex>
-
-      <Box style={{ flex: 1, minWidth: 0 }}>
-        <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
-          {t('workspace.services.app.agentHarness.label')}
-        </Text>
-        <Text size="1" style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, fontWeight: 300 }}>
+    <SettingsItem
+      icon={<IconTile icon="smart_toy" />}
+      title={t('workspace.services.app.agentHarness.label')}
+      description={
+        <>
           {t('workspace.services.app.agentHarness.description')}
-        </Text>
-        <ServiceReason text={reason} />
-      </Box>
-
+          <ServiceReason text={reason} />
+        </>
+      }
+    >
       {health.status === 'available' ? (
-        <Badge color="green" variant="soft" size="1" style={{ flexShrink: 0 }}>
-          {t('workspace.services.statusHealthy')}
-        </Badge>
+        <Badge tone="success">{t('workspace.services.statusHealthy')}</Badge>
       ) : (
-        <Badge color="amber" variant="soft" size="1" style={{ flexShrink: 0 }}>
-          {t('workspace.services.app.agentHarness.statusUnavailable')}
-        </Badge>
+        <Badge tone="warning">{t('workspace.services.app.agentHarness.statusUnavailable')}</Badge>
       )}
-    </Flex>
+    </SettingsItem>
   );
 }

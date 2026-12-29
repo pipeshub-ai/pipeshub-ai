@@ -8,8 +8,10 @@ import { useComposerResizeAnimation } from '../hooks/use-composer-resize-animati
 import { useRotatingHint } from '../hooks/use-rotating-hint';
 import { ComposerAttachmentTile } from './attachment-tile';
 import { useAttachmentPreview } from '../hooks/use-attachment-preview';
-import { Flex, Box, Text, Button, IconButton, Tooltip, Popover, VisuallyHidden } from '@radix-ui/themes';
-import { ICON_SIZES } from '@/lib/constants/icon-sizes';
+import { Flex, Box, Text, Tooltip, Popover, VisuallyHidden } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { IconSwap } from '@/app/components/ui/icon-swap';
+import { Button } from '@/app/components/ui/button';
 import { ChatInputExpansionPanel } from '@/chat/components/chat-panel/expansion-panels/chat-input-expansion-panel';
 import { ChatInputOverlayPanel } from '@/chat/components/chat-panel/expansion-panels/chat-input-overlay-panel';
 import { ConnectorsCollectionsPanel } from '@/chat/components/chat-panel/expansion-panels/connectors-collections/connectors-collections-panel';
@@ -36,9 +38,9 @@ import {
   COMPOSER_POPOVER_FITS_VIEWPORT,
   PlusMenuButton,
   PlusMenuSheet,
-  PlusMenuTriggerIcon,
   hasNonDefaultSearchCapabilities,
 } from '@/chat/components/chat-panel';
+import { DotIcon } from '@/chat/components/chat-panel/dot-icon';
 import { MobileQueryOptionsSheet } from '@/chat/components/chat-panel/expansion-panels/mobile-query-options-sheet';
 import { ComposerFiltersButton } from '@/chat/components/composer-filters/composer-filters-button';
 import { ComposerFiltersPanel, ComposerFiltersPopover } from '@/chat/components/composer-filters/composer-filters-popover';
@@ -84,7 +86,6 @@ import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
 import { useScrollEdges } from '@/lib/hooks/use-scroll-edges';
 import { PromptLibraryDialog } from '@/chat/components/prompt-library/prompt-library-dialog';
-import { touchTarget, TOUCH_TARGET_PX } from '@/app/components/ui/responsive';
 import { FILL_COMPOSER_COMMAND, useCommandStore } from '@/lib/store/command-store';
 import { isToastActive, toast } from '@/lib/store/toast-store';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
@@ -352,10 +353,7 @@ interface SpeechInputButtonProps {
   isListening: boolean;
   isSupported: boolean;
   isDisabled: boolean;
-  isRegenerateMode: boolean;
-  activeIconColor: string;
   onToggle: () => void;
-  style?: React.CSSProperties;
 }
 
 /**
@@ -367,63 +365,93 @@ let sendClickedAt = 0;
 /** `detail` is 0 for a press from the keyboard, which is never the end of a double click. */
 const endsDoubleClickOnSend = (event: React.MouseEvent) => event.detail > 0 && Date.now() - sendClickedAt < DOUBLE_CLICK_MS;
 
-/** The stop square: an 8px outlined frame, drawn in the button's text colour. */
-function StopMark() {
+/**
+ * The mark on Send and on Stop. They are two buttons, so that a press begun on one never ends on the other; each mark
+ * grows in as its button arrives, which reads as one icon turning into the next.
+ */
+function SendMark() {
   return (
-    <svg width={8} height={8} viewBox="0 0 8 8" aria-hidden="true" style={{ display: 'block' }}>
-      <path d="M6.66667 1.33333V6.66667H1.33333V1.33333H6.66667ZM8 0H0V8H8V0Z" fill="currentColor" />
-    </svg>
+    <span className="button-mark">
+      <MaterialIcon name="arrow_upward" size={18} />
+    </span>
   );
 }
 
-const composerIconButtonStyle: React.CSSProperties = {
-  margin: 0,
-  width: 32,
-  height: 32,
-  minWidth: 32,
-  padding: 0,
-  borderRadius: 'var(--radius-2)',
-  flexShrink: 0,
-};
+/** The stop square: an 8px outlined frame, drawn in the button's text colour. */
+function StopMark() {
+  return (
+    <span className="button-mark">
+      <svg width={8} height={8} viewBox="0 0 8 8" aria-hidden="true" style={{ display: 'block' }}>
+        <path d="M6.66667 1.33333V6.66667H1.33333V1.33333H6.66667ZM8 0H0V8H8V0Z" fill="currentColor" />
+      </svg>
+    </span>
+  );
+}
 
-function SpeechInputButton({
-  tooltip,
-  ariaLabel,
-  isListening,
-  isSupported,
-  isDisabled,
-  isRegenerateMode,
-  activeIconColor,
-  onToggle,
-  style,
-}: SpeechInputButtonProps) {
+function SpeechInputButton({ tooltip, ariaLabel, isListening, isSupported, isDisabled, onToggle }: SpeechInputButtonProps) {
   return (
     <Tooltip content={tooltip} side="top">
       <IconButton
         className="touch-size"
-        variant={isListening ? 'soft' : 'ghost'}
-        color={isListening ? 'red' : 'gray'}
-        size="2"
+        intent={isListening ? 'dangerQuiet' : 'quiet'}
+        size="md"
+        icon="mic"
         disabled={isDisabled}
         onClick={onToggle}
         aria-label={ariaLabel}
         style={{
-          ...composerIconButtonStyle,
-          cursor: !isSupported ? 'not-allowed' : isRegenerateMode ? 'default' : 'pointer',
-          ...(isListening && { animation: 'pulse 1.5s ease-in-out infinite' }),
-          ...style,
+          cursor: isSupported ? undefined : 'not-allowed',
+          animation: isListening ? 'pulse calc(var(--motion-page) * 5) var(--motion-ease) infinite' : undefined,
         }}
-      >
-        <MaterialIcon
-          name="mic"
-          size={16}
-          color={
-            // Disabled, the glyph takes Radix's disabled colour from the button.
-            isDisabled ? undefined : isListening ? 'var(--red-11)' : activeIconColor
-          }
-        />
-      </IconButton>
+      />
     </Tooltip>
+  );
+}
+
+/** One control of the narrow toolbar's overflow menu. */
+function CompactMenuRow({
+  icon,
+  dot = false,
+  on,
+  disabled,
+  testId,
+  onSelect,
+  children,
+}: {
+  icon: string;
+  dot?: boolean;
+  /** Its panel is open, or it narrows the chat. */
+  on: boolean;
+  disabled?: boolean;
+  testId?: string;
+  onSelect: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <Flex
+      asChild
+      align="center"
+      gap="2"
+      className="hover-fill focus-ring-inset"
+      style={{
+        width: '100%',
+        padding: 'var(--space-2)',
+        border: 'none',
+        borderRadius: 'var(--radius-2)',
+        background: on ? 'var(--fill-muted)' : 'transparent',
+        color: 'var(--text-primary)',
+        font: 'inherit',
+        fontSize: 'var(--font-size-2)',
+        textAlign: 'left',
+        cursor: disabled ? 'default' : 'pointer',
+        opacity: disabled ? 0.5 : 1,
+      }}
+    >
+      <button type="button" data-testid={testId} disabled={disabled} onClick={onSelect}>
+        <DotIcon name={icon} dot={dot} size={18} />
+        {children}
+      </button>
+    </Flex>
   );
 }
 
@@ -1100,7 +1128,6 @@ export function ChatInput({
    *  whether this composer opened it, and it outlives the composer that set it. */
   const ownOverlayOpen =
     expansionViewMode === 'overlay' && (assistantCollectionsOverlayActive || (usesScopedPanel && isAgentResourcesPanelOpen));
-  const modeColors = activeQueryConfig.colors;
   const agentQueryToolbarConfig = getQueryModeConfig('agent')!;
   const agentStrategyToolbarColors = agentQueryToolbarConfig.colors;
   /** Agent-strategy or agent resources panel — chrome + outside click (agent chat only; no mode picker anymore). */
@@ -1587,17 +1614,6 @@ export function ChatInput({
       composerFilters,
     ]
   );
-
-  // The compact overflow menu's glyphs follow the active query mode. The toolbar itself is the brand emerald at
-  // every width (toolbarIconColor), so a phone's +, More and mic match the desktop's.
-  const activeIconColor = isSearchMode
-    ? 'var(--mode-search-icon)'
-    : modeColors.icon;
-  const toolbarIconColor = isSearchMode ? 'var(--mode-search-icon)' : 'var(--emerald-a11)';
-
-  const activeToggleColor = isSearchMode
-    ? 'var(--mode-search-toggle)'
-    : modeColors.toggle;
 
   // ── Files of the question being edited ───────────────────────────
   const leaveEditFiles = useCallback((keepNew: boolean) => {
@@ -2805,6 +2821,8 @@ export function ChatInput({
   // Stop gives way to Send while there is a question to queue behind the running answer. A run that takes a
   // message into it keeps Stop: the steer button sends then.
   const showStop = runBusy && !(queueDuringRun && hasContent && activeMessageAction === null && !canSteer);
+  /** A message typed while a run streams joins it: its button stands beside Stop. */
+  const steers = canSteer && Boolean(message.trim() || hasSendableAttachment);
   /** Optical pull for the toolbar's first control: its 16px glyph then sits on the text's left edge. */
   const firstToolbarControlPull = touch ? 0 : 'calc(var(--space-1) / 4 - var(--space-2))';
 
@@ -2984,19 +3002,15 @@ export function ChatInput({
           justify="between"
           gap="1"
           onClick={isMobile ? (event) => { if (event.target === event.currentTarget) handleExpand(); } : undefined}
-          style={{ height: touch ? TOUCH_TARGET_PX : 26 }}
+          style={{ minHeight: 'var(--control-sm)' }}
         >
           {!isAgentChat && (
             <IconButton
-              variant="ghost"
-              color="gray"
-              size="2"
+              className="touch-size"
+              icon="add"
               onClick={handleExpand}
               aria-label={t('chat.expandComposer', { defaultValue: 'Expand composer' })}
-              style={{ margin: 0, cursor: 'pointer', flexShrink: 0, width: 26, height: 26, minWidth: 26, minHeight: 26, padding: 0, ...touchTarget(touch) }}
-            >
-              <MaterialIcon name="add" size={16} color="var(--text-secondary)" />
-            </IconButton>
+            />
           )}
 
           {/* Input field: the same field as expanded, one line tall, so the draft and its chips mean the same in both. */}
@@ -3023,48 +3037,34 @@ export function ChatInput({
           </div>
 
           {/* Send / Stop — same contract as full composer */}
-          {canSteer && (message.trim() || hasSendableAttachment) && (
+          {steers && (
             <IconButton
-              variant="solid"
-              size="2"
+              intent="primary"
+              className="touch-size"
+              icon="arrow_upward"
               onClick={handleSubmit}
               aria-label={t('chat.steering.send')}
               data-testid="chat-steer-button"
-              style={{ margin: 0, backgroundColor: activeToggleColor }}
-            >
-              <MaterialIcon name="arrow_upward" size={ICON_SIZES.PRIMARY} color="white" />
-            </IconButton>
+            />
           )}
           {showStop ? (
             // aria-disabled, not disabled, once Stop is pressed: a disabled button drops keyboard focus to the page.
             <IconButton
-              variant="solid"
-              size="2"
+              intent={steers ? 'secondary' : 'primary'}
+              className="touch-size"
               onClick={(event) => { if (!endsDoubleClickOnSend(event)) handleStopStream(); }}
               onFocus={() => { stopHadFocusRef.current = true; }}
               onBlur={() => { stopHadFocusRef.current = false; }}
               aria-disabled={isStopping || undefined}
               aria-label={t('chat.stopGenerating', { defaultValue: 'Stop generating' })}
               data-testid="chat-stop-button"
-              style={{
-                margin: 0,
-                width: 26,
-                height: 26,
-                minWidth: 26,
-                padding: 0,
-                ...touchTarget(touch),
-                borderRadius: 'var(--radius-2)',
-                cursor: isStopping ? 'default' : 'pointer',
-              }}
             >
               <StopMark />
             </IconButton>
           ) : (
-            // Quiet while there is nothing to send, the brand solid once there is.
             <IconButton
-              variant={canSubmit ? 'solid' : 'ghost'}
-              color={canSubmit ? undefined : 'gray'}
-              size="2"
+              intent="primary"
+              className="touch-size"
               onClick={(event) => {
                 if (!canSubmit) {
                   event.preventDefault();
@@ -3075,19 +3075,8 @@ export function ChatInput({
               }}
               aria-disabled={!canSubmit}
               aria-label={t('chat.sendMessage')}
-              style={{
-                margin: 0,
-                width: 26,
-                height: 26,
-                minWidth: 26,
-                padding: 0,
-                ...touchTarget(touch),
-                borderRadius: 'var(--radius-2)',
-                cursor: canSubmit ? 'pointer' : 'default',
-                transition: 'background-color var(--motion-micro) var(--motion-ease)',
-              }}
             >
-              <MaterialIcon name="arrow_upward" size={16} />
+              <SendMark />
             </IconButton>
           )}
         </Flex>
@@ -3184,23 +3173,13 @@ export function ChatInput({
         >
           {/* Left scroll arrow */}
           {canScrollLeft && (
-            <Box
-              {...pressable(() => scrollChips('left'))}
-              style={{
-                flexShrink: 0,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                width: 24,
-                height: 24,
-                borderRadius: '50%',
-                backgroundColor: 'var(--fill-hover)',
-                cursor: 'pointer',
-              }}
+            <IconButton
+              round
+              icon="chevron_left"
+              onClick={() => scrollChips('left')}
               aria-label={t('chat.scrollAttachmentsLeft')}
-            >
-              <MaterialIcon name="chevron_left" size={16} color="var(--text-secondary)" />
-            </Box>
+              style={{ flexShrink: 0 }}
+            />
           )}
 
           {/* Scrollable chips row */}
@@ -3230,23 +3209,13 @@ export function ChatInput({
 
           {/* Right scroll arrow */}
           {canScrollRight && (
-            <Box
-              {...pressable(() => scrollChips('right'))}
-              style={{
-                flexShrink: 0,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                width: 24,
-                height: 24,
-                borderRadius: '50%',
-                backgroundColor: 'var(--fill-hover)',
-                cursor: 'pointer',
-              }}
+            <IconButton
+              round
+              icon="chevron_right"
+              onClick={() => scrollChips('right')}
               aria-label={t('chat.scrollAttachmentsRight')}
-            >
-              <MaterialIcon name="chevron_right" size={16} color="var(--text-secondary)" />
-            </Box>
+              style={{ flexShrink: 0 }}
+            />
           )}
         </Flex>
       )}
@@ -3266,7 +3235,6 @@ export function ChatInput({
           <MessageActionIndicator
             action={activeMessageAction}
             onDismiss={handleDismissAction}
-            onSubmit={() => {}}
           />
         </Flex>
       )}
@@ -3333,14 +3301,14 @@ export function ChatInput({
       {/* Upload Area */}
       {showUploadArea && (
         <Flex direction="column" gap="2">
-          <Text size="2" style={{ color: 'var(--slate-12)' }}>{t('chat.uploadYourFile')}</Text>
+          <Text size="2" style={{ color: 'var(--text-primary)' }}>{t('chat.uploadYourFile')}</Text>
           <Box
             style={{
               position: 'relative',
-              border: `2px dashed ${isDragging ? 'var(--accent-8)' : 'var(--slate-6)'}`,
+              border: `2px dashed ${isDragging ? 'var(--accent-8)' : 'var(--border-strong)'}`,
               borderRadius: 'var(--radius-4)',
               padding: 'var(--space-7)',
-              transition: 'background-color 150ms ease, border-color 150ms ease',
+              transition: 'background-color var(--motion-micro) var(--motion-ease), border-color var(--motion-micro) var(--motion-ease)',
               backgroundColor: isDragging ? 'var(--accent-2)' : 'transparent',
               cursor: 'pointer',
             }}
@@ -3353,19 +3321,19 @@ export function ChatInput({
               <MaterialIcon
                 name={isDragging ? 'file_upload' : 'add'}
                 size={isDragging ? 32 : 24}
-                color={isDragging ? 'var(--accent-11)' : 'var(--slate-11)'}
+                color={isDragging ? 'var(--accent-11)' : 'var(--text-secondary)'}
               />
               <Text
                 size="2"
                 weight={isDragging ? 'medium' : 'regular'}
-                style={{ color: isDragging ? 'var(--accent-11)' : 'var(--slate-12)' }}
+                style={{ color: isDragging ? 'var(--accent-11)' : 'var(--text-primary)' }}
               >
                 {isDragging ? t('chat.dropFilesHere') : t('action.upload')}
               </Text>
-              <Text size="1" style={{ color: 'var(--slate-11)' }}>
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                 {t('chat.supportsFileTypes', { types: SUPPORTED_FILE_TYPES.join(', ') })}
               </Text>
-              <Text size="1" style={{ color: 'var(--slate-11)' }}>
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                 {uploadedFiles.length > 0
                   ? t('chat.uploadFilesRemaining', {
                       remaining: CHAT_ATTACHMENT_MAX_FILES - uploadedFiles.length,
@@ -3570,10 +3538,9 @@ export function ChatInput({
               </Text>
               {sourcesNotSearched ? (
                 <Button
+                  intent="quiet"
+                  size="sm"
                   type="button"
-                  variant="ghost"
-                  color="gray"
-                  size="1"
                   className="touch-size"
                   onClick={() => {
                     plusMenuCapabilities.onToggleInternalSearch(true);
@@ -3612,10 +3579,9 @@ export function ChatInput({
               side="top"
             >
               <IconButton
+                intent={isSearchMode ? 'accent' : 'quiet'}
+                size="md"
                 className="touch-size"
-                variant={isSearchMode ? 'soft' : 'ghost'}
-                color="gray"
-                size="2"
                 disabled={isRegenerateMode}
                 aria-label={
                   isSearchMode
@@ -3633,18 +3599,9 @@ export function ChatInput({
                         setMode('search');
                       }
                 }
-                style={{
-                  ...composerIconButtonStyle,
-                  ...touchTarget(touch),
-                  marginLeft: firstToolbarControlPull,
-                  cursor: isRegenerateMode ? 'default' : 'pointer',
-                }}
+                style={{ marginLeft: firstToolbarControlPull }}
               >
-                <MaterialIcon
-                  name={isSearchMode ? 'chat' : 'search'}
-                  size={16}
-                  color={isRegenerateMode ? 'var(--slate-5)' : toolbarIconColor}
-                />
+                <IconSwap from="search" to="chat" swapped={isSearchMode} size={18} />
               </IconButton>
             </Tooltip>
           )}
@@ -3655,9 +3612,7 @@ export function ChatInput({
           {!isSearchMode && (
             isMobile ? (
               <IconButton
-                variant="ghost"
-                color="gray"
-                size="2"
+                size="md"
                 disabled={isRegenerateMode}
                 onClick={() => setIsMobilePlusMenuOpen(true)}
                 className="touch-size"
@@ -3668,12 +3623,8 @@ export function ChatInput({
                       })
                     : t('chat.plusMenu.ariaLabel', { defaultValue: 'Attach files and capabilities' })
                 }
-                style={{ margin: 0, ...touchTarget(isMobile), cursor: isRegenerateMode ? 'default' : 'pointer' }}
               >
-                <PlusMenuTriggerIcon
-                  color={isRegenerateMode ? 'var(--slate-5)' : activeIconColor}
-                  showFilterBadge={showPlusMenuFilterBadge}
-                />
+                <DotIcon name="add" dot={showPlusMenuFilterBadge} size={18} testId="plus-menu-filter-badge" />
               </IconButton>
             ) : (
               <PlusMenuButton
@@ -3689,10 +3640,9 @@ export function ChatInput({
                   setIsPlusMenuOpen(open);
                 }}
                 disabled={isRegenerateMode}
-                activeIconColor={toolbarIconColor}
                 onAttachFiles={toggleUploadArea}
                 // Agent chats have no search toggle, so the + is the first control and takes the pull.
-                triggerStyle={{ ...touchTarget(touch), ...(isAgentChat ? { marginLeft: firstToolbarControlPull } : null) }}
+                triggerStyle={isAgentChat ? { marginLeft: firstToolbarControlPull } : undefined}
                 {...menuCapabilities}
                 repository={repositoryMenuEntry}
                 gates={gatesMenuEntry}
@@ -3703,11 +3653,10 @@ export function ChatInput({
           {isPromptLibraryEnabled && !isSearchMode && (
             <Tooltip content={t('chat.promptLibrary.title')} side="top">
               <IconButton
+                size="md"
                 type="button"
                 className="touch-size"
-                variant="ghost"
-                color="gray"
-                size="2"
+                icon="bookmarks"
                 disabled={isRegenerateMode}
                 aria-label={t('chat.promptLibrary.title')}
                 onClick={() => {
@@ -3715,10 +3664,7 @@ export function ChatInput({
                   dismissExpansionPanels();
                   setIsPromptLibraryOpen(true);
                 }}
-                style={{ ...composerIconButtonStyle, ...touchTarget(isMobile), cursor: isRegenerateMode ? 'default' : 'pointer' }}
-              >
-                <MaterialIcon name="bookmarks" size={16} color={isRegenerateMode ? 'var(--slate-5)' : toolbarIconColor} />
-              </IconButton>
+              />
             </Tooltip>
           )}
           {isPromptLibraryEnabled && promptLibraryShown.value && (
@@ -3737,28 +3683,22 @@ export function ChatInput({
             /* Mobile: meatball opens bottom sheet; mic stays inline (attach files lives in the + menu). */
             <Flex align="center" gap="1">
               <IconButton
+                size="md"
+                className="touch-size"
+                icon="more_horiz"
                 aria-label={t('common.moreOptions')}
-                variant="ghost"
-                color="gray"
-                size="2"
                 onClick={() => {
                   setMobileOptionsPanel('root');
                   setIsMobileOptionsOpen(true);
                 }}
-                style={{ margin: 0, ...touchTarget(touch), cursor: 'pointer' }}
-              >
-                <MaterialIcon name="more_horiz" size={ICON_SIZES.PRIMARY} color={toolbarIconColor} />
-              </IconButton>
+              />
               <SpeechInputButton
                 tooltip={speechTooltip}
                 ariaLabel={speechTooltip}
                 isListening={isListening}
                 isSupported={isSpeechSupported}
                 isDisabled={isSpeechButtonDisabled}
-                isRegenerateMode={isRegenerateMode}
-                activeIconColor={toolbarIconColor}
                 onToggle={toggleSpeech}
-                style={touchTarget(touch)}
               />
             </Flex>
           ) : isCompactToolbar ? (
@@ -3772,14 +3712,12 @@ export function ChatInput({
             >
               <Popover.Trigger>
                 <IconButton
-                  variant={isCompactMenuOpen ? 'soft' : 'ghost'}
-                  color="gray"
-                  size="2"
-                  style={{ margin: 0, cursor: 'pointer' }}
+                  intent={isCompactMenuOpen ? 'accent' : 'quiet'}
+                  size="md"
+                  className="touch-size"
+                  icon="more_horiz"
                   aria-label={t('common.moreOptions')}
-                >
-                  <MaterialIcon name="more_horiz" size={ICON_SIZES.PRIMARY} color={activeIconColor} />
-                </IconButton>
+                />
               </Popover.Trigger>
               <Popover.Content
                 data-composer-popover=""
@@ -3789,25 +3727,22 @@ export function ChatInput({
                   ...COMPOSER_POPOVER_FITS_VIEWPORT,
                   padding: 'var(--space-2)',
                   minWidth: '220px',
+                  backgroundColor: 'var(--color-panel-solid)',
                   ...(compactMenuView === 'filters'
                     ? { width: `min(${COMPOSER_PANEL_WIDTH}, calc(100vw - var(--space-6)))`, padding: 'var(--space-3)' }
                     : {}),
-                  backgroundColor: 'var(--color-panel-solid)',
-                  borderRadius: 'var(--radius-3)',
-                  boxShadow: 'var(--shadow-4)',
                 }}
               >
                 {compactMenuView === 'filters' ? (
                   <Flex direction="column" gap="2">
                     <Button
+                      intent="quiet"
+                      size="sm"
+                      icon="chevron_left"
                       type="button"
-                      variant="ghost"
-                      color="gray"
-                      size="1"
                       onClick={() => setCompactMenuView('root')}
-                      style={{ alignSelf: 'flex-start', cursor: 'pointer', margin: 0 }}
+                      style={{ alignSelf: 'flex-start' }}
                     >
-                      <MaterialIcon name="chevron_left" size={16} color="currentColor" />
                       {t('common.back')}
                     </Button>
                     <ComposerFiltersPanel agentKey={isAgentChat ? agentId : null} selection={composerFilters} />
@@ -3816,43 +3751,30 @@ export function ChatInput({
                 <Flex direction="column" gap="1">
                   {/* Answer only from */}
                   {showComposerFilters && !isRegenerateMode && (
-                    <Flex
-                      asChild
-                      align="center"
-                      gap="2"
-                      style={{
-                        padding: 'var(--space-2) var(--space-2)',
-                        borderRadius: 'var(--radius-2)',
-                        cursor: 'pointer',
-                        border: 'none',
-                        background: composerFiltersSet > 0 ? 'var(--olive-3)' : 'transparent',
-                        width: '100%',
-                        textAlign: 'left',
-                        font: 'inherit',
-                      }}
+                    <CompactMenuRow
+                      icon="tune"
+                      on={composerFiltersSet > 0}
+                      testId="compact-composer-filters"
+                      onSelect={() => setCompactMenuView('filters')}
                     >
-                      <button
-                        type="button"
-                        data-testid="compact-composer-filters"
-                        onClick={() => setCompactMenuView('filters')}
-                      >
-                        <MaterialIcon name="tune" size={ICON_SIZES.PRIMARY} color={activeIconColor} />
-                        <Text size="2" style={{ color: 'var(--slate-12)' }}>
-                          {composerFiltersSet > 0
-                            ? t('chat.composerFilters.buttonWithCount', { count: composerFiltersSet })
-                            : t('chat.composerFilters.button')}
-                        </Text>
-                      </button>
-                    </Flex>
+                      {composerFiltersSet > 0
+                        ? t('chat.composerFilters.buttonWithCount', { count: composerFiltersSet })
+                        : t('chat.composerFilters.button')}
+                    </CompactMenuRow>
                   )}
 
                   {/* Collections / Connectors */}
                   {settings.queryMode !== 'web-search' && (
-                    <Flex
-                      align="center"
-                      gap="2"
-                      {...pressable(() => {
-                        if (isRegenerateMode) return;
+                    <CompactMenuRow
+                      icon="apps"
+                      dot={showResourcesFilterBadge && !(usesScopedPanel ? isAgentResourcesPanelOpen : isCollectionsPanelOpen)}
+                      on={
+                        usesScopedPanel
+                          ? isAgentResourcesPanelOpen || scopedResourcesCustomized
+                          : isCollectionsPanelOpen || (settings.queryMode === 'agent' ? universalAgentResourcesCustomized : selectedKbCount > 0)
+                      }
+                      disabled={isRegenerateMode}
+                      onSelect={() => {
                         setIsCompactMenuOpen(false);
                         if (usesScopedPanel) {
                           const next = !isAgentResourcesPanelOpen;
@@ -3865,116 +3787,51 @@ export function ChatInput({
                           dismissExpansionPanels();
                           setIsCollectionsPanelOpen(next);
                         }
-                      }, { disabled: isRegenerateMode })}
-                      style={{
-                        padding: 'var(--space-2) var(--space-2)',
-                        borderRadius: 'var(--radius-2)',
-                        cursor: isRegenerateMode ? 'default' : 'pointer',
-                        opacity: isRegenerateMode ? 0.5 : 1,
-                        backgroundColor:
-                          (usesScopedPanel ? isAgentResourcesPanelOpen || scopedResourcesCustomized : isCollectionsPanelOpen || (settings.queryMode === 'agent' ? universalAgentResourcesCustomized : selectedKbCount > 0))
-                            ? 'var(--olive-3)'
-                            : 'transparent',
                       }}
                     >
-                      <Box style={{ position: 'relative', display: 'inline-flex' }}>
-                        <MaterialIcon name="apps" size={ICON_SIZES.PRIMARY} color={isRegenerateMode ? 'var(--slate-5)' : activeIconColor} />
-                        {showResourcesFilterBadge && !(usesScopedPanel ? isAgentResourcesPanelOpen : isCollectionsPanelOpen) && (
-                          <Box
-                            aria-hidden
-                            style={{
-                              position: 'absolute',
-                              top: -1,
-                              right: -1,
-                              width: 7,
-                              height: 7,
-                              borderRadius: '50%',
-                              backgroundColor: 'var(--red-9)',
-                              boxShadow: '0 0 0 1.5px var(--color-panel-solid)',
-                              pointerEvents: 'none',
-                            }}
-                          />
-                        )}
-                      </Box>
-                      <Text size="2" style={{ color: isRegenerateMode ? 'var(--slate-5)' : 'var(--slate-12)' }}>
-                        {isAgentChat
-                          ? t('chat.agentResourcesTooltip', { defaultValue: 'Connectors & actions' })
-                          : settings.queryMode === 'agent'
-                            ? t('chat.agentResourcesTooltip', { defaultValue: 'Connectors, collections & actions' })
-                            : t('chat.connectorsTooltip', { defaultValue: 'Connectors & collections' })}
-                      </Text>
-                    </Flex>
+                      {isAgentChat
+                        ? t('chat.agentResourcesTooltip', { defaultValue: 'Connectors & actions' })
+                        : settings.queryMode === 'agent'
+                          ? t('chat.agentResourcesTooltip', { defaultValue: 'Connectors, collections & actions' })
+                          : t('chat.connectorsTooltip', { defaultValue: 'Connectors & collections' })}
+                    </CompactMenuRow>
                   )}
 
                   {/* Model selector */}
-                  <Flex
-                    align="center"
-                    gap="2"
-                    data-testid="chat-model-selector"
-                    {...pressable(() => {
+                  <CompactMenuRow
+                    icon="memory"
+                    on={isModelPanelOpen}
+                    testId="chat-model-selector"
+                    onSelect={() => {
                       setIsCompactMenuOpen(false);
                       const next = !isModelPanelOpen;
                       dismissExpansionPanels();
                       setIsModelPanelOpen(next);
-                    })}
-                    style={{
-                      padding: 'var(--space-2) var(--space-2)',
-                      borderRadius: 'var(--radius-2)',
-                      cursor: 'pointer',
-                      backgroundColor: isModelPanelOpen ? 'var(--olive-3)' : 'transparent',
                     }}
                   >
-                    <MaterialIcon name="memory" size={ICON_SIZES.PRIMARY} color={activeIconColor} />
-                    <Text
-                      size="2"
-                      style={{
-                        color: 'var(--slate-12)',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                        maxWidth: reasoningEffortLabel ? '110px' : '160px',
-                        opacity: displayModel ? 1 : 0.7,
-                      }}
-                    >
+                    <Text truncate style={{ maxWidth: reasoningEffortLabel ? '110px' : '160px', opacity: displayModel ? 1 : 0.7 }}>
                       {displayModelLabel || t('chat.aiModelsTooltip', { defaultValue: 'AI model' })}
                     </Text>
                     {reasoningEffortLabel && (
-                      <Text
-                        size="2"
-                        style={{ color: 'var(--slate-11)', whiteSpace: 'nowrap', flexShrink: 0 }}
-                      >
+                      <Text style={{ color: 'var(--text-secondary)', whiteSpace: 'nowrap', flexShrink: 0 }}>
                         · {reasoningEffortLabel}
                       </Text>
                     )}
-                  </Flex>
+                  </CompactMenuRow>
 
                   {/* Speech */}
                   {isSpeechSupported && (
-                    <Flex
-                      align="center"
-                      gap="2"
-                      {...pressable(() => {
-                        if (isSpeechButtonDisabled) return;
+                    <CompactMenuRow
+                      icon={isListening ? 'mic' : 'mic_none'}
+                      on={isListening}
+                      disabled={isSpeechButtonDisabled}
+                      onSelect={() => {
                         setIsCompactMenuOpen(false);
                         toggleSpeech();
-                      }, { disabled: isSpeechButtonDisabled })}
-                      style={{
-                        padding: 'var(--space-2) var(--space-2)',
-                        borderRadius: 'var(--radius-2)',
-                        cursor: isSpeechButtonDisabled ? 'default' : 'pointer',
-                        opacity: isSpeechButtonDisabled ? 0.5 : 1,
-                        backgroundColor: isListening ? 'var(--olive-3)' : 'transparent',
                       }}
                     >
-                      <MaterialIcon
-                        name={isListening ? 'mic' : 'mic_none'}
-                        size={ICON_SIZES.PRIMARY}
-                        color={isListening ? activeToggleColor : activeIconColor}
-                      />
-                      <Text size="2" style={{ color: 'var(--slate-12)' }}>
-                        {isListening ? t('chat.stopListening', { defaultValue: 'Stop listening' }) : t('chat.voiceInput', { defaultValue: 'Voice input' })}
-                      </Text>
-                    </Flex>
+                      {isListening ? t('chat.stopListening', { defaultValue: 'Stop listening' }) : t('chat.voiceInput', { defaultValue: 'Voice input' })}
+                    </CompactMenuRow>
                   )}
                 </Flex>
                 )}
@@ -3986,7 +3843,6 @@ export function ChatInput({
 
               {/* Model, apps and mic share one padded group, which makes the toolbar row 40px. */}
               <Flex align="center" gap="1" p="1">
-                  
                 {/* Model chip: which model answers, and at what effort. First in the cluster, so it reads as context for
                     the controls after it. Ghost at rest, soft brand while its panel is open, the 32px toolbar height. */}
                 <Tooltip content={modelChipTooltip} side="top">
@@ -3994,10 +3850,9 @@ export function ChatInput({
                     ref={modelChipRef}
                     type="button"
                     className="touch-size"
-                    variant={isModelPanelOpen ? 'soft' : 'ghost'}
-                    color={isModelPanelOpen ? undefined : 'gray'}
-                    size="2"
-                    m="0"
+                    intent={isModelPanelOpen ? 'accent' : 'quiet'}
+                    size="md"
+                    icon="memory"
                     aria-expanded={isModelPanelOpen}
                     aria-controls={isModelPanelOpen ? modelPanelId : undefined}
                     aria-label={modelChipAriaLabel}
@@ -4007,25 +3862,11 @@ export function ChatInput({
                       dismissExpansionPanels();
                       setIsModelPanelOpen(next);
                     }}
-                    style={{
-                      // Radix trims a ghost button to its content; give the toolbar box back.
-                      margin: 0,
-                      boxSizing: 'border-box',
-                      height: 'var(--base-button-height)',
-                      paddingBlock: 0,
-                      paddingInline: 'var(--space-2)',
-                      gap: 'var(--space-1)',
-                      fontWeight: 'var(--font-weight-regular)',
-                      maxWidth: reasoningEffortLevelLabel ? '220px' : '180px',
-                      flexShrink: 0,
-                      cursor: 'pointer',
-                    }}
+                    style={{ maxWidth: reasoningEffortLevelLabel ? '220px' : '180px', flexShrink: 0 }}
                   >
-                    <MaterialIcon name="memory" size={14} color={toolbarIconColor} style={{ flexShrink: 0 }} />
                     <Text
                       size="1"
                       style={{
-                        color: toolbarIconColor,
                         whiteSpace: 'nowrap',
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
@@ -4037,7 +3878,7 @@ export function ChatInput({
                     </Text>
                     {reasoningEffortLevelLabel && (
                       <>
-                        <Text size="1" aria-hidden style={{ color: 'var(--gray-a11)', flexShrink: 0 }}>
+                        <Text size="1" aria-hidden style={{ color: 'var(--text-tertiary)', flexShrink: 0 }}>
                           ·
                         </Text>
                         <Text size="1" style={{ color: 'var(--text-secondary)', whiteSpace: 'nowrap', flexShrink: 0 }}>
@@ -4057,10 +3898,9 @@ export function ChatInput({
                   side="top"
                 >
                     <IconButton
+                      size="md"
                       className="touch-size"
-                      variant="ghost"
-                      color="gray"
-                      size="2"
+                      active={isCollectionsPanelOpen}
                       disabled={isRegenerateMode}
                       aria-label={
                         settings.queryMode === 'agent'
@@ -4077,32 +3917,8 @@ export function ChatInput({
                         setIsModelPanelOpen(false);
                         setShowUploadArea(false);
                       }}
-                      style={{
-                        ...composerIconButtonStyle,
-                        ...touchTarget(touch),
-                        cursor: isRegenerateMode ? 'default' : 'pointer',
-                        backgroundColor: isCollectionsPanelOpen ? 'var(--fill-muted)' : undefined,
-                      }}
                     >
-                      <Box style={{ position: 'relative', display: 'inline-flex' }}>
-                        <MaterialIcon name="apps" size={16} color={isRegenerateMode ? undefined : toolbarIconColor} />
-                        {showAppsButtonDot && !isCollectionsPanelOpen && (
-                          <Box
-                            aria-hidden
-                            style={{
-                              position: 'absolute',
-                              top: -1,
-                              right: -1,
-                              width: 7,
-                              height: 7,
-                              borderRadius: '50%',
-                              backgroundColor: 'var(--red-9)',
-                              boxShadow: '0 0 0 1.5px var(--color-panel-solid)',
-                              pointerEvents: 'none',
-                            }}
-                          />
-                        )}
-                      </Box>
+                      <DotIcon name="apps" dot={showAppsButtonDot && !isCollectionsPanelOpen} size={18} />
                     </IconButton>
                   </Tooltip>
                 ) : usesScopedPanel ? (
@@ -4115,10 +3931,9 @@ export function ChatInput({
                     side="top"
                   >
                     <IconButton
+                      size="md"
                       className="touch-size"
-                      variant="ghost"
-                      color="gray"
-                      size="2"
+                      active={isAgentResourcesPanelOpen}
                       disabled={isRegenerateMode}
                       aria-label={
                         isAgentChat || settings.queryMode === 'agent'
@@ -4136,32 +3951,8 @@ export function ChatInput({
                         setIsModelPanelOpen(false);
                         setShowUploadArea(false);
                       }}
-                      style={{
-                        ...composerIconButtonStyle,
-                        ...touchTarget(touch),
-                        cursor: isRegenerateMode ? 'default' : 'pointer',
-                        backgroundColor: isAgentResourcesPanelOpen ? 'var(--fill-muted)' : undefined,
-                      }}
                     >
-                      <Box style={{ position: 'relative', display: 'inline-flex' }}>
-                        <MaterialIcon name="apps" size={16} color={isRegenerateMode ? undefined : toolbarIconColor} />
-                        {showAppsButtonDot && !isAgentResourcesPanelOpen && (
-                          <Box
-                            aria-hidden
-                            style={{
-                              position: 'absolute',
-                              top: -1,
-                              right: -1,
-                              width: 7,
-                              height: 7,
-                              borderRadius: '50%',
-                              backgroundColor: 'var(--red-9)',
-                              boxShadow: '0 0 0 1.5px var(--color-panel-solid)',
-                              pointerEvents: 'none',
-                            }}
-                          />
-                        )}
-                      </Box>
+                      <DotIcon name="apps" dot={showAppsButtonDot && !isAgentResourcesPanelOpen} size={18} />
                     </IconButton>
                   </Tooltip>
                 ) : null}
@@ -4175,11 +3966,7 @@ export function ChatInput({
                     agentKey={isAgentChat ? agentId : null}
                     selection={composerFilters}
                   >
-                    <ComposerFiltersButton
-                      iconColor={toolbarIconColor}
-                      active={isComposerFiltersOpen}
-                      style={{ ...composerIconButtonStyle, ...touchTarget(touch) }}
-                    />
+                    <ComposerFiltersButton active={isComposerFiltersOpen} />
                   </ComposerFiltersPopover>
                 )}
                 <SpeechInputButton
@@ -4188,55 +3975,44 @@ export function ChatInput({
                   isListening={isListening}
                   isSupported={isSpeechSupported}
                   isDisabled={isSpeechButtonDisabled}
-                  isRegenerateMode={isRegenerateMode}
-                  activeIconColor={toolbarIconColor}
                   onToggle={toggleSpeech}
-                  style={{ '--accent-a3': modeColors.bg } as React.CSSProperties}
                 />
               </Flex>
             </>
           )}
 
           {/* Send / Stop button; while a durable run streams, a message joins it */}
-          {canSteer && (message.trim() || hasSendableAttachment) && (
+          {steers && (
             <IconButton
-              variant="solid"
-              size="2"
+              intent="primary"
+              size="md"
+              className="touch-size"
+              icon="arrow_upward"
               onClick={handleSubmit}
               aria-label={t('chat.steering.send')}
               data-testid="chat-steer-button"
-              style={{ margin: 0, backgroundColor: activeToggleColor }}
-            >
-              <MaterialIcon name="arrow_upward" size={ICON_SIZES.PRIMARY} color="white" />
-            </IconButton>
+            />
           )}
           {showStop ? (
             // aria-disabled, not disabled, once Stop is pressed: a disabled button drops keyboard focus to the page.
             <IconButton
+              intent={steers ? 'secondary' : 'primary'}
+              size="md"
               className="touch-size"
-              variant="solid"
-              size="2"
               onClick={(event) => { if (!endsDoubleClickOnSend(event)) handleStopStream(); }}
               onFocus={() => { stopHadFocusRef.current = true; }}
               onBlur={() => { stopHadFocusRef.current = false; }}
               aria-disabled={isStopping || undefined}
               aria-label={t('chat.stopGenerating', { defaultValue: 'Stop generating' })}
               data-testid="chat-stop-button"
-              style={{
-                ...composerIconButtonStyle,
-                ...touchTarget(touch),
-                cursor: isStopping ? 'default' : 'pointer',
-              }}
             >
               <StopMark />
             </IconButton>
           ) : (
-            // Soft gray while there is nothing to send, the brand solid once there is.
             <IconButton
+              intent="primary"
+              size="md"
               className="touch-size"
-              variant={canSubmit ? 'solid' : 'soft'}
-              color={canSubmit ? undefined : 'gray'}
-              size="2"
               onClick={(event) => {
                 if (!canSubmit) {
                   event.preventDefault();
@@ -4247,17 +4023,8 @@ export function ChatInput({
               }}
               aria-disabled={!canSubmit}
               aria-label={t('chat.sendMessage')}
-              style={{
-                ...composerIconButtonStyle,
-                ...touchTarget(touch),
-                cursor: canSubmit ? 'pointer' : 'default',
-                transition: 'background-color var(--motion-micro) var(--motion-ease)',
-                // Radix draws a soft button's focus outline in --accent-8 (a pale gray here); every other variant
-                // uses the product focus ring. Point it there so the ring reads the same at rest and when sendable.
-                '--accent-8': 'var(--focus-ring)',
-              } as React.CSSProperties}
             >
-              <MaterialIcon name="arrow_upward" size={16} />
+              <SendMark />
             </IconButton>
           )}
         </Flex>
@@ -4270,7 +4037,7 @@ export function ChatInput({
           style={{
             position: 'absolute',
             inset: 0,
-            zIndex: 10,
+            zIndex: 'var(--z-sticky)',
             borderRadius: 'inherit',
             border: '2px dashed var(--accent-8)',
             backgroundColor: 'var(--accent-2)',
@@ -4286,10 +4053,10 @@ export function ChatInput({
           <Text size="3" weight="medium" style={{ color: 'var(--accent-11)' }}>
             {t('chat.dropFilesHere')}
           </Text>
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {t('chat.supportsFileTypes', { types: SUPPORTED_FILE_TYPES.join(', ') })}
           </Text>
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {uploadedFiles.length > 0
               ? t('chat.uploadFilesRemaining', {
                   remaining: CHAT_ATTACHMENT_MAX_FILES - uploadedFiles.length,

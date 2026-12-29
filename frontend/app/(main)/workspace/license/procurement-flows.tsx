@@ -3,7 +3,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import useSWR from 'swr';
 import { useTranslation } from 'react-i18next';
-import { Button, Callout, Flex, RadioGroup, Text, TextField } from '@radix-ui/themes';
+import { Flex, RadioGroup, Text, TextField } from '@radix-ui/themes';
+import { Notice } from '@/app/components/ui/notice';
+import { Button } from '@/app/components/ui/button';
 import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
 import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -35,9 +37,9 @@ function useErrorText() {
 
 function ErrorCallout({ text }: { text: string | null }) {
   return text ? (
-    <Callout.Root color="red" role="alert">
-      <Callout.Text>{text}</Callout.Text>
-    </Callout.Root>
+    <Notice tone="danger" icon={null} role="alert">
+      {text}
+    </Notice>
   ) : null;
 }
 
@@ -163,7 +165,7 @@ function EmailCode({
                 {t('workspace.license.procurement.sendCode')}
               </Button>
               {/* Locked while a request runs, so its answer never reopens a flow that was cancelled. */}
-              <Button type="button" variant="outline" color="gray" onClick={onCancel} disabled={busy}>
+              <Button type="button" intent="secondary" onClick={onCancel} disabled={busy}>
                 {t('workspace.license.procurement.cancel')}
               </Button>
             </Flex>
@@ -192,7 +194,7 @@ function EmailCode({
               >
                 {verifyLabel}
               </Button>
-              <Button type="button" variant="outline" color="gray" onClick={() => setStep('email')} disabled={busy}>
+              <Button type="button" intent="secondary" onClick={() => setStep('email')} disabled={busy}>
                 {t('workspace.license.procurement.cancel')}
               </Button>
             </Flex>
@@ -258,7 +260,7 @@ export function DevelopmentFlow({ onInstalled }: { onInstalled: Installed }) {
         />
       ) : (
         <Flex>
-          <Button variant="soft" onClick={() => setOpen(true)}>
+          <Button intent="accent" onClick={() => setOpen(true)}>
             {t('workspace.license.procurement.getDevKey')}
           </Button>
         </Flex>
@@ -372,8 +374,7 @@ export function BuyFlow({ boughtBefore, people }: { boughtBefore: boolean; peopl
             </Text>
           )}
           {offer && (
-            <Callout.Root color="green" size="1">
-              <Callout.Text>
+            <Notice tone="success" icon={null}>
                 {t('workspace.license.procurement.launchOffer', {
                   percent: offer.percentOff,
                   date: formatDate(offer.endsAt, i18n.language),
@@ -389,8 +390,8 @@ export function BuyFlow({ boughtBefore, people }: { boughtBefore: boolean; peopl
                     )}
                   </>
                 )}
-              </Callout.Text>
-            </Callout.Root>
+              
+            </Notice>
           )}
           <ErrorCallout text={noAddress ? errorText(refusal) : null} />
           <EmailCode
@@ -507,7 +508,7 @@ export function CheckoutReturn({ onInstalled }: { onInstalled: Installed }) {
   if (state === 'none') return null;
   const checkAgain = (
     <Flex>
-      <Button size="1" variant="soft" onClick={() => void poll(checkoutId, 1)}>
+      <Button intent="accent" size="sm" onClick={() => void poll(checkoutId, 1)}>
         {t('workspace.license.procurement.checkAgain')}
       </Button>
     </Flex>
@@ -530,10 +531,10 @@ export function CheckoutReturn({ onInstalled }: { onInstalled: Installed }) {
   };
   const quiet = state === 'cancelled' || state === 'closed' || state === 'refunded';
   return (
-    <Callout.Root color={quiet ? 'gray' : 'blue'} role="status">
-      <Callout.Text>{words[state]}</Callout.Text>
+    <Notice tone={quiet ? 'neutral' : 'info'} role="status">
+      {words[state]}
       {(state === 'pending' || state === 'processing') && checkAgain}
-    </Callout.Root>
+    </Notice>
   );
 }
 
@@ -737,20 +738,18 @@ export function SubscriptionPanel({
       <Flex direction="column" gap="3">
         {loadFailed && <ErrorCallout text={t('workspace.license.procurement.subscriptionLoadFailed')} />}
         {answer?.revoked && (
-          <Callout.Root color="red" role="status">
-            <Callout.Text>{t('workspace.license.procurement.revoked')}</Callout.Text>
-          </Callout.Root>
+          <Notice tone="danger" icon={null} role="status">
+            {t('workspace.license.procurement.revoked')}
+          </Notice>
         )}
         {ended && (
-          <Callout.Root color="red" role="status">
-            <Callout.Text>
+          <Notice tone="danger" icon={null} role="status">
               {keyEnded
                 ? t('workspace.license.procurement.subscriptionEndedBuy')
                 : t('workspace.license.procurement.subscriptionEnded', {
                     date: formatDate(ended.licenseExpiresAt, i18n.language),
                   })}
-            </Callout.Text>
-          </Callout.Root>
+          </Notice>
         )}
         {subscription && (
           <>
@@ -761,9 +760,9 @@ export function SubscriptionPanel({
               })}
             </Text>
             {owing && (
-              <Callout.Root color="amber" role="status">
-                <Callout.Text>{t('workspace.license.procurement.pastDue')}</Callout.Text>
-              </Callout.Root>
+              <Notice tone="warning" icon={null} role="status">
+                {t('workspace.license.procurement.pastDue')}
+              </Notice>
             )}
             {/* Not while a renewal is unpaid: the note above says what to do, and this date would promise another. */}
             {subscription.currentPeriodEnd && !owing && (
@@ -787,15 +786,14 @@ export function SubscriptionPanel({
               seatsUsed !== undefined &&
               seatsUsed <= subscription.seats &&
               seatsUsed > subscription.renewalSeats && (
-                <Callout.Root color="amber" role="status">
-                  <Callout.Text>
+                <Notice tone="warning" icon={null} role="status">
                     {t('workspace.license.procurement.seatsRenewalShort', {
                       used: seatsUsed,
                       seats: subscription.renewalSeats,
                       date: formatDate(subscription.currentPeriodEnd, i18n.language),
                     })}
-                  </Callout.Text>
-                </Callout.Root>
+                  
+                </Notice>
               )}
             {!owing && (
               <>
@@ -833,7 +831,7 @@ export function SubscriptionPanel({
                   onConfirm={() => void changeSeats(subscription.seats)}
                   returnFocus
                 />
-                <Text id="license-seats-hint" size="1" style={{ color: 'var(--slate-11)' }}>
+                <Text id="license-seats-hint" size="1" style={{ color: 'var(--text-secondary)' }}>
                   {subscription.cancelAtPeriodEnd && subscription.currentPeriodEnd
                     ? t('workspace.license.procurement.seatsHintCancelled', {
                         date: formatDate(subscription.currentPeriodEnd, i18n.language),
@@ -848,27 +846,27 @@ export function SubscriptionPanel({
         )}
         {latest && (
           <Flex>
-            <Button variant="soft" onClick={() => void openPortal()} disabled={busy !== null} loading={busy === 'portal'}>
+            <Button intent="accent" onClick={() => void openPortal()} disabled={busy !== null} loading={busy === 'portal'}>
               {t('workspace.license.procurement.manageSubscription')}
             </Button>
           </Flex>
         )}
         <ErrorCallout text={error} />
         {unpaid && subscription && (
-          <Callout.Root color="amber" role="alert">
-            <Callout.Text>{t('workspace.license.procurement.seatsUnpaid', { seats: unpaid.seats })}</Callout.Text>
-            <Flex gap="2" wrap="wrap">
-              <Button asChild size="1">
+          <Notice tone="warning" icon={null} role="alert">
+            {t('workspace.license.procurement.seatsUnpaid', { seats: unpaid.seats })}
+            <Flex gap="2" wrap="wrap" mt="2">
+              <Button asChild size="sm">
                 <a href={unpaid.paymentUrl} target="_blank" rel="noopener noreferrer">
                   {t('workspace.license.procurement.finishPayment')}
                   <MaterialIcon name="open_in_new" size={14} />
                 </a>
               </Button>
-              <Button size="1" variant="soft" onClick={() => void checkPayment()} disabled={busy !== null} loading={busy === 'payment'}>
+              <Button intent="accent" size="sm" onClick={() => void checkPayment()} disabled={busy !== null} loading={busy === 'payment'}>
                 {t('workspace.license.procurement.checkAgain')}
               </Button>
             </Flex>
-          </Callout.Root>
+          </Notice>
         )}
       </Flex>
     </SettingsSection>

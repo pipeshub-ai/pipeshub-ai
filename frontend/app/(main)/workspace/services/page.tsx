@@ -5,15 +5,11 @@ import React, { useEffect, useCallback, useState, useMemo, useRef } from 'react'
 import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import {
-  Box,
-  Flex,
-  Text,
-  Heading,
-  Badge,
-  Button,
-} from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
+import { IconTile } from '@/app/components/ui/icon-tile';
+import { Notice } from '@/app/components/ui/notice';
 import { useToastStore } from '@/lib/store/toast-store';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import {
@@ -33,13 +29,13 @@ import { serviceRowExtras } from '@/config';
 import { ServiceReason } from './service-reason';
 import { buildInfraServices, type Deployment, type ServiceMeta } from './infra-services';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
+import { SettingsPageHeader } from '@/app/(main)/workspace/components/settings-page-header';
+import { SettingsItem, SettingsSection } from '@/app/(main)/workspace/components/settings-section';
 import { appLocale } from '@/lib/utils/app-locale';
 
 // ========================================
 // Service metadata
 // ========================================
-
-const LOGO_SIZE = 22;
 
 function buildAppServices(
   t: TFunction,
@@ -76,22 +72,16 @@ function ServiceStatusBadge({ status }: { status: ServiceStatus | undefined }) {
   const { t } = useTranslation();
   if (!status || status === 'unknown') {
     return (
-      <Badge color="gray" variant="soft" size="1" style={{ flexShrink: 0 }}>
-        {t('workspace.services.statusUnknown')}
-      </Badge>
+      <Badge>{t('workspace.services.statusUnknown')}</Badge>
     );
   }
   if (status === 'healthy') {
     return (
-      <Badge color="green" variant="soft" size="1" style={{ flexShrink: 0 }}>
-        {t('workspace.services.statusHealthy')}
-      </Badge>
+      <Badge tone="success">{t('workspace.services.statusHealthy')}</Badge>
     );
   }
   return (
-    <Badge color="red" variant="soft" size="1" style={{ flexShrink: 0 }}>
-      {t('workspace.services.statusUnhealthy')}
-    </Badge>
+    <Badge tone="danger">{t('workspace.services.statusUnhealthy')}</Badge>
   );
 }
 
@@ -105,71 +95,26 @@ function ServiceRow({
   displayName?: string;
 }) {
   return (
-    <Flex
-      align={meta.reason ? 'start' : 'center'}
-      gap="3"
-      style={{
-        padding: '12px 14px',
-        border: '1px solid var(--slate-4)',
-        borderRadius: 'var(--radius-2)',
-        backgroundColor: 'var(--slate-1)',
-      }}
-    >
-      {/* Icon box */}
-      <Flex
-        align="center"
-        justify="center"
-        style={{
-          width: 36,
-          height: 36,
-          borderRadius: 'var(--radius-2)',
-          backgroundColor: 'var(--slate-3)',
-          flexShrink: 0,
-        }}
-      >
-        {meta.logoSlug ? (
-          <Box
-            role="img"
-            aria-label={`${meta.label} logo`}
-            style={{
-              width: LOGO_SIZE,
-              height: LOGO_SIZE,
-              backgroundImage: `url(/icons/logos/${meta.logoSlug}.svg)`,
-              backgroundRepeat: 'no-repeat',
-              backgroundPosition: 'center',
-              backgroundSize: 'contain',
-            }}
-          />
-        ) : meta.icon ? (
-          <MaterialIcon name={meta.icon} size={18} color="var(--slate-11)" />
-        ) : null}
-      </Flex>
-
-      {/* Label + description */}
-      <Box style={{ flex: 1, minWidth: 0 }}>
-        <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
-          {displayName || meta.label}
-        </Text>
-        <Text
-          size="1"
-          style={{
-            color: 'var(--slate-11)',
-            display: 'block',
-            marginTop: 2,
-            fontWeight: 300,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-          }}
-        >
+    <SettingsItem
+      icon={
+        meta.logoSlug ? (
+          <IconTile>
+            <img src={`/icons/logos/${meta.logoSlug}.svg`} alt="" style={{ width: 20, height: 20, objectFit: 'contain' }} />
+          </IconTile>
+        ) : (
+          <IconTile icon={meta.icon} />
+        )
+      }
+      title={displayName || meta.label}
+      description={
+        <>
           {meta.description}
-        </Text>
-        <ServiceReason text={meta.reason} />
-      </Box>
-
-      {/* Status badge */}
+          <ServiceReason text={meta.reason} />
+        </>
+      }
+    >
       <ServiceStatusBadge status={status} />
-    </Flex>
+    </SettingsItem>
   );
 }
 
@@ -317,75 +262,39 @@ export default function ServicesPage() {
     : null;
 
   return (
-    <Box style={{ height: '100%', overflowY: 'auto', background: 'linear-gradient(180deg, var(--olive-2) 0%, var(--olive-1) 100%)' }}>
+    <Box style={{ height: '100%', overflowY: 'auto' }}>
       <SettingsPageContainer>
-        {/* ── Page header ── */}
-        <Flex align="start" justify="between" wrap="wrap" gap="3" style={{ marginBottom: 24 }}>
-          <Box style={{ flex: '1 1 240px', minWidth: 0 }}>
-            <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
-              {t('workspace.services.pageTitle')}
-            </Heading>
-            <Text size="2" style={{ color: 'var(--slate-11)', marginTop: 4, display: 'block' }}>
-              {t('workspace.services.pageSubtitle')}
-            </Text>
-          </Box>
-
-          <Flex align="center" gap="3">
-            {lastCheckedLabel && (
-              <Text size="1" style={{ color: 'var(--slate-11)' }}>
-                {lastCheckedLabel}
-              </Text>
-            )}
-            <Button
-              variant="outline"
-              color="gray"
-              size="2"
-              className="touch-hit"
-              onClick={handleRefresh}
-              disabled={isRefreshing}
-              style={{ cursor: isRefreshing ? 'wait' : 'pointer', flexShrink: 0, gap: 6 }}
-            >
-              <span
-                className="material-icons-outlined"
-                style={{
-                  fontSize: 15,
-                  animation: isRefreshing ? 'spin 1s linear infinite' : undefined,
-                }}
+        <SettingsPageHeader
+          title={t('workspace.services.pageTitle')}
+          subtitle={t('workspace.services.pageSubtitle')}
+          actions={
+            <>
+              {lastCheckedLabel && (
+                <Text size="1" className="figures" style={{ color: 'var(--text-secondary)' }}>
+                  {lastCheckedLabel}
+                </Text>
+              )}
+              <Button
+                intent="secondary"
+                icon="refresh"
+                onClick={handleRefresh}
+                loading={isRefreshing}
+                loadingLabel={t('workspace.services.checking')}
               >
-                refresh
-              </span>
-              {isRefreshing ? t('workspace.services.checking') : t('workspace.services.checkNow')}
-            </Button>
-          </Flex>
-        </Flex>
+                {t('workspace.services.checkNow')}
+              </Button>
+            </>
+          }
+        />
 
-        <HealthWarnings warnings={localWarnings} />
+        <Flex direction="column" gap="5">
+          <HealthWarnings warnings={localWarnings} />
 
-        {/* ── Infrastructure Services section ── */}
-        <Flex
-          direction="column"
-          style={{
-            border: '1px solid var(--slate-5)',
-            borderRadius: 'var(--radius-2)',
-            backgroundColor: 'var(--slate-2)',
-            marginBottom: 20,
-          }}
-        >
-          {/* Section header */}
-          <Box style={{ padding: '14px 16px', borderBottom: '1px solid var(--slate-5)' }}>
-            <Text size="3" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
-              {t('workspace.services.infraSection')}
-            </Text>
-            <Text
-              size="1"
-              style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, fontWeight: 300 }}
-            >
-              {t('workspace.services.infraSubtitle')}
-            </Text>
-          </Box>
-
-          {/* Service rows */}
-          <Flex direction="column" gap="2" style={{ padding: '12px 14px' }}>
+          <SettingsSection
+            title={t('workspace.services.infraSection')}
+            description={t('workspace.services.infraSubtitle')}
+            gap="2"
+          >
             {infraServiceList.map((meta) => (
               <React.Fragment key={meta.key}>
                 <ServiceRow
@@ -396,67 +305,20 @@ export default function ServicesPage() {
                 {meta.key === 'vectorDb' && <VectorDbMemoryWarning report={vectorDbMemory} />}
               </React.Fragment>
             ))}
-          </Flex>
-        </Flex>
+          </SettingsSection>
 
-        {/* ── Application Services section ── */}
-        <Flex
-          direction="column"
-          style={{
-            border: '1px solid var(--slate-5)',
-            borderRadius: 'var(--radius-2)',
-            backgroundColor: 'var(--slate-2)',
-            marginBottom: 20,
-          }}
-        >
-          {/* Section header */}
-          <Box style={{ padding: '14px 16px', borderBottom: '1px solid var(--slate-5)' }}>
-            <Text size="3" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
-              {t('workspace.services.appSection')}
-            </Text>
-            <Text
-              size="1"
-              style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, fontWeight: 300 }}
-            >
-              {t('workspace.services.appSubtitle')}
-            </Text>
-          </Box>
-
-          {/* Service rows */}
-          <Flex direction="column" gap="2" style={{ padding: '12px 14px' }}>
+          <SettingsSection
+            title={t('workspace.services.appSection')}
+            description={t('workspace.services.appSubtitle')}
+            gap="2"
+          >
             {appServiceList.map((meta) => (
-              <ServiceRow
-                key={meta.key}
-                meta={meta}
-                status={appStatuses?.[meta.key]}
-              />
+              <ServiceRow key={meta.key} meta={meta} status={appStatuses?.[meta.key]} />
             ))}
             <AgentHarnessHealthRow health={agentHarness} />
-          </Flex>
-        </Flex>
+          </SettingsSection>
 
-        {/* ── Info callout ── */}
-        <Flex
-          align="start"
-          gap="3"
-          style={{
-            backgroundColor: 'var(--accent-2)',
-            border: '1px solid var(--accent-6)',
-            borderRadius: 'var(--radius-1)',
-            padding: '12px 16px',
-          }}
-        >
-          <Box style={{ flexShrink: 0, marginTop: 2 }}>
-            <MaterialIcon name="info" size={16} color="var(--accent-11)" />
-          </Box>
-          <Flex direction="column" gap="1">
-            <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-              {t('workspace.services.policyTitle')}
-            </Text>
-            <Text size="1" style={{ color: 'var(--slate-11)', lineHeight: '16px', fontWeight: 300 }}>
-              {t('workspace.services.policyDescription')}
-            </Text>
-          </Flex>
+          <Notice title={t('workspace.services.policyTitle')}>{t('workspace.services.policyDescription')}</Notice>
         </Flex>
       </SettingsPageContainer>
     </Box>

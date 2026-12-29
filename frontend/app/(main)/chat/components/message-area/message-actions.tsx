@@ -2,10 +2,12 @@
 
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { Flex, Box, Text, IconButton, Popover, Tooltip, DropdownMenu, TextArea } from '@radix-ui/themes';
+import { Flex, Box, Text, Popover, Tooltip, DropdownMenu, TextArea } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { pressable } from '@/app/components/ui/pressable';
+import { IconSwap } from '@/app/components/ui/icon-swap';
 import { IconMenuItem } from '@/app/components/ui/icon-menu-item';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
 import { outsideCode, stripMarkdownAndCitations } from '@/lib/utils/markdown-text';
@@ -16,8 +18,6 @@ import { BUILTIN_BUS } from '../../builtin-commands';
 import { ChatMessageExtras, chatExtension, chatModelOptions, FeedbackDislikeExtras } from '@/config';
 import { toast } from '@/lib/store/toast-store';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
-import { touchTarget } from '@/app/components/ui/responsive';
 import { useChatSpeechSynthesis } from '@/lib/hooks/use-chat-speech-synthesis';
 import { AgentsApi } from '@/app/(main)/agents/api';
 import { ChatApi, type FeedbackPayload } from '../../api';
@@ -27,7 +27,6 @@ import type { CitedAnswer } from '../../utils/cited-answer';
 import { modelDisplayLabel } from '../../utils/apply-conversation-model-info';
 import { useFeatureFlagsStore, selectProjectsEnabled } from '@/lib/store/feature-flags-store';
 import { answerSlotIdNow, useAnswerSlotId, useScopedSlotId } from './answer-slot-scope';
-import { useCoarsePointer } from '../selected-collections';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { safeRecordUrl } from '@/lib/utils/safe-record-url';
 
@@ -65,18 +64,6 @@ const OTHER_VALUE = 'other';
  * same recipe for every action so the row reads as one set. On a touch screen the
  * box grows to the 44px target.
  */
-function toolbarIconStyle(isMobile: boolean): React.CSSProperties {
-  return {
-    width: 'var(--space-6)',
-    height: 'var(--space-6)',
-    padding: 0,
-    margin: 0,
-    borderRadius: 'var(--radius-2)',
-    cursor: 'pointer',
-    ...touchTarget(isMobile),
-  };
-}
-
 interface MessageActionsProps {
   /** Tighter bottom spacing, for a reply row that has a line under it. */
   compact?: boolean;
@@ -224,10 +211,6 @@ export function MessageActions({
   room,
   compact = false,
 }: MessageActionsProps) {
-  const isMobile = useIsMobile();
-  // 44 px targets are for fingers: a narrow window driven by a mouse keeps the 32 px row.
-  const coarse = useCoarsePointer();
-  const touch = isMobile && coarse;
   const [feedbackGiven, setFeedbackGiven] = useState<FeedbackValue | null>(feedbackInfo?.value ?? null);
   const [copyPopoverOpen, setCopyPopoverOpen] = useState(false);
   const [copiedTooltipOpen, setCopiedTooltipOpen] = useState(false);
@@ -567,20 +550,13 @@ export function MessageActions({
             <Tooltip content={t('chat.like')} side="top">
               <Popover.Trigger>
                 <IconButton
-                  variant="ghost"
-                  color="gray"
-                  size="2"
+                  size="md"
+                  className="touch-size"
+                  active
                   onClick={handleLikeClick}
                   aria-label={t('chat.like')}
-                  aria-pressed={feedbackGiven === 'like'}
-                  style={toolbarIconStyle(touch)}
                 >
-                  <MaterialIcon
-                    name={feedbackGiven === 'like' ? 'thumb_up' : 'thumb_up_off_alt'}
-                    size={ICON_SIZES.SECONDARY}
-                    variant={feedbackGiven === 'like' ? 'filled' : 'outlined'}
-                    color="var(--text-secondary)"
-                  />
+                  <MaterialIcon name="thumb_up" size={ICON_SIZES.SECONDARY} variant="filled" />
                 </IconButton>
               </Popover.Trigger>
             </Tooltip>
@@ -593,100 +569,23 @@ export function MessageActions({
               onPointerDownOutside={(event) => {
                 pressedDislike.current = dislikeButtonRef.current?.contains(event.target as Node) ?? false;
               }}
-              style={{
-                padding: '12px 14px',
-                width: 'min(360px, calc(100vw - 32px))',
-                maxWidth: '360px',
-                overflow: 'hidden',
-              }}
+              size="2"
+              maxWidth="360px"
+              style={{ width: 'calc(100vw - var(--space-6))' }}
             >
-              {likeShowOther ? (
-                <Flex direction="column" gap="2" className="question-step-enter">
-                  <Flex align="center" gap="1">
-                    <IconButton
-                      variant="ghost"
-                      color="gray"
-                      size="1"
-                      onClick={() => setLikeShowOther(false)}
-                      aria-label={t('common.back')}
-                      style={{ cursor: 'pointer', flexShrink: 0 }}
-                    >
-                      <MaterialIcon name="arrow_back" size={16} color="var(--slate-11)" />
-                    </IconButton>
-                    <Text size="1" weight="medium" style={{ color: 'var(--slate-11)', flex: 1 }}>
-                      {t('chat.feedbackLikeTitle', 'What did you like about this response? (optional)')}
-                    </Text>
-                    <IconButton
-                      variant="ghost"
-                      color="gray"
-                      size="1"
-                      onClick={handleLikePopoverClose}
-                      aria-label={t('common.close')}
-                      style={{ cursor: 'pointer', flexShrink: 0 }}
-                    >
-                      <MaterialIcon name="close" size={16} color="var(--slate-11)" />
-                    </IconButton>
-                  </Flex>
-                  <Box style={{ position: 'relative' }}>
-                    <TextArea
-                      value={likeComment}
-                      onChange={(e) => setLikeComment(e.target.value)}
-                      placeholder={t('chat.feedbackOtherPlaceholder', 'Add specific details...')}
-                      rows={3}
-                      autoFocus
-                      size="2"
-                      resize="none"
-                      style={{ width: '100%', paddingRight: 'var(--space-6)' }}
-                    />
-                    <IconButton
-                      variant="solid"
-                      color="gray"
-                      highContrast
-                      size="1"
-                      disabled={likeSubmitting}
-                      onClick={handleLikeOtherSubmit}
-                      aria-label={t('chat.sendFeedback')}
-                      style={{
-                        position: 'absolute',
-                        right: '8px',
-                        bottom: '14px',
-                        cursor: likeSubmitting ? 'default' : 'pointer',
-                        borderRadius: '50%',
-                      }}
-                    >
-                      <MaterialIcon name="arrow_upward" size={14} color="var(--gray-1)" />
-                    </IconButton>
-                  </Box>
-                </Flex>
-              ) : (
-                <Flex direction="column" gap="2">
-                  <Flex align="center" justify="between">
-                    <Text size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
-                      {t('chat.feedbackLikeTitle', 'What did you like about this response? (optional)')}
-                    </Text>
-                    <IconButton
-                      variant="ghost"
-                      color="gray"
-                      size="1"
-                      onClick={handleLikePopoverClose}
-                      aria-label={t('common.close')}
-                      style={{ cursor: 'pointer', flexShrink: 0, marginLeft: '4px' }}
-                    >
-                      <MaterialIcon name="close" size={16} color="var(--slate-11)" />
-                    </IconButton>
-                  </Flex>
-                  <Flex wrap="wrap" gap="2">
-                    {LIKE_CATEGORIES.map((cat) => (
-                      <FeedbackChip
-                        key={cat.value}
-                        label={t(cat.i18nKey)}
-                        selected={false}
-                        onClick={() => handleLikeChipClick(cat)}
-                      />
-                    ))}
-                  </Flex>
-                </Flex>
-              )}
+              <FeedbackForm
+                title={t('chat.feedbackLikeTitle', 'What did you like about this response? (optional)')}
+                placeholder={t('chat.feedbackOtherPlaceholder', 'Add specific details...')}
+                categories={LIKE_CATEGORIES}
+                writing={likeShowOther}
+                comment={likeComment}
+                submitting={likeSubmitting}
+                onPick={handleLikeChipClick}
+                onComment={setLikeComment}
+                onBack={() => setLikeShowOther(false)}
+                onSubmit={handleLikeOtherSubmit}
+                onClose={handleLikePopoverClose}
+              />
             </Popover.Content>
           </Popover.Root>
         )}
@@ -704,21 +603,14 @@ export function MessageActions({
             <Tooltip content={t('chat.dislike')} side="top">
               <Popover.Trigger>
                 <IconButton
-                  variant="ghost"
-                  color="gray"
-                  size="2"
+                  size="md"
+                  className="touch-size"
                   ref={dislikeButtonRef}
+                  active
                   onClick={handleDislikeClick}
                   aria-label={t('chat.dislike')}
-                  aria-pressed={feedbackGiven === 'dislike'}
-                  style={toolbarIconStyle(touch)}
                 >
-                  <MaterialIcon
-                    name={feedbackGiven === 'dislike' ? 'thumb_down' : 'thumb_down_off_alt'}
-                    size={ICON_SIZES.SECONDARY}
-                    variant={feedbackGiven === 'dislike' ? 'filled' : 'outlined'}
-                    color="var(--text-secondary)"
-                  />
+                  <MaterialIcon name="thumb_down" size={ICON_SIZES.SECONDARY} variant="filled" />
                 </IconButton>
               </Popover.Trigger>
             </Tooltip>
@@ -728,102 +620,25 @@ export function MessageActions({
               align="start"
               // A form opened from ⋯ has no button of its own to hand the focus back to.
               onCloseAutoFocus={(event) => { event.preventDefault(); moreRef.current?.focus(); }}
-              style={{
-                padding: '12px 14px',
-                width: 'min(360px, calc(100vw - 32px))',
-                maxWidth: '360px',
-                overflow: 'hidden',
-              }}
+              size="2"
+              maxWidth="360px"
+              style={{ width: 'calc(100vw - var(--space-6))' }}
             >
-              {dislikeShowOther ? (
-                <Flex direction="column" gap="2" className="question-step-enter">
-                  <Flex align="center" gap="1">
-                    <IconButton
-                      variant="ghost"
-                      color="gray"
-                      size="1"
-                      onClick={() => setDislikeShowOther(false)}
-                      aria-label={t('common.back')}
-                      style={{ cursor: 'pointer', flexShrink: 0 }}
-                    >
-                      <MaterialIcon name="arrow_back" size={16} color="var(--slate-11)" />
-                    </IconButton>
-                    <Text size="1" weight="medium" style={{ color: 'var(--slate-11)', flex: 1 }}>
-                      {t('chat.feedbackDislikeTitle', "What didn't you like about this response?")}
-                    </Text>
-                    <IconButton
-                      variant="ghost"
-                      color="gray"
-                      size="1"
-                      onClick={handleDislikePopoverClose}
-                      aria-label={t('common.close')}
-                      style={{ cursor: 'pointer', flexShrink: 0 }}
-                    >
-                      <MaterialIcon name="close" size={16} color="var(--slate-11)" />
-                    </IconButton>
-                  </Flex>
-                  <Box style={{ position: 'relative' }}>
-                    <TextArea
-                      value={dislikeComment}
-                      onChange={(e) => setDislikeComment(e.target.value)}
-                      placeholder={t('chat.feedbackDislikeOtherPlaceholder', 'Please describe the issue...')}
-                      rows={3}
-                      autoFocus
-                      size="2"
-                      resize="none"
-                      style={{ width: '100%', paddingRight: 'var(--space-6)' }}
-                    />
-                    <IconButton
-                      variant="solid"
-                      color="gray"
-                      highContrast
-                      size="1"
-                      disabled={dislikeSubmitting}
-                      onClick={handleDislikeOtherSubmit}
-                      aria-label={t('chat.sendFeedback')}
-                      style={{
-                        position: 'absolute',
-                        right: '8px',
-                        bottom: '14px',
-                        cursor: dislikeSubmitting ? 'default' : 'pointer',
-                        borderRadius: '50%',
-                      }}
-                    >
-                      <MaterialIcon name="arrow_upward" size={14} color="var(--gray-1)" />
-                    </IconButton>
-                  </Box>
-                  <FeedbackDislikeExtras messageId={messageId} runLinked={runLinked} onChange={setDislikeExtra} />
-                </Flex>
-              ) : (
-                <Flex direction="column" gap="2">
-                  <Flex align="center" justify="between">
-                    <Text size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
-                      {t('chat.feedbackDislikeTitle', "What didn't you like about this response?")}
-                    </Text>
-                    <IconButton
-                      variant="ghost"
-                      color="gray"
-                      size="1"
-                      onClick={handleDislikePopoverClose}
-                      aria-label={t('common.close')}
-                      style={{ cursor: 'pointer', flexShrink: 0, marginLeft: '4px' }}
-                    >
-                      <MaterialIcon name="close" size={16} color="var(--slate-11)" />
-                    </IconButton>
-                  </Flex>
-                  <Flex wrap="wrap" gap="2">
-                    {DISLIKE_CATEGORIES.map((cat) => (
-                      <FeedbackChip
-                        key={cat.value}
-                        label={t(cat.i18nKey)}
-                        selected={false}
-                        onClick={() => handleDislikeChipClick(cat)}
-                      />
-                    ))}
-                  </Flex>
-                  <FeedbackDislikeExtras messageId={messageId} runLinked={runLinked} onChange={setDislikeExtra} />
-                </Flex>
-              )}
+              <FeedbackForm
+                title={t('chat.feedbackDislikeTitle', "What didn't you like about this response?")}
+                placeholder={t('chat.feedbackDislikeOtherPlaceholder', 'Please describe the issue...')}
+                categories={DISLIKE_CATEGORIES}
+                writing={dislikeShowOther}
+                comment={dislikeComment}
+                submitting={dislikeSubmitting}
+                onPick={handleDislikeChipClick}
+                onComment={setDislikeComment}
+                onBack={() => setDislikeShowOther(false)}
+                onSubmit={handleDislikeOtherSubmit}
+                onClose={handleDislikePopoverClose}
+              >
+                <FeedbackDislikeExtras messageId={messageId} runLinked={runLinked} onChange={setDislikeExtra} />
+              </FeedbackForm>
             </Popover.Content>
           </Popover.Root>
         )}
@@ -845,67 +660,15 @@ export function MessageActions({
               onOpenChange={setCopyPopoverOpen}
             >
               <Popover.Trigger>
-                <IconButton
-                  variant="ghost"
-                  color="gray"
-                  size="2"
-                  aria-label={copiedTooltipOpen ? copiedMessage : t('chat.copy')}
-                  style={toolbarIconStyle(touch)}
-                >
-                  <Box
-                    style={{
-                      display: 'grid',
-                      placeItems: 'center',
-                    }}
-                  >
-                    <MaterialIcon
-                      name="content_copy"
-                      size={ICON_SIZES.SECONDARY}
-                      color="var(--text-secondary)"
-                      style={{
-                        gridArea: '1 / 1',
-                        transition: 'opacity var(--motion-control) var(--motion-ease), transform var(--motion-control) var(--motion-ease)',
-                        opacity: copiedTooltipOpen ? 0 : 1,
-                        transform: copiedTooltipOpen ? 'scale(0.5)' : 'scale(1)',
-                      }}
-                    />
-                    <MaterialIcon
-                      name="check"
-                      size={ICON_SIZES.SECONDARY}
-                      color="var(--text-secondary)"
-                      style={{
-                        gridArea: '1 / 1',
-                        transition: 'opacity var(--motion-control) var(--motion-ease), transform var(--motion-control) var(--motion-ease)',
-                        opacity: copiedTooltipOpen ? 1 : 0,
-                        transform: copiedTooltipOpen ? 'scale(1)' : 'scale(0.5)',
-                      }}
-                    />
-                  </Box>
+                <IconButton size="md" className="touch-size" aria-label={copiedTooltipOpen ? copiedMessage : t('chat.copy')}>
+                  <IconSwap from="content_copy" to="check" swapped={copiedTooltipOpen} size={ICON_SIZES.SECONDARY} />
                 </IconButton>
               </Popover.Trigger>
 
-              <Popover.Content
-                side="bottom"
-                align="start"
-                size="1"
-                style={{
-                  padding: 'var(--space-1)',
-                  borderRadius: 'var(--radius-1)',
-                  border: '1px solid var(--olive-3)',
-                  background: 'var(--olive-2)',
-                  backdropFilter: 'var(--frost-filter)',
-                  gap: 'var(--space-1)',
-                }}
-              >
-                <Flex direction="column" gap="1">
-                  <CopyOption
-                    label={t('chat.markdownWithCitations')}
-                    onClick={handleCopyMarkdown}
-                  />
-                  <CopyOption
-                    label={t('chat.onlyTextWithoutCitations')}
-                    onClick={handleCopyText}
-                  />
+              <Popover.Content side="bottom" align="start" size="1" style={{ padding: 'var(--space-1)' }}>
+                <Flex direction="column">
+                  <CopyOption label={t('chat.markdownWithCitations')} onClick={handleCopyMarkdown} />
+                  <CopyOption label={t('chat.onlyTextWithoutCitations')} onClick={handleCopyText} />
                 </Flex>
               </Popover.Content>
             </Popover.Root>
@@ -917,26 +680,8 @@ export function MessageActions({
     <>
         {messageId && canFork && (
           <Tooltip content={forkLabel} side="top">
-            <IconButton
-              variant="ghost"
-              color="gray"
-              size="2"
-              disabled={isForking}
-              onClick={handleFork}
-              aria-label={forkLabel}
-              style={{
-                ...touchTarget(touch),
-                margin: 0,
-                cursor: isForking ? 'default' : 'pointer',
-                color: 'var(--slate-11)',
-                borderRadius: 'var(--radius-1)',
-              }}
-            >
-              <MaterialIcon
-                name="call_split"
-                size={ICON_SIZES.PRIMARY}
-                color="var(--slate-11)"
-              />
+            <IconButton size="md" className="touch-size" loading={isForking} onClick={handleFork} aria-label={forkLabel}>
+              <MaterialIcon name="call_split" size={ICON_SIZES.SECONDARY} />
             </IconButton>
           </Tooltip>
         )}
@@ -948,18 +693,15 @@ export function MessageActions({
         {isTtsSupported && (
           <Tooltip content={isSpeaking ? t('chat.stopReading') : t('chat.readAloud')} side="top">
             <IconButton
-              variant="ghost"
-              color="gray"
-              size="2"
+              size="md"
+              className="touch-size"
               onClick={handleReadAloud}
               aria-label={isSpeaking ? t('chat.stopReading') : t('chat.readAloud')}
-              style={toolbarIconStyle(touch)}
             >
               <MaterialIcon
                 name={isSpeaking ? 'stop_circle' : 'volume_up'}
                 size={ICON_SIZES.SECONDARY}
                 variant={isSpeaking ? 'filled' : 'outlined'}
-                color="var(--text-secondary)"
               />
             </IconButton>
           </Tooltip>
@@ -1043,15 +785,8 @@ export function MessageActions({
         {copyControl}
         {room?.onReply && (
           <Tooltip content={room.replyHint ?? t('chat.selectionActions.reply')} side="top">
-            <IconButton
-              variant="ghost"
-              color="gray"
-              size="2"
-              aria-label={t('chat.selectionActions.reply')}
-              onClick={room.onReply}
-              style={toolbarIconStyle(touch)}
-            >
-              <MaterialIcon name="reply" size={ICON_SIZES.SECONDARY} color="var(--text-secondary)" />
+            <IconButton size="md" className="touch-size" aria-label={t('chat.selectionActions.reply')} onClick={room.onReply}>
+              <MaterialIcon name="reply" size={ICON_SIZES.SECONDARY} />
             </IconButton>
           </Tooltip>
         )}
@@ -1065,15 +800,13 @@ export function MessageActions({
             <Tooltip content={t('common.moreOptions')} side="top">
               <DropdownMenu.Trigger>
                 <IconButton
+                  size="md"
                   ref={moreRef}
-                  variant="ghost"
-                  color="gray"
-                  size="2"
+                  className="touch-size"
                   aria-label={t('common.moreOptions')}
                   data-testid="answer-more"
-                  style={toolbarIconStyle(touch)}
                 >
-                  <MaterialIcon name="more_horiz" size={ICON_SIZES.SECONDARY} color="var(--text-secondary)" />
+                  <MaterialIcon name="more_horiz" size={ICON_SIZES.SECONDARY} />
                 </IconButton>
               </DropdownMenu.Trigger>
             </Tooltip>
@@ -1156,93 +889,88 @@ interface CopyOptionProps {
 }
 
 function CopyOption({ label, onClick }: CopyOptionProps) {
-  const [isHovered, setIsHovered] = useState(false);
-
   return (
-    <Box
-      {...pressable(onClick)}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        height: '24px',
-        paddingLeft: 'var(--space-2)',
-        paddingRight: 'var(--space-2)',
-        borderRadius: 'var(--radius-1)',
-        cursor: 'pointer',
-        backgroundColor: isHovered ? 'var(--slate-a3)' : 'transparent',
-        transition: 'background-color 0.1s ease',
-        width: '100%',
-      }}
-    >
-      <Text
-        size="1"
-        style={{
-          color: 'var(--slate-11)',
-          whiteSpace: 'nowrap',
-          lineHeight: '16px',
-          letterSpacing: '0.04px',
-        }}
-      >
-        {label}
-      </Text>
-    </Box>
+    <Button intent="quiet" size="sm" type="button" onClick={onClick} style={{ justifyContent: 'flex-start' }}>
+      {label}
+    </Button>
   );
 }
 
-interface FeedbackChipProps {
-  label: string;
-  selected: boolean;
-  onClick: () => void;
+interface FeedbackFormProps {
+  title: string;
+  placeholder: string;
+  categories: FeedbackCategory[];
+  /** "Other" was picked: a text box takes the place of the categories. */
+  writing: boolean;
+  comment: string;
+  submitting: boolean;
+  onPick: (category: FeedbackCategory) => void;
+  onComment: (comment: string) => void;
+  onBack: () => void;
+  onSubmit: () => void;
+  onClose: () => void;
+  /** More fields under the form. */
+  children?: React.ReactNode;
 }
 
-function FeedbackChip({ label, selected, onClick }: FeedbackChipProps) {
-  const [hovered, setHovered] = useState(false);
-
+/** The Like and the Dislike form: a reason to pick, or a few words of your own. */
+function FeedbackForm({
+  title,
+  placeholder,
+  categories,
+  writing,
+  comment,
+  submitting,
+  onPick,
+  onComment,
+  onBack,
+  onSubmit,
+  onClose,
+  children,
+}: FeedbackFormProps) {
+  const { t } = useTranslation();
   return (
-    // A real button, not a styled div: these are the only way to send feedback,
-    // and as a div they could not be tabbed to, activated with the keyboard, or
-    // announced by a screen reader as something to press.
-    <Box
-      asChild
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
-    >
-      <button
-        type="button"
-        onClick={onClick}
-        style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: '6px 14px',
-        borderRadius: '16px',
-        border: `1px solid ${selected ? 'var(--accent-8)' : 'var(--gray-a5)'}`,
-        background: selected
-          ? 'var(--accent-3)'
-          : hovered
-            ? 'var(--gray-a3)'
-            : 'transparent',
-        cursor: 'pointer',
-        transition: 'background-color 120ms ease, border-color 120ms ease',
-        userSelect: 'none',
-        font: 'inherit',
-        }}
-      >
-        <Text
-          size="2"
-          weight="medium"
-          style={{
-            color: selected ? 'var(--accent-11)' : 'var(--slate-12)',
-            whiteSpace: 'nowrap',
-            fontSize: '14px',
-          }}
-        >
-          {label}
+    <Flex key={writing ? 'writing' : 'picking'} direction="column" gap="2" className={writing ? 'question-step-enter' : undefined}>
+      <Flex align="center" gap="1">
+        {writing && <IconButton icon="arrow_back" onClick={onBack} aria-label={t('common.back')} />}
+        <Text size="1" weight="medium" style={{ color: 'var(--text-secondary)', flex: 1 }}>
+          {title}
         </Text>
-      </button>
-    </Box>
+        <IconButton icon="close" onClick={onClose} aria-label={t('common.close')} />
+      </Flex>
+      {writing ? (
+        <Box position="relative">
+          <TextArea
+            value={comment}
+            onChange={(e) => onComment(e.target.value)}
+            placeholder={placeholder}
+            rows={3}
+            autoFocus
+            size="2"
+            resize="none"
+            style={{ width: '100%', paddingRight: 'var(--space-6)' }}
+          />
+          <IconButton
+            intent="primary"
+            round
+            icon="arrow_upward"
+            loading={submitting}
+            onClick={onSubmit}
+            aria-label={t('chat.sendFeedback')}
+            style={{ position: 'absolute', right: 'var(--space-2)', bottom: 'var(--space-2)' }}
+          />
+        </Box>
+      ) : (
+        <Flex wrap="wrap" gap="2">
+          {categories.map((category) => (
+            <Button key={category.value} intent="secondary" size="sm" type="button" onClick={() => onPick(category)}>
+              {t(category.i18nKey)}
+            </Button>
+          ))}
+        </Flex>
+      )}
+      {children}
+    </Flex>
   );
 }
 

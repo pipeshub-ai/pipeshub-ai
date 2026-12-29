@@ -2,16 +2,10 @@
 
 import React, { useId, useState } from 'react';
 import { Flex, Text } from '@radix-ui/themes';
+import { Fold } from '@/app/components/ui/fold';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 
-const cardStyle: React.CSSProperties = {
-  padding: 16,
-  backgroundColor: 'var(--olive-2)',
-  borderRadius: 'var(--radius-2)',
-  border: '1px solid var(--olive-3)',
-};
-
-const resetFieldset: React.CSSProperties = { border: 0, margin: 0, padding: 0, minWidth: 0 };
+const fieldsetStyle: React.CSSProperties = { margin: 0, minWidth: 0 };
 
 /**
  * A titled group of settings (`<fieldset>` + `<legend>`). When `collapsible`, it
@@ -38,13 +32,13 @@ export function SettingsSection({
   const expanded = !collapsible || open || forceOpen;
 
   const heading = (
-    <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
+    <Text size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
       {title}
     </Text>
   );
 
   return (
-    <fieldset style={{ ...resetFieldset, ...cardStyle }}>
+    <fieldset className="card" data-padding="md" data-surface="subtle" style={fieldsetStyle}>
       <legend style={{ padding: 0, width: '100%', float: 'left' }}>
         {collapsible ? (
           <button
@@ -52,25 +46,14 @@ export function SettingsSection({
             aria-expanded={expanded}
             aria-controls={contentId}
             onClick={() => setOpen(!expanded)}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              width: '100%',
-              minHeight: 44,
-              padding: 0,
-              border: 0,
-              background: 'none',
-              cursor: 'pointer',
-              textAlign: 'left',
-              font: 'inherit',
-            }}
+            className="title-link"
+            style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', width: '100%' }}
           >
-            <MaterialIcon name={expanded ? 'expand_more' : 'chevron_right'} size={20} color="var(--gray-11)" />
+            <MaterialIcon name="chevron_right" size={20} color="var(--text-secondary)" className="disclosure-chevron" />
             <Flex direction="column" style={{ minWidth: 0 }}>
               {heading}
               {!expanded && summary ? (
-                <Text size="1" style={{ color: 'var(--gray-11)', overflowWrap: 'anywhere' }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)', overflowWrap: 'anywhere' }}>
                   {summary}
                 </Text>
               ) : null}
@@ -82,15 +65,15 @@ export function SettingsSection({
       </legend>
       <div style={{ clear: 'both' }} />
       {description ? (
-        <Text as="p" size="1" style={{ color: 'var(--gray-11)', marginTop: 4 }}>
+        <Text as="p" size="1" style={{ color: 'var(--text-secondary)', marginTop: 4 }}>
           {description}
         </Text>
       ) : null}
-      <div id={contentId} hidden={!expanded}>
-        <Flex direction="column" gap="4" style={{ paddingTop: 16 }}>
+      <Fold id={contentId} open={expanded} keepMounted>
+        <Flex direction="column" gap="4" pt="4">
           {children}
         </Flex>
-      </div>
+      </Fold>
     </fieldset>
   );
 }

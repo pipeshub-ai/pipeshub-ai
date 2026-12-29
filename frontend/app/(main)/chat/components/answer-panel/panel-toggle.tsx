@@ -1,7 +1,8 @@
 'use client';
 
 import React from 'react';
-import { IconButton, Tooltip } from '@radix-ui/themes';
+import { Tooltip } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
@@ -20,9 +21,6 @@ export function ContextToggle({ open }: { open: boolean }) {
   return (
     <Tooltip content={open ? t('chat.answerPanel.close') : t('chat.answerPanel.openerHint')} delayDuration={200}>
       <IconButton
-        size="1"
-        variant="ghost"
-        color="gray"
         aria-label={t('chat.answerPanel.opener')}
         aria-pressed={open}
         data-testid="context-toggle"
@@ -41,7 +39,7 @@ export function PanelClose() {
   const label = t('chat.answerPanel.close');
   return (
     <Tooltip content={label} delayDuration={200}>
-      <IconButton size="1" variant="ghost" color="gray" aria-label={label} data-testid="panel-close" onClick={() => setPanelOpen(false)} style={GLYPH_BUTTON}>
+      <IconButton aria-label={label} data-testid="panel-close" onClick={() => setPanelOpen(false)} style={GLYPH_BUTTON}>
         <MaterialIcon name="close" size={16} color="var(--text-secondary)" />
       </IconButton>
     </Tooltip>

@@ -1,10 +1,8 @@
 'use client';
 
-import { useState } from 'react';
-import { Dialog, Flex, Text, TextField, Button, VisuallyHidden } from '@radix-ui/themes';
+import { Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { matchesConfirmationKeyword } from '@/lib/utils/validators';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { TypedDeleteDialog } from '@/app/components/ui/typed-delete-dialog';
 
 interface DeleteAgentDialogProps {
   open: boolean;
@@ -25,91 +23,22 @@ export function DeleteAgentDialog({
   isDeleting = false,
 }: DeleteAgentDialogProps) {
   const { t } = useTranslation();
-  const [confirmText, setConfirmText] = useState('');
-  const deleteKeyword = t('dialog.deleteKeyword', { defaultValue: 'DELETE' });
-  const isConfirmed = matchesConfirmationKeyword(confirmText, deleteKeyword);
-
-  const handleConfirm = async () => {
-    if (isConfirmed && !isDeleting) {
-      await onConfirm();
-    }
-  };
-
-  const handleOpenChange = (newOpen: boolean) => {
-    if (!newOpen) {
-      setConfirmText('');
-    }
-    onOpenChange(newOpen);
-  };
-
   return (
-    <Dialog.Root open={open} onOpenChange={handleOpenChange}>
-      {/* Radix draws the scrim; while deleting, neither it nor Escape closes the dialog. */}
-      <Dialog.Content
-        onInteractOutside={(e) => {
-          if (isDeleting) e.preventDefault();
-        }}
-        onEscapeKeyDown={(e) => {
-          if (isDeleting) e.preventDefault();
-        }}
-        style={{
-          maxWidth: '37.5rem',
-          width: '100%',
-          padding: 'var(--space-5)',
-        }}
-      >
-        <VisuallyHidden>
-          <Dialog.Title>{t('chat.deleteAgentConfirm')}</Dialog.Title>
-        </VisuallyHidden>
-        <Flex direction="column" gap="4">
-          <Flex direction="column" gap="1">
-            <Text size="5" weight="bold">
-              {t('chat.deleteAgentConfirm')}
-            </Text>
-            <Text size="2" style={{ color: 'var(--slate-11)' }}>
-              {t('chat.deleteAgentDescription')}{' '}
-              <Text size="2" weight="bold" style={{ color: 'var(--slate-12)' }}>
-                &apos;{agentName}&apos;
-              </Text>{' '}
-              {t('chat.deleteAgentWarning')}
-            </Text>
-          </Flex>
-
-          <Flex direction="column" gap="2">
-            <Text size="2" weight="medium" style={{ color: 'var(--olive-11)' }}>
-              {t('dialog.typeDeleteToConfirm', { keyword: deleteKeyword })}
-            </Text>
-            <TextField.Root
-              placeholder={deleteKeyword}
-              value={confirmText}
-              onChange={(e) => setConfirmText(e.target.value)}
-              style={{
-                ...(isConfirmed ? { borderColor: 'var(--accent-8)' } : {}),
-              }}
-            />
-          </Flex>
-
-          <Flex gap="2" justify="end">
-            <Button
-              variant="outline"
-              color="gray"
-              onClick={() => handleOpenChange(false)}
-              disabled={isDeleting}
-            >
-              {t('action.cancel')}
-            </Button>
-            <LoadingButton
-              color="red"
-              onClick={handleConfirm}
-              disabled={!isConfirmed}
-              loading={isDeleting}
-              loadingLabel={t('action.deleting')}
-            >
-              {t('action.delete')}
-            </LoadingButton>
-          </Flex>
-        </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
+    <TypedDeleteDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      onConfirm={onConfirm}
+      title={t('chat.deleteAgentConfirm')}
+      description={
+        <>
+          {t('chat.deleteAgentDescription')}{' '}
+          <Text weight="medium" style={{ color: 'var(--text-primary)' }}>
+            &apos;{agentName}&apos;
+          </Text>{' '}
+          {t('chat.deleteAgentWarning')}
+        </>
+      }
+      isDeleting={isDeleting}
+    />
   );
 }

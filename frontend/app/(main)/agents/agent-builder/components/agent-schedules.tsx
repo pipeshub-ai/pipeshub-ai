@@ -3,7 +3,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import Link from 'next/link';
-import { Badge, Button, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
+import { Notice } from '@/app/components/ui/notice';
 import { useFeatureFlagsStore, selectAgentHarnessPaused, selectScheduledRunsEnabled } from '@/lib/store/feature-flags-store';
 import { SchedulesApi } from '@/app/(main)/workspace/schedules/api';
 import { isSystemStatus, firingReasonKey, ranOnce } from '@/app/(main)/workspace/schedules/copy';
@@ -99,12 +102,17 @@ export function AgentSchedules({ readOnly = false }: { readOnly?: boolean }) {
         ) : load.status === 'loading' ? (
           <ListSkeleton variant="menu-row" count={2} statusLabel={t('aiAccounts.common.loading')} />
         ) : load.status === 'unavailable' ? (
-          <Flex direction="column" gap="2" align="start" role="alert">
-            <Text size="1">{t(`${K}.unavailable`)}</Text>
-            <Button className="nodrag nopan" type="button" size="1" variant="soft" color="gray" onClick={() => void read()}>
-              {t('aiAccounts.common.tryAgain')}
-            </Button>
-          </Flex>
+          <Notice
+            tone="danger"
+            role="alert"
+            action={
+              <Button intent="secondary" size="sm" className="nodrag nopan" type="button" onClick={() => void read()}>
+                {t('aiAccounts.common.tryAgain')}
+              </Button>
+            }
+          >
+            {t(`${K}.unavailable`)}
+          </Notice>
         ) : (
           <>
             <Text size="1" style={{ color: 'var(--agent-flow-text-muted)' }}>
@@ -120,17 +128,17 @@ export function AgentSchedules({ readOnly = false }: { readOnly?: boolean }) {
                     justify="between"
                     gap="2"
                     wrap="wrap"
-                    style={{ padding: 'var(--space-1) 0', borderBottom: '1px solid var(--gray-a3)', minHeight: 44 }}
+                    style={{ padding: 'var(--space-1) 0', borderBottom: '1px solid var(--border-subtle)', minHeight: 44 }}
                   >
                     <Flex direction="column" gap="1" style={{ minWidth: 0, flex: '1 1 8rem' }}>
-                      <Text size="1" weight="medium" style={{ color: 'var(--gray-12)', overflowWrap: 'anywhere' }}>
+                      <Text size="1" weight="medium" style={{ color: 'var(--text-primary)', overflowWrap: 'anywhere' }}>
                         {schedule.name}
                       </Text>
                       <Text size="1" style={{ color: 'var(--agent-flow-text-muted)' }}>
                         {when(schedule)}
                       </Text>
                     </Flex>
-                    <Badge size="1" color={schedule.status === 'active' ? 'jade' : 'gray'}>
+                    <Badge tone={schedule.status === 'active' ? 'success' : 'neutral'}>
                       {t(`schedules.status.${schedule.status}`)}
                     </Badge>
                   </Flex>
@@ -140,17 +148,17 @@ export function AgentSchedules({ readOnly = false }: { readOnly?: boolean }) {
             <Flex gap="3" align="center" wrap="wrap">
               {!readOnly ? (
                 <Button
+                  intent="accent"
+                  size="sm"
+                  icon="add"
                   className="nodrag nopan"
                   type="button"
-                  size="2"
-                  variant="soft"
                   onClick={() => setCreating(true)}
-                  style={{ minHeight: 44 }}
                 >
                   {t(`${K}.add`)}
                 </Button>
               ) : null}
-              <Link href={SCHEDULES_ROUTE} className="nodrag nopan" style={{ fontSize: 12, color: 'var(--accent-11)' }}>
+              <Link href={SCHEDULES_ROUTE} className="nodrag nopan" style={{ fontSize: 'var(--font-size-1)', color: 'var(--accent-11)' }}>
                 {t(`${K}.manage`)}
               </Link>
             </Flex>

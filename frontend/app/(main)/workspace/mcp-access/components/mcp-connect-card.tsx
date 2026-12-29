@@ -2,9 +2,10 @@
 
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Flex, Tabs, Text, TextField } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { useCopyText } from '@/lib/hooks/use-copy-text';
+import { Box, Flex, Tabs, Text } from '@radix-ui/themes';
+import { CopyButton } from '@/app/components/ui/copy-button';
+import { CopyField, useCopyFailedToast } from '@/app/(main)/workspace/components/copy-field';
+import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
 import { AnimatedTabsList } from '@/app/components/ui/animated-tabs-list';
 
 export const MCP_CLIENTS = ['claude', 'chatgpt', 'cursor', 'vscode', 'claudeCode'] as const;
@@ -29,26 +30,6 @@ export function clientSnippet(client: McpClient, url: string): string | undefine
   }
 }
 
-function CopyButton({ text, label }: { text: string; label: string }) {
-  const { t } = useTranslation();
-  const { copied, copy } = useCopyText();
-  return (
-    <Button
-      size="2"
-      variant="soft"
-      color="gray"
-      className="touch-size"
-      onClick={() => void copy(text)}
-      aria-label={label}
-    >
-      <span aria-hidden="true" style={{ display: 'inline-flex' }}>
-        <MaterialIcon name={copied ? 'check' : 'content_copy'} size={16} />
-      </span>
-      {copied ? t('workspace.mcpAccess.connect.copied') : t('workspace.mcpAccess.connect.copy')}
-    </Button>
-  );
-}
-
 /** The endpoint and how each client connects to it. Users sign in themselves, so no secret is shown. */
 export function McpConnectCard({ url }: { url: string }) {
   const { t } = useTranslation();
@@ -56,89 +37,73 @@ export function McpConnectCard({ url }: { url: string }) {
   const snippet = clientSnippet(client, url);
   const tipKey = `workspace.mcpAccess.connect.clients.${client}.tip`;
   const tip = t(tipKey);
+  const onCopied = useCopyFailedToast();
 
   return (
-    <Flex
-      direction="column"
-      gap="4"
-      style={{
-        border: '1px solid var(--olive-3)',
-        borderRadius: 'var(--radius-1)',
-        padding: 'var(--space-4)',
-        background: 'var(--olive-2)',
-      }}
+    <SettingsSection
+      title={t('workspace.mcpAccess.connect.title')}
+      description={t('workspace.mcpAccess.connect.description')}
     >
       <Flex direction="column" gap="1">
-        <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
-          {t('workspace.mcpAccess.connect.title')}
+        <Text as="label" htmlFor="mcp-endpoint" size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
+          {t('workspace.mcpAccess.connect.endpointLabel')}
         </Text>
-        <Text size="1" style={{ color: 'var(--slate-11)', lineHeight: '16px' }}>
-          {t('workspace.mcpAccess.connect.description')}
-        </Text>
-      </Flex>
-
-      <Flex gap="2" align="end" wrap="wrap">
-        <Flex direction="column" gap="1" style={{ flex: '1 1 280px', minWidth: 0 }}>
-          <Text as="label" htmlFor="mcp-endpoint" size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
-            {t('workspace.mcpAccess.connect.endpointLabel')}
-          </Text>
-          <TextField.Root
-            id="mcp-endpoint"
-            size="2"
-            readOnly
-            value={url}
-            style={{ fontFamily: 'var(--code-font-family)' }}
-          />
-        </Flex>
-        <CopyButton text={url} label={t('workspace.mcpAccess.connect.copyEndpoint')} />
+        <CopyField id="mcp-endpoint" value={url} copyLabel={t('workspace.mcpAccess.connect.copyEndpoint')} />
       </Flex>
 
       <Tabs.Root value={client} onValueChange={(value) => setClient(value as McpClient)}>
         <AnimatedTabsList size="1" aria-label={t('workspace.mcpAccess.connect.clientsLabel')} style={{ flexWrap: 'wrap' }}>
           {MCP_CLIENTS.map((id) => (
-            <Tabs.Trigger key={id} value={id} className="touch-size">
+            <Tabs.Trigger key={id} value={id}>
               {t(`workspace.mcpAccess.connect.clients.${id}.label`)}
             </Tabs.Trigger>
           ))}
         </AnimatedTabsList>
         <Tabs.Content value={client}>
           <Flex direction="column" gap="2" pt="3">
-            <Text size="2" style={{ color: 'var(--gray-12)', lineHeight: '20px' }}>
+            <Text size="2" style={{ color: 'var(--text-primary)' }}>
               {t(`workspace.mcpAccess.connect.clients.${client}.steps`)}
             </Text>
             {snippet && (
-              <Flex gap="2" align="start" wrap="wrap">
+              <Flex gap="2" align="start">
                 <Box
                   asChild
                   style={{
-                    flex: '1 1 320px',
+                    flex: 1,
                     minWidth: 0,
                     margin: 0,
                     padding: 'var(--space-3)',
                     borderRadius: 'var(--radius-2)',
-                    background: 'var(--gray-a3)',
+                    background: 'var(--fill-ghost-hover)',
                     fontFamily: 'var(--code-font-family)',
-                    fontSize: 12,
+                    fontSize: 'var(--font-size-1)',
                     lineHeight: '18px',
                     whiteSpace: 'pre-wrap',
                     wordBreak: 'break-all',
-                    color: 'var(--gray-12)',
+                    color: 'var(--text-primary)',
                   }}
                 >
                   <pre>{snippet}</pre>
                 </Box>
                 {/* Keyed by the snippet, so "Copied" does not carry over to another client's configuration. */}
-                <CopyButton key={snippet} text={snippet} label={t('workspace.mcpAccess.connect.copySnippet')} />
+                <CopyButton
+                  key={snippet}
+                  intent="secondary"
+                  size="md"
+                  text={snippet}
+                  label={t('workspace.mcpAccess.connect.copySnippet')}
+                  onCopied={onCopied}
+                />
               </Flex>
             )}
             {tip !== tipKey && (
-              <Text size="1" style={{ color: 'var(--slate-11)', lineHeight: '16px' }}>
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                 {tip}
               </Text>
             )}
           </Flex>
         </Tabs.Content>
       </Tabs.Root>
-    </Flex>
+    </SettingsSection>
   );
 }

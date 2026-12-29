@@ -1,15 +1,12 @@
 'use client';
 
-import React, { useState, useRef } from 'react';
+import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { Box, Flex, Text } from '@radix-ui/themes';
 import type { AuthMethod } from '../api';
 import SingleProvider, { type SingleProviderProps } from './single-provider';
+import AuthMethodTabs, { type AuthMethodTab } from '../components/auth-method-tabs';
 import AuthTitleSection from '../components/auth-title-section';
-import { useScrollEdges } from '@/lib/hooks/use-scroll-edges';
-
-// ─── Props ────────────────────────────────────────────────────────────────────
 
 export interface MultipleProvidersProps extends Pick<SingleProviderProps, 'confirmedEmail' | 'onNextStep'> {
   /** Auth methods returned by initAuth (always 2+). */
@@ -20,56 +17,24 @@ export interface MultipleProvidersProps extends Pick<SingleProviderProps, 'confi
   onBack?: () => void;
 }
 
-// ─── Tab metadata ─────────────────────────────────────────────────────────────
-
-interface TabConfig {
-  method: AuthMethod;
-  label: string;
-  icon: string;
-  iconType: 'material' | 'image';
-}
-
-function getTabConfig(method: AuthMethod, t: TFunction): TabConfig {
+function methodTab(method: AuthMethod, t: TFunction): AuthMethodTab<AuthMethod> {
   switch (method) {
     case 'password':
-      return {
-        method,
-        label: t('auth.login.tabPassword'),
-        icon: '/icons/auth-config/lock-closed.svg',
-        iconType: 'image',
-      };
+      return { value: method, label: t('auth.login.tabPassword'), icon: '/icons/auth-config/lock-closed.svg' };
     case 'otp':
-      return { method, label: t('auth.login.tabEmailOtp'), icon: 'mail_lock', iconType: 'material' };
+      return { value: method, label: t('auth.login.tabEmailOtp'), icon: 'mail_lock' };
     case 'samlSso':
-      return { method, label: 'SSO', icon: 'security', iconType: 'material' };
+      return { value: method, label: 'SSO', icon: 'security' };
     case 'google':
-      return {
-        method,
-        label: 'Google',
-        icon: '/icons/auth-config/google.svg',
-        iconType: 'image',
-      };
+      return { value: method, label: 'Google', icon: '/icons/auth-config/google.svg' };
     case 'microsoft':
-      return {
-        method,
-        label: 'Microsoft',
-        icon: '/icons/auth-config/windows.svg',
-        iconType: 'image',
-      };
+      return { value: method, label: 'Microsoft', icon: '/icons/auth-config/windows.svg' };
     default:
-      return { method, label: method, icon: 'login', iconType: 'material' };
+      return { value: method, label: method, icon: 'login' };
   }
 }
 
-// ─── Component ────────────────────────────────────────────────────────────────
-
-/**
- * MultipleProviders — tabbed layout for 2+ auth methods.
- *
- * Renders a tab strip where each enabled auth method is a tab. Clicking a tab
- * switches to that method's form, which behaves identically to SingleProvider
- * for the same method.
- */
+/** Two or more sign-in methods: a tab for each, over the form SingleProvider shows for it. */
 export default function MultipleProviders({
   allowedMethods,
   authProviders,
@@ -77,137 +42,28 @@ export default function MultipleProviders({
   confirmedEmail,
   onNextStep,
 }: MultipleProvidersProps) {
-  const [activeMethod, setActiveMethod] = useState<AuthMethod>(allowedMethods[0]);
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const { start: canScrollLeft, end: canScrollRight } = useScrollEdges(scrollRef);
-
   const { t } = useTranslation();
-  const tabs = allowedMethods.map((method) => getTabConfig(method, t));
-
-  const scrollBy = (direction: 'left' | 'right') => {
-    scrollRef.current?.scrollBy({ left: direction === 'left' ? -120 : 120, behavior: 'smooth' });
-  };
-
-  const arrowButtonStyle = (side: 'left' | 'right'): React.CSSProperties => ({
-    position: 'absolute',
-    top: 0,
-    bottom: 0,
-    [side]: 0,
-    zIndex: 1,
-    display: 'flex',
-    alignItems: 'center',
-    padding: '0 6px',
-    border: 'none',
-    cursor: 'pointer',
-    background:
-      side === 'left'
-        ? 'linear-gradient(to right, var(--olive-3) 55%, transparent)'
-        : 'linear-gradient(to left, var(--olive-3) 55%, transparent)',
-    borderRadius:
-      side === 'left'
-        ? 'var(--radius-2) 0 0 var(--radius-2)'
-        : '0 var(--radius-2) var(--radius-2) 0',
-    color: 'var(--slate-11)',
-  });
+  const [activeMethod, setActiveMethod] = useState<AuthMethod>(allowedMethods[0]);
 
   return (
-    <Box style={{ width: '100%', maxWidth: '440px' }}>
-      {/* ── Title ── */}
+    <>
       <AuthTitleSection />
-
-      {/* ── Tab strip ── */}
-      <Box style={{ position: 'relative', marginBottom: 'var(--space-5)' }}>
-        {canScrollLeft && (
-          <button type="button" onClick={() => scrollBy('left')} style={arrowButtonStyle('left')}>
-            <span className="material-icons-outlined" style={{ fontSize: 16 }}>
-              chevron_left
-            </span>
-          </button>
-        )}
-
-        <Flex
-          ref={scrollRef}
-          gap="1"
-          className="no-scrollbar"
-          style={{
-            padding: '4px',
-            backgroundColor: 'var(--olive-3)',
-            borderRadius: 'var(--radius-2)',
-            overflowX: 'auto',
-            flexWrap: 'nowrap',
-          }}
-        >
-          {tabs.map((tab) => {
-            const isActive = activeMethod === tab.method;
-            return (
-              <button
-                key={tab.method}
-                type="button"
-                className="touch-hit"
-                onClick={() => setActiveMethod(tab.method)}
-                style={{
-                  flexShrink: 0,
-                  flex: !canScrollLeft && !canScrollRight ? 1 : '0 0 auto',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '6px',
-                  padding: '6px 10px',
-                  borderRadius: 'var(--radius-1)',
-                  border: 'none',
-                  cursor: 'pointer',
-                  background: isActive ? 'var(--olive-1)' : 'transparent',
-                  color: isActive ? 'var(--slate-12)' : 'var(--slate-11)',
-                  transition: 'background 120ms ease, color 120ms ease',
-                  boxShadow: isActive ? '0 1px 3px var(--slate-a4)' : 'none',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {tab.iconType === 'image' ? (
-                  <img
-                    src={tab.icon}
-                    alt=""
-                    style={{ width: 14, height: 14, objectFit: 'contain', flexShrink: 0 }}
-                  />
-                ) : (
-                  <span
-                    className="material-icons-outlined"
-                    style={{ fontSize: 14, flexShrink: 0 }}
-                  >
-                    {tab.icon}
-                  </span>
-                )}
-                <Text
-                  size="1"
-                  weight={isActive ? 'medium' : 'regular'}
-                  style={{ color: 'inherit' }}
-                >
-                  {tab.label}
-                </Text>
-              </button>
-            );
-          })}
-        </Flex>
-
-        {canScrollRight && (
-          <button type="button" onClick={() => scrollBy('right')} style={arrowButtonStyle('right')}>
-            <span className="material-icons-outlined" style={{ fontSize: 16 }}>
-              chevron_right
-            </span>
-          </button>
-        )}
-      </Box>
-
-      {/* ── Active method form — remounts on tab switch to reset internal state ── */}
-      <SingleProvider
-        key={activeMethod}
-        method={activeMethod}
-        authProviders={authProviders}
-        onBack={onBack}
-        hideTitle
-        confirmedEmail={confirmedEmail}
-        onNextStep={onNextStep}
+      <AuthMethodTabs
+        tabs={allowedMethods.map((method) => methodTab(method, t))}
+        value={activeMethod}
+        onChange={setActiveMethod}
       />
-    </Box>
+      {/* Keyed: another method starts with an empty form. */}
+      <div key={activeMethod} className="enter-fade">
+        <SingleProvider
+          method={activeMethod}
+          authProviders={authProviders}
+          onBack={onBack}
+          hideTitle
+          confirmedEmail={confirmedEmail}
+          onNextStep={onNextStep}
+        />
+      </div>
+    </>
   );
 }

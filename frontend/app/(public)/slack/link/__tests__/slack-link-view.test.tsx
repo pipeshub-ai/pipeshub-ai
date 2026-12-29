@@ -45,20 +45,6 @@ vi.mock('react-i18next', () => ({
 
 vi.mock('@/app/components/ui/lottie-loader', () => ({ LottieLoader: () => null }));
 
-vi.mock('@/app/components/ui/loading-button', () => ({
-  LoadingButton: ({
-    children,
-    onClick,
-    loading,
-    disabled,
-  }: {
-    children: React.ReactNode;
-    onClick?: () => void;
-    loading?: boolean;
-    disabled?: boolean;
-  }) => React.createElement('button', { type: 'button', onClick, disabled: loading || disabled }, children),
-}));
-
 import { SlackLinkView } from '../slack-link-view';
 
 const renderView = () => render(React.createElement(Theme, null, React.createElement(SlackLinkView, null)));

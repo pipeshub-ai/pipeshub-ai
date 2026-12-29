@@ -4,27 +4,25 @@ import { LabsSkeleton } from '@/app/(main)/workspace/components/settings-skeleto
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
-import {
-  Box,
-  Flex,
-  Text,
-  Heading,
-  TextField,
-  IconButton,
-  Select,
-  Switch,
-  Badge,
-  Button,
-} from '@radix-ui/themes';
+import { Box, Flex, Select, Text, TextField } from '@radix-ui/themes';
+import { IconTile } from '@/app/components/ui/icon-tile';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
+import { Card } from '@/app/components/ui/card';
+import { Notice } from '@/app/components/ui/notice';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Fold } from '@/app/components/ui/fold';
 import { BetaBadge } from '@/app/components/ui/beta-badge';
 import {
   ConfirmationDialog,
+  SettingsPageHeader,
+  SettingsRow,
+  SettingsRowTextField,
   SettingsSaveBar,
   SettingsSection,
-  SettingsRow,
+  SwitchRow,
 } from '../components';
+import { LoadFailed } from '../components/load-failed';
 import { useToastStore } from '@/lib/store/toast-store';
 import { describeFailure, isUntoldFailure } from '@/lib/api/error-description';
 import { labsChanges, useLabsStore } from './store';
@@ -46,29 +44,6 @@ import { LabsExtras } from '@/config';
 // ========================================
 // Local Sub-components
 // ========================================
-
-/** Accent-tinted info callout used as a standalone banner */
-function InfoCallout({ children }: { children: React.ReactNode }) {
-  return (
-    <Flex
-      align="center"
-      gap="3"
-      style={{
-        backgroundColor: 'var(--accent-a2)',
-        border: '1px solid var(--olive-3)',
-        borderRadius: 'var(--radius-1)',
-        padding: '12px',
-      }}
-    >
-      <IconButton aria-hidden variant="soft" size="1" style={{ flexShrink: 0, cursor: 'default', background: 'var(--slate-a2)' }} tabIndex={-1}>
-        <MaterialIcon name="info" size={16} color="var(--accent-11)" />
-      </IconButton>
-      <Text size="1" style={{ color: 'var(--slate-11)', lineHeight: '16px' }}>
-        {children}
-      </Text>
-    </Flex>
-  );
-}
 
 function FeatureFlagRow({
   flag,
@@ -93,77 +68,55 @@ function FeatureFlagRow({
     ? t(flag.descriptionKey, { defaultValue: flag.description, description: flag.description })
     : flag.description;
   return (
-    <Flex
-      align="center"
-      justify="between"
-      data-testid={`labs-flag-${flag.key}`}
-      style={{ width: '100%', gap: 'var(--space-4)' }}
-    >
-      {/* minWidth 0 and a wrapping title: on a phone the badge and Reset otherwise pushed the switch off-screen. */}
-      <Box style={{ flex: 1, minWidth: 0 }}>
-        <Flex align="center" gap="2" wrap="wrap">
-          <Text
-            size="2"
-            weight="medium"
-            style={{ color: 'var(--slate-12)', display: 'block' }}
-          >
-            {label}
-          </Text>
-          {isBetaFlag(flag) ? <BetaBadge /> : null}
-          {changed ? (
-            <Badge color="amber" variant="soft" size="1" data-testid={`labs-changed-${flag.key}`}>
-              {t('workspace.labs.overrides.changed')}
-            </Badge>
-          ) : null}
-          {conflict ? (
-            <Badge color="red" variant="soft" size="1" data-testid={`labs-conflict-${flag.key}`}>
-              {t('workspace.labs.conflict.badge')}
-            </Badge>
-          ) : null}
-        </Flex>
-        {description && (
-          <Text
-            size="1"
-            style={{
-              color: 'var(--slate-11)',
-              display: 'block',
-              marginTop: 2,
-              lineHeight: '16px',
-              fontWeight: 300,
-            }}
-          >
-            {description}
-          </Text>
-        )}
-        {flag.unavailableReason ? (
-          <Text size="1" style={{ color: 'var(--slate-12)', display: 'block', marginTop: 2, lineHeight: '16px' }}>
-            {flag.unavailableReason}
-          </Text>
-        ) : null}
-      </Box>
-      <Flex align="center" justify="end" gap="3" wrap="wrap" style={{ flexShrink: 0, maxWidth: '50%' }}>
-        {changed && onReset ? (
-          <Button
-            variant="ghost"
-            size="1"
-            onClick={onReset}
-            aria-label={t('workspace.labs.overrides.resetLabel', { flag: label })}
-          >
-            {t('workspace.labs.overrides.reset', {
-              value: flag.defaultEnabled ? t('workspace.labs.overrides.on') : t('workspace.labs.overrides.off'),
-            })}
-          </Button>
-        ) : null}
-        <Switch
-          checked={checked}
-          onCheckedChange={onCheckedChange}
-          disabled={!!flag.unavailableReason}
-          aria-label={label}
-          style={{ cursor: flag.unavailableReason ? 'not-allowed' : 'pointer' }}
-          size="1"
-        />
-      </Flex>
-    </Flex>
+    <Box data-testid={`labs-flag-${flag.key}`}>
+      <SwitchRow
+        label={label}
+        badge={
+          <>
+            {isBetaFlag(flag) ? <BetaBadge /> : null}
+            {changed ? (
+              <Badge tone="warning" data-testid={`labs-changed-${flag.key}`}>
+                {t('workspace.labs.overrides.changed')}
+              </Badge>
+            ) : null}
+            {conflict ? (
+              <Badge tone="danger" data-testid={`labs-conflict-${flag.key}`}>
+                {t('workspace.labs.conflict.badge')}
+              </Badge>
+            ) : null}
+          </>
+        }
+        description={
+          (description || flag.unavailableReason) && (
+            <>
+              {description}
+              {flag.unavailableReason ? (
+                <Text as="div" size="1" style={{ color: 'var(--text-primary)' }}>
+                  {flag.unavailableReason}
+                </Text>
+              ) : null}
+            </>
+          )
+        }
+        actions={
+          changed && onReset ? (
+            <Button
+              intent="link"
+              size="sm"
+              onClick={onReset}
+              aria-label={t('workspace.labs.overrides.resetLabel', { flag: label })}
+            >
+              {t('workspace.labs.overrides.reset', {
+                value: flag.defaultEnabled ? t('workspace.labs.overrides.on') : t('workspace.labs.overrides.off'),
+              })}
+            </Button>
+          ) : null
+        }
+        checked={checked}
+        disabled={!!flag.unavailableReason}
+        onChange={onCheckedChange}
+      />
+    </Box>
   );
 }
 
@@ -176,114 +129,51 @@ function AdvancedFlagsAccordion({
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const [hovered, setHovered] = useState(false);
 
   return (
-    <Flex
-      direction="column"
-      style={{
-        width: '100%',
-        border: '1px solid var(--olive-4)',
-        borderRadius: 'var(--radius-2)',
-        backgroundColor: 'var(--olive-3)',
-        overflow: 'hidden',
-      }}
-    >
+    <Card padding="none" style={{ overflow: 'hidden' }}>
       <button
         type="button"
+        className="hover-row"
         onClick={() => setOpen((value) => !value)}
-        onMouseEnter={() => setHovered(true)}
-        onMouseLeave={() => setHovered(false)}
         aria-expanded={open}
         style={{
-          appearance: 'none',
-          margin: 0,
-          padding: '12px 14px',
-          border: 'none',
-          background: hovered || open ? 'var(--olive-4)' : 'transparent',
-          cursor: 'pointer',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 'var(--space-3)',
           width: '100%',
+          padding: 'var(--space-3)',
+          border: 'none',
+          font: 'inherit',
           textAlign: 'left',
         }}
       >
-        <Flex align="center" justify="between" gap="3">
-          <Flex align="center" gap="3" style={{ flex: 1, minWidth: 0 }}>
-            <Flex
-              align="center"
-              justify="center"
-              style={{
-                width: 28,
-                height: 28,
-                borderRadius: 'var(--radius-2)',
-                backgroundColor: 'var(--accent-a3)',
-                flexShrink: 0,
-              }}
-            >
-              <MaterialIcon name="tune" size={16} color="var(--accent-11)" />
-            </Flex>
-            <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
-              <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-                {t('workspace.labs.featureFlags.advancedTitle', 'Show advanced feature flags')}
-              </Text>
-              <Text size="1" style={{ color: 'var(--slate-11)', fontWeight: 300, lineHeight: '16px' }}>
-                {t(
-                  'workspace.labs.featureFlags.advancedSubtitle',
-                  'Internal flags that most workspaces can leave at their defaults.'
-                )}
-              </Text>
-            </Flex>
-          </Flex>
-          <MaterialIcon
-            name={open ? 'expand_less' : 'expand_more'}
-            size={20}
-            color="var(--slate-11)"
-            style={{ flexShrink: 0 }}
-          />
+        <IconTile icon="tune" />
+        <Flex direction="column" gap="1" flexGrow="1" minWidth="0">
+          <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
+            {t('workspace.labs.featureFlags.advancedTitle')}
+          </Text>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
+            {t('workspace.labs.featureFlags.advancedSubtitle')}
+          </Text>
         </Flex>
+        <MaterialIcon
+          name="expand_more"
+          size={20}
+          color="var(--text-secondary)"
+          style={{
+            flexShrink: 0,
+            transform: open ? 'rotate(180deg)' : undefined,
+            transition: 'transform var(--motion-control) var(--motion-ease)',
+          }}
+        />
       </button>
       <Fold open={open}>
-        <Flex
-          direction="column"
-          gap="5"
-          style={{
-            padding: 14,
-            borderTop: '1px solid var(--olive-4)',
-            backgroundColor: 'var(--olive-2)',
-          }}
-        >
+        <Flex direction="column" gap="5" p="3" style={{ borderTop: '1px solid var(--border-subtle)' }}>
           {flags.map(renderRow)}
         </Flex>
       </Fold>
-    </Flex>
-  );
-}
-
-/** Bottom info note (Platform Configuration) */
-function PlatformConfigNote() {
-  const { t } = useTranslation();
-  return (
-    <Flex
-      align="center"
-      gap="3"
-      style={{
-        backgroundColor: 'var(--accent-a2)',
-        border: '1px solid var(--olive-3)',
-        borderRadius: 'var(--radius-1)',
-        padding: 'var(--space-4)',
-      }}
-    >
-      <IconButton aria-hidden variant="soft" size="1" style={{ flexShrink: 0, cursor: 'default', background: 'var(--slate-a2)' }} tabIndex={-1}>
-        <MaterialIcon name="info" size={16} color="var(--accent-11)" />
-      </IconButton>
-      <Flex direction="column" gap="1">
-        <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-          {t('workspace.labs.title')}
-        </Text>
-        <Text size="1" style={{ color: 'var(--slate-11)', lineHeight: '16px', fontWeight: 300 }}>
-          {t('workspace.labs.subtitle')}
-        </Text>
-      </Flex>
-    </Flex>
+    </Card>
   );
 }
 
@@ -538,19 +428,24 @@ export default function LabsPage() {
     );
   }
 
+  const header = (
+    <SettingsPageHeader title={t('workspace.sidebar.nav.labs')} subtitle={t('workspace.labs.manageSubtitle')} />
+  );
+
   if (loadFailed) {
     return (
-      <Flex direction="column" align="center" justify="center" gap="3" style={{ height: '100%', width: '100%' }}>
-        <Text size="2" role="alert" style={{ color: 'var(--slate-11)' }}>
-          {t('workspace.labs.loadError')}
-        </Text>
-        <Button variant="soft" color="gray" onClick={() => {
-          setLoading(true);
-          setReloads((n) => n + 1);
-        }}>
-          {t('action.tryAgain')}
-        </Button>
-      </Flex>
+      <Box style={{ height: '100%', overflowY: 'auto' }}>
+        <SettingsPageContainer>
+          {header}
+          <LoadFailed
+            title={t('workspace.labs.loadError')}
+            onRetry={() => {
+              setLoading(true);
+              setReloads((n) => n + 1);
+            }}
+          />
+        </SettingsPageContainer>
+      </Box>
     );
   }
 
@@ -558,15 +453,7 @@ export default function LabsPage() {
     <Box style={{ height: '100%', overflowY: 'auto' }}>
       {/* Page content */}
       <SettingsPageContainer>
-        {/* Page header */}
-        <Box style={{ marginBottom: 'var(--space-6)' }}>
-          <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
-            {t('workspace.sidebar.nav.labs')}
-          </Heading>
-          <Text size="2" style={{ color: 'var(--slate-11)', marginTop: 'var(--space-1)', display: 'block' }}>
-            {t('workspace.labs.manageSubtitle')}
-          </Text>
-        </Box>
+        {header}
 
         {settingsError && !replacing && (
           <Box style={{ marginBottom: 'var(--space-5)' }}>
@@ -587,94 +474,62 @@ export default function LabsPage() {
         {(settingsError !== 'unreadable' || replacing) && (
           <>
             {conflicts.length > 0 ? (
-              <Box role="alert" data-testid="labs-conflict" style={{ marginBottom: 'var(--space-5)' }}>
-                <InfoCallout>{t('workspace.labs.conflict.message')}</InfoCallout>
-              </Box>
+              <Notice tone="warning" role="alert" data-testid="labs-conflict" mb="5">
+                {t('workspace.labs.conflict.message')}
+              </Notice>
             ) : null}
 
             {/* ── File Upload Limit Section ── */}
             <Box style={{ marginBottom: 'var(--space-5)' }}>
-              <Flex direction="column" gap="3">
-                <SettingsSection>
-                  <Flex align="center" justify="between" style={{ width: '100%' }}>
-                    {/* Label + description */}
-                    <Box style={{ flex: 1 }}>
-                      <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
-                        {t('workspace.labs.fileUploadLimit')}
-                      </Text>
-                      <Text size="1" style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, lineHeight: '16px', fontWeight: 300 }}>
-                        {t('workspace.labs.fileUploadLimitDescription')}
-                      </Text>
-                    </Box>
-                    {/* Input — fixed 158px, right-aligned */}
-                    <Flex direction="column" gap="1" style={{ width: 158, flexShrink: 0 }}>
-                      <TextField.Root
-                        type="number"
-                        placeholder={t('workspace.labs.fileUploadLimitPlaceholder')}
-                        value={form.fileSizeLimitMb === '' ? '' : String(form.fileSizeLimitMb)}
-                        onChange={handleFileSizeLimitChange}
-                        color={errors.fileSizeLimitMb ? 'red' : undefined}
-                        min={1}
-                        max={MAX_FILE_SIZE_LIMIT_MB}
-                      >
-                        <TextField.Slot side="right">
-                          <Flex
-                            align="center"
-                            justify="center"
-                            style={{
-                              backgroundColor: 'var(--accent-a3)',
-                              borderRadius: 'var(--radius-1)',
-                              padding: '2px 8px',
-                              height: 18,
-                            }}
-                          >
-                            <Text size="1" weight="medium" style={{ color: 'var(--accent-a11)' }}>
-                              {t('units.mb')}
-                            </Text>
-                          </Flex>
-                        </TextField.Slot>
-                      </TextField.Root>
-                      {errors.fileSizeLimitMb && (
-                        <Text size="1" style={{ color: 'var(--red-a11)' }}>
-                          {errors.fileSizeLimitMb}
+              <SettingsSection>
+                <SettingsRow
+                  label={t('workspace.labs.fileUploadLimit')}
+                  description={t('workspace.labs.fileUploadLimitDescription')}
+                >
+                  <Flex direction="column" gap="1">
+                    <SettingsRowTextField
+                      type="number"
+                      placeholder={t('workspace.labs.fileUploadLimitPlaceholder')}
+                      value={form.fileSizeLimitMb === '' ? '' : String(form.fileSizeLimitMb)}
+                      onChange={handleFileSizeLimitChange}
+                      color={errors.fileSizeLimitMb ? 'red' : undefined}
+                      min={1}
+                      max={MAX_FILE_SIZE_LIMIT_MB}
+                    >
+                      <TextField.Slot side="right">
+                        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
+                          {t('units.mb')}
                         </Text>
-                      )}
-                    </Flex>
+                      </TextField.Slot>
+                    </SettingsRowTextField>
+                    {errors.fileSizeLimitMb && (
+                      <Text size="1" role="alert" style={{ color: 'var(--red-11)' }}>
+                        {errors.fileSizeLimitMb}
+                      </Text>
+                    )}
                   </Flex>
-                    <InfoCallout>
-                  {t('workspace.labs.callout')}
-                </InfoCallout>
-                </SettingsSection>
-              </Flex>
+                </SettingsRow>
+                <Notice>{t('workspace.labs.callout')}</Notice>
+              </SettingsSection>
             </Box>
 
             {/* ── Response Language Section ── */}
             <Box data-testid="labs-response-language" style={{ marginBottom: 'var(--space-5)' }}>
               <SettingsSection>
-                <Flex align="center" justify="between" gap="4" style={{ width: '100%' }}>
-                  <Box style={{ flex: 1 }}>
-                    <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
-                      {t('workspace.labs.responseLanguage.title', 'Response language')}
-                    </Text>
-                    <Text size="1" style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, lineHeight: '16px', fontWeight: 300 }}>
-                      {t(
-                        'workspace.labs.responseLanguage.description',
-                        'Chat and the global agent answer in this language. Agents built in Agent Builder keep their own instructions.'
-                      )}
-                    </Text>
-                  </Box>
+                <SettingsRow
+                  label={t('workspace.labs.responseLanguage.title')}
+                  description={t('workspace.labs.responseLanguage.description')}
+                >
                   <Select.Root
                     value={form.responseLanguage || NO_LANGUAGE}
                     onValueChange={(value) => setResponseLanguage(value === NO_LANGUAGE ? '' : value)}
                   >
                     <Select.Trigger
-                      aria-label={t('workspace.labs.responseLanguage.title', 'Response language')}
-                      style={{ width: 220, flexShrink: 0 }}
+                      aria-label={t('workspace.labs.responseLanguage.title')}
+                      style={{ width: '100%' }}
                     />
                     <Select.Content>
-                      <Select.Item value={NO_LANGUAGE}>
-                        {t('workspace.labs.responseLanguage.default', 'Match the question (default)')}
-                      </Select.Item>
+                      <Select.Item value={NO_LANGUAGE}>{t('workspace.labs.responseLanguage.default')}</Select.Item>
                       {form.responseLanguage &&
                         !RESPONSE_LANGUAGES.some((language) => language.value === form.responseLanguage) && (
                           <Select.Item value={form.responseLanguage}>{form.responseLanguage}</Select.Item>
@@ -686,7 +541,7 @@ export default function LabsPage() {
                       ))}
                     </Select.Content>
                   </Select.Root>
-                </Flex>
+                </SettingsRow>
               </SettingsSection>
             </Box>
 
@@ -727,7 +582,7 @@ export default function LabsPage() {
         )}
 
         {/* ── Platform Configuration note ── */}
-        <PlatformConfigNote />
+        <Notice title={t('workspace.labs.title')}>{t('workspace.labs.subtitle')}</Notice>
       </SettingsPageContainer>
 
       {/* ── Discard Confirmation Dialog ── */}

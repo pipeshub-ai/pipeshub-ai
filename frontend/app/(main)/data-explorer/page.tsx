@@ -31,7 +31,7 @@ export default function DataExplorerPage() {
       <Flex align="center" justify="center" style={{ height: '100%', padding: 'var(--space-5)' }}>
         <EmptyState
           variant="panel"
-          icon={<MaterialIcon name="account_tree" size={40} color="var(--gray-11)" />}
+          icon={<MaterialIcon name="account_tree" size={40} color="var(--text-secondary)" />}
           title={t(enabled ? 'dataExplorer.gate.adminTitle' : 'dataExplorer.gate.offTitle')}
           description={t(enabled ? 'dataExplorer.gate.adminBody' : 'dataExplorer.gate.offBody')}
         />

@@ -2,8 +2,10 @@
 
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Button, Flex, IconButton, Text, TextField } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Flex, Text, TextField } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Badge } from '@/app/components/ui/badge';
+import { IconButton } from '@/app/components/ui/icon-button';
 import type { DirectoryOption } from '../approvals/types';
 import { failureText } from '../ai-accounts/failure-text';
 
@@ -50,7 +52,7 @@ export function DirectoryPicker({
           }}
           style={{ flex: '1 1 16rem', minWidth: 0 }}
         />
-        <Button type="button" variant="soft" onClick={() => void run()}>
+        <Button intent="accent" type="button" onClick={() => void run()}>
           {t('approvals.policy.search')}
         </Button>
       </Flex>
@@ -60,7 +62,7 @@ export function DirectoryPicker({
         </Text>
       )}
       {results !== null && shown.length === 0 && failed === null && (
-        <Text size="1" style={{ color: 'var(--slate-11)' }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
           {t('approvals.policy.noResults')}
         </Text>
       )}
@@ -68,16 +70,16 @@ export function DirectoryPicker({
         <Flex gap="2" wrap="wrap" role="list" aria-label={t('approvals.policy.results', { label })}>
           {shown.map((option) => (
             <Button
+              intent="secondary"
+              size="sm"
+              icon="add"
               key={option.id}
               type="button"
-              size="1"
-              variant="outline"
               role="listitem"
               aria-label={t('approvals.policy.addNamed', { name: option.name })}
               onClick={() => onPick(option)}
               style={{ maxWidth: '100%', height: 'auto', minHeight: 32, whiteSpace: 'normal', overflowWrap: 'anywhere', textAlign: 'start' }}
             >
-              <MaterialIcon name="add" size={14} />
               {option.name}
               {option.detail ? ` · ${option.detail}` : ''}
             </Button>
@@ -102,7 +104,7 @@ export function DirectoryChips({
   const { t } = useTranslation();
   if (ids.length === 0) {
     return (
-      <Text size="2" style={{ color: 'var(--slate-11)' }}>
+      <Text size="2" style={{ color: 'var(--text-secondary)' }}>
         {t('approvals.policy.none')}
       </Text>
     );
@@ -110,17 +112,15 @@ export function DirectoryChips({
   return (
     <Flex gap="2" wrap="wrap" role="list" aria-label={label}>
       {ids.map((id) => (
-        <Badge key={id} size="2" variant="soft" role="listitem">
+        <Badge tone="accent" size="md" key={id} role="listitem">
           {names[id] ?? id}
           <IconButton
+            intent="link"
+            icon="close"
             type="button"
-            size="1"
-            variant="ghost"
             aria-label={t('approvals.policy.removeNamed', { name: names[id] ?? id })}
             onClick={() => onRemove(id)}
-          >
-            <MaterialIcon name="close" size={12} />
-          </IconButton>
+           />
         </Badge>
       ))}
     </Flex>

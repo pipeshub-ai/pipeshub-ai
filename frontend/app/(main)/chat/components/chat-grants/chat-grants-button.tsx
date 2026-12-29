@@ -1,6 +1,7 @@
 'use client';
 
-import { Box, Flex, IconButton, Popover, Text, Tooltip } from '@radix-ui/themes';
+import { Box, Flex, Popover, Text, Tooltip } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { MobileBottomSheet } from '@/app/components/ui/mobile-bottom-sheet';
@@ -30,19 +31,18 @@ export function ChatGrantsButton({ isMobile }: { isMobile: boolean }) {
 
   const trigger = (
     <IconButton
+      intent={open ? 'secondary' : 'quiet'}
+      size="md"
       id={CHAT_GRANTS_BUTTON_ID}
       data-testid="chat-grants-button"
-      size="2"
-      variant={open ? 'soft' : 'ghost'}
-      color="gray"
       aria-label={title}
       aria-haspopup="dialog"
       aria-expanded={open}
       {...(open ? { 'aria-controls': CHAT_GRANTS_PANEL_ID } : {})}
       onClick={isMobile ? () => setOpen(!open) : undefined}
-      style={{ margin: 0, ...touchTarget(isMobile) }}
+      style={{ ...touchTarget(isMobile) }}
     >
-      <MaterialIcon name="verified_user" size={18} color="var(--gray-11)" />
+      <MaterialIcon name="verified_user" size={18} color="var(--text-secondary)" />
     </IconButton>
   );
 
@@ -81,7 +81,7 @@ export function ChatGrantsButton({ isMobile }: { isMobile: boolean }) {
         style={{ width: overlayWidth(380), padding: 'var(--space-3) var(--space-4)' }}
       >
         <Flex direction="column" gap="2">
-          <Text as="div" size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+          <Text as="div" size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
             {title}
           </Text>
           <Box style={{ maxHeight: '50vh', overflowY: 'auto' }} className="no-scrollbar">

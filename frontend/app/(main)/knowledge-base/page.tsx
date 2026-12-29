@@ -5,7 +5,7 @@ import type { KbPreviewOptions } from './utils/kb-table-item-actions';
 import React, { useEffect, useCallback, useState, useMemo, useRef, Suspense, useReducer } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams, useRouter } from 'next/navigation';
-import { Box, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import {
   // Legacy components (for collections mode)
@@ -3643,7 +3643,7 @@ function KnowledgeBasePageContent() {
                 value={isAllRecordsMode ? allRecordsSearchQuery : searchQuery}
                 onChange={handleSearchChange}
                 onClose={handleSearchClose}
-                placeholder="eg: Sales Docs"
+                minLength={2}
               />
             )}
 
@@ -3797,10 +3797,10 @@ function KnowledgeBasePageContent() {
                 bottom: 'var(--space-9)',
                 left: '50%',
                 transform: 'translateX(-50%)',
-                zIndex: 20,
+                zIndex: 'var(--z-float)',
                 pointerEvents: 'none',
                 // Comes back after the selection tray has slid away, instead of under it
-                animation: 'side-panel-fade-in var(--motion-control) var(--motion-ease) 120ms backwards',
+                animation: 'side-panel-fade-in var(--motion-control) var(--motion-ease) var(--motion-micro) backwards',
               }}
             >
               <ChatWidgetWrapper

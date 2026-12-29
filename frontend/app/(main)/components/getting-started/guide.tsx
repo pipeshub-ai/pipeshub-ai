@@ -4,8 +4,8 @@ import { createPortal } from 'react-dom';
 import { useEffect, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
-import { Box, Flex, IconButton, Text, Theme } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Box, Flex, Text, Theme } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useUserStore } from '@/lib/store/user-store';
 import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { gettingStartedExtraSteps } from '@/config';
@@ -155,9 +155,10 @@ export function GettingStartedGuide() {
     // The page's strongest gray, so it stands out from the page in light and dark alike.
     <Box
       role="status"
+      className="enter"
       style={{
         position: 'fixed',
-        zIndex: inDrawer ? DRAWER_BUBBLE_Z : 150,
+        zIndex: inDrawer ? DRAWER_BUBBLE_Z : 'var(--z-panel)',
         width: WIDTH,
         left,
         // A tall target leaves no room under it: stay on screen.
@@ -168,7 +169,8 @@ export function GettingStartedGuide() {
             : { top: Math.min(rect.bottom + GAP, window.innerHeight - 120) }),
         padding: 'var(--space-2) var(--space-3)',
         borderRadius: 'var(--radius-2)',
-        background: 'var(--gray-12)',
+        background: 'var(--text-primary)',
+        color: 'var(--color-panel-solid)',
         boxShadow: 'var(--shadow-5)',
       }}
     >
@@ -181,7 +183,6 @@ export function GettingStartedGuide() {
             flex: 1,
             margin: 0,
             whiteSpace: 'pre-line',
-            color: 'var(--gray-1)',
           }}
         >
           <span aria-hidden>
@@ -202,14 +203,11 @@ export function GettingStartedGuide() {
         </Text>
         {!inDialog && (
           <IconButton
-            variant="ghost"
-            color="gray"
-            size="1"
             aria-label={t('gettingStarted.dismiss')}
+            icon="close"
             onClick={() => setGuide(null)}
-          >
-            <MaterialIcon name="close" size={14} color="var(--gray-1)" />
-          </IconButton>
+            style={{ color: 'inherit' }}
+          />
         )}
       </Flex>
       {/* The line to what it is about. */}
@@ -222,7 +220,7 @@ export function GettingStartedGuide() {
                 top: 20,
                 width: GAP,
                 height: 2,
-                background: 'var(--gray-12)',
+                background: 'var(--text-primary)',
                 ...(side === 'left' ? { left: '100%' } : { right: '100%' }),
               }
             : {
@@ -230,7 +228,7 @@ export function GettingStartedGuide() {
                 left: rect.left + rect.width / 2 - left,
                 width: 2,
                 height: GAP,
-                background: 'var(--gray-12)',
+                background: 'var(--text-primary)',
                 ...(above ? { top: '100%' } : { bottom: '100%' }),
               }
         }

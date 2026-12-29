@@ -2,18 +2,18 @@
 
 import React, { useMemo, useState, useRef, useEffect } from 'react';
 import { Flex, Box, Text, Tooltip } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Button } from '@/app/components/ui/button';
+import { pressable } from '@/app/components/ui/pressable';
 import { Fold } from '@/app/components/ui/fold';
 import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
 import {
   SECTION_HEADER_PADDING,
   ELEMENT_HEIGHT,
-  HOVER_BACKGROUND,
 } from '@/app/components/sidebar';
 import { appSectionKey } from '../utils/fetch-app-direct-children';
 
 export { appSectionKey };
-import { FolderTreeItem } from './section-element';
+import { FolderTreeItem, TreeChevron } from './section-element';
 import { FolderIcon } from '@/app/components/ui';
 import { isKbCollectionsHubApp, mapConnectorType } from '../utils/all-records-transformer';
 import { useTranslation } from 'react-i18next';
@@ -151,7 +151,6 @@ export function AppSection({
     Boolean(appChildListHasMore && onLoadMoreAppChildren && !showOverflowMore);
 
   const showChevron = app.hasChildren === true;
-  const [headerHovered, setHeaderHovered] = useState(false);
   const [isNameTruncated, setIsNameTruncated] = useState(false);
   const nameRef = useRef<HTMLSpanElement>(null);
   const hasChildContent =
@@ -179,86 +178,32 @@ export function AppSection({
       <Flex
         align="center"
         gap="2"
+        className="sidebar-row-hoverable"
         style={{
           height: `${ELEMENT_HEIGHT}px`,
           padding: SECTION_HEADER_PADDING,
           marginBottom: isExpanded ? KB_SECTION_HEADER_MARGIN_BOTTOM : 0,
           borderRadius: 'var(--radius-2)',
-          backgroundColor: headerHovered ? HOVER_BACKGROUND : 'transparent',
           boxSizing: 'border-box',
         }}
-        onMouseEnter={() => setHeaderHovered(true)}
-        onMouseLeave={() => setHeaderHovered(false)}
       >
-        {showChevron ? (
-          <Box
-            role="button"
-            tabIndex={0}
-            aria-expanded={isExpanded}
-            onClick={(e) => {
-              e.stopPropagation();
-              onChevronClick?.();
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                e.stopPropagation();
-                onChevronClick?.();
-              }
-            }}
-            style={{
-              width: '16px',
-              height: '16px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: 'pointer',
-              flexShrink: 0,
-            }}
-          >
-            {isLoading ? (
-              <MaterialIcon
-                name="refresh"
-                size={16}
-                color="var(--slate-11)"
-                style={{ animation: 'spin 1s linear infinite' }}
-              />
-            ) : (
-              <MaterialIcon
-                name={isExpanded ? 'expand_more' : 'chevron_right'}
-                size={16}
-                color="var(--slate-11)"
-              />
-            )}
-          </Box>
-        ) : (
-          <Box
-            aria-hidden
-            style={{
-              width: '16px',
-              height: '16px',
-              flexShrink: 0,
-            }}
-          />
-        )}
+        <TreeChevron
+          name={app.name}
+          open={isExpanded}
+          loading={isLoading}
+          onToggle={showChevron ? () => onChevronClick?.() : undefined}
+        />
         <Flex
           align="center"
           gap="1"
-          role="button"
-          tabIndex={0}
-          onClick={() => onAppSelect?.()}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              onAppSelect?.();
-            }
-          }}
-          style={{ flex: 1, minWidth: 0, cursor: 'pointer' }}
+          className="focus-ring-inset"
+          {...pressable(() => onAppSelect?.())}
+          style={{ flex: 1, minWidth: 0, height: '100%', cursor: 'pointer', borderRadius: 'var(--radius-1)' }}
         >
           {isKbApp ? (
             <FolderIcon variant="default" size={16} color="var(--emerald-11)" style={{ flexShrink: 0 }} />
           ) : (
-            <ConnectorIcon type={connectorType} size={16} color="var(--slate-11)" style={{ flexShrink: 0 }} />
+            <ConnectorIcon type={connectorType} size={16} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
           )}
           <Box style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
             <Tooltip
@@ -272,7 +217,7 @@ export function AppSection({
                 weight="medium"
                 style={{
                   display: 'block',
-                  color: 'var(--slate-11)',
+                  color: 'var(--text-secondary)',
                   whiteSpace: 'nowrap',
                   textAlign: 'left',
                   overflow: 'hidden',
@@ -286,18 +231,12 @@ export function AppSection({
           </Box>
           {isSyncing ? (
             <Tooltip content={t('workspace.connectors.instanceStatus.sync.syncing')} delayDuration={200}>
-              <Box
+              <span
                 role="img"
                 aria-label={t('workspace.connectors.instanceStatus.sync.syncing')}
-                style={{
-                  width: 6,
-                  height: 6,
-                  marginRight: 'var(--space-1)',
-                  borderRadius: '50%',
-                  backgroundColor: 'var(--accent-9)',
-                  flexShrink: 0,
-                  animation: 'shimmer-pulse 1.6s ease-in-out infinite',
-                }}
+                className="sidebar-activity-dot"
+                data-live=""
+                style={{ marginRight: 'var(--space-1)' }}
               />
             </Tooltip>
           ) : null}
@@ -385,29 +324,9 @@ export function AppSection({
 
 function MoreButton({ onClick }: { onClick?: () => void }) {
   const { t } = useTranslation();
-  const [isHovered, setIsHovered] = useState(false);
-
   return (
-    <Flex
-      align="center"
-      gap="2"
-      role="button"
-      tabIndex={0}
-      onClick={onClick}
-      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') onClick?.(); }}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      style={{
-        height: `${ELEMENT_HEIGHT}px`,
-        padding: '0 12px',
-        borderRadius: 'var(--radius-1)',
-        backgroundColor: isHovered ? 'var(--olive-3)' : 'transparent',
-        cursor: 'pointer',
-        userSelect: 'none',
-      }}
-    >
-      <MaterialIcon name="more_horiz" size={16} color="var(--slate-11)" />
-      <Text size="2" style={{ color: 'var(--slate-11)' }}>{t('sidebar.more')}</Text>
-    </Flex>
+    <Button intent="quiet" size="sm" icon="more_horiz" type="button" onClick={onClick} style={{ alignSelf: 'flex-start' }}>
+      {t('sidebar.more')}
+    </Button>
   );
 }

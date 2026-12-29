@@ -2,7 +2,8 @@
 
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 
 /**
@@ -41,15 +42,15 @@ export function ConflictNotice({
     >
       <Flex align="start" gap="2">
         <MaterialIcon name="warning_amber" size={16} color="var(--amber-11)" />
-        <Text size="2" style={{ color: 'var(--slate-12)' }}>
+        <Text size="2" style={{ color: 'var(--text-primary)' }}>
           {t('controlPlane.conflict.message')}
         </Text>
       </Flex>
       <Flex gap="2" justify="end" wrap="wrap">
-        <Button type="button" size="1" variant="soft" disabled={busy} onClick={() => void run(onReapply)()}>
+        <Button intent="accent" size="sm" type="button" disabled={busy} onClick={() => void run(onReapply)()}>
           {t('controlPlane.conflict.reapply')}
         </Button>
-        <Button type="button" size="1" variant="soft" color="gray" disabled={busy} onClick={() => void run(onDiscard)()}>
+        <Button intent="secondary" size="sm" type="button" disabled={busy} onClick={() => void run(onDiscard)()}>
           {t('controlPlane.conflict.discard')}
         </Button>
       </Flex>

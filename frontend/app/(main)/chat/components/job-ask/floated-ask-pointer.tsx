@@ -1,9 +1,9 @@
 'use client';
 
-import { Button, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { useJobAskFloat } from './job-asks';
 
 /**
@@ -13,19 +13,16 @@ import { useJobAskFloat } from './job-asks';
  */
 export function FloatedAskPointer({ askKey }: { askKey: string }) {
   const { t } = useTranslation();
-  const isMobile = useIsMobile();
   return (
     <Flex align="center" gap="2" wrap="wrap" data-testid="job-ask-pointer" data-ask-key={askKey} style={{ marginTop: 'var(--space-1)' }}>
       <MaterialIcon name="pan_tool" size={14} color="var(--amber-11)" />
-      <Text size="1" style={{ color: 'var(--slate-11)' }}>
+      <Text size="1" style={{ color: 'var(--text-secondary)' }}>
         {t('jobAsk.pointer')}
       </Text>
       <Button
-        size="1"
-        variant="ghost"
-        color="gray"
+        intent="quiet"
+        size="sm"
         onClick={() => useJobAskFloat.getState().show(askKey)}
-        style={isMobile ? { minHeight: 44, minWidth: 44 } : undefined}
       >
         {t('jobAsk.showIt')}
       </Button>

@@ -34,7 +34,7 @@ function withAppMark(icon: ReactNode, connector: string | null | undefined, size
           width: badge,
           height: badge,
           borderRadius: 999,
-          background: 'var(--olive-1)',
+          background: 'var(--surface-raised)',
           boxShadow: '0 0 0 1px var(--olive-3)',
           display: 'inline-flex',
           alignItems: 'center',
@@ -99,7 +99,7 @@ export function KbNodeNameIcon({
         <MaterialIcon
           name="extension"
           size={size}
-          color={isSelected ? 'var(--accent-11)' : 'var(--slate-11)'}
+          color={isSelected ? 'var(--accent-11)' : 'var(--text-secondary)'}
         />
       );
     }
@@ -118,7 +118,7 @@ export function KbNodeNameIcon({
   // show a muted document icon so they read as distinct from real synced records.
   if (isPlaceholder) {
     return withAppMark(
-      <MaterialIcon name="description" size={size} color="var(--slate-11)" />,
+      <MaterialIcon name="description" size={size} color="var(--text-secondary)" />,
       connector,
       size,
     );

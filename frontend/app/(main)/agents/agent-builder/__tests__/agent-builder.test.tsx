@@ -331,14 +331,14 @@ describe('building a new agent', () => {
     const kbNode = canvasNode('Sales playbook') as HTMLElement;
 
     fireEvent.click(within(kbNode).getByRole('button', { name: 'Remove node' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Remove node?' });
+    const dialog = await screen.findByRole('alertdialog', { name: 'Remove node?' });
     expect(within(dialog).getByText('Remove Sales playbook and its connections?')).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(canvasNode('Sales playbook')).toBeTruthy();
 
     fireEvent.click(within(kbNode).getByRole('button', { name: 'Remove node' }));
-    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Remove' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove' }));
     await waitFor(() => expect(canvasNode('Sales playbook')).toBeNull());
   });
 
@@ -356,12 +356,12 @@ describe('building a new agent', () => {
     press();
     await act(() => new Promise<void>((r) => setTimeout(r, 20)));
     expect(document.querySelector('[data-id="agent-core-1"]')).toBeTruthy();
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
 
     fireEvent.click(canvasNode('Sales playbook') as HTMLElement);
     await waitFor(() => expect(canvasNode('Sales playbook')?.classList.contains('selected')).toBe(true));
     press();
-    const dialog = await screen.findByRole('dialog', { name: 'Remove node?' });
+    const dialog = await screen.findByRole('alertdialog', { name: 'Remove node?' });
     expect(within(dialog).getByText('Remove Sales playbook and its connections?')).toBeTruthy();
     expect(canvasNode('Sales playbook')).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));

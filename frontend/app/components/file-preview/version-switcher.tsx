@@ -1,6 +1,8 @@
 'use client';
 
-import { Badge, Button, DropdownMenu } from '@radix-ui/themes';
+import { DropdownMenu } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 
 interface VersionSwitcherProps {
@@ -25,23 +27,21 @@ export function VersionSwitcher({
   onVersionChange,
   isSwitching = false,
 }: VersionSwitcherProps) {
-  if (latestVersion <= 1) return <Badge aria-label={`Version ${version}`}>v{version}</Badge>;
+  if (latestVersion <= 1) return <Badge tone="accent" aria-label={`Version ${version}`}>v{version}</Badge>;
 
   return (
     <DropdownMenu.Root>
       <DropdownMenu.Trigger>
         <Button
+          intent="accent"
+          size="sm"
+          iconEnd="expand_more"
           type="button"
-          size="1"
-          variant="soft"
-          className="touch-hit"
           loading={isSwitching}
           aria-label={`Version ${version}, switch version`}
           title="Switch version"
-          style={{ flexShrink: 0 }}
         >
           v{version}
-          <MaterialIcon name="expand_more" size={14} />
         </Button>
       </DropdownMenu.Trigger>
       <DropdownMenu.Content align="end">

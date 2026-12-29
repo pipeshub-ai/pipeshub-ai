@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { Badge, Button, Flex, Select, Text, TextField } from '@radix-ui/themes';
+import { Flex, Select, Text, TextField } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { WorkspaceRightPanel } from '@/app/(main)/workspace/components/workspace-right-panel';
 import type { AiModeOverrides } from '../../ai-mode-types';
@@ -73,7 +75,7 @@ export function ModeAdvancedDrawer({ open, mode, specs, storedOverrides, custom,
       <Flex direction="column" gap="4">
         <Flex align="center" gap="2" wrap="wrap">
           <Text size="2">{t('workspace.aiModels.aiMode.drawer.intro', { mode: aiModeName(t, mode) })}</Text>
-          {showCustom ? <Badge color="amber" variant="soft">{t('workspace.aiModels.aiMode.custom')}</Badge> : null}
+          {showCustom ? <Badge tone="warning">{t('workspace.aiModels.aiMode.custom')}</Badge> : null}
         </Flex>
         <Text size="1" color="gray">{t('workspace.aiModels.aiMode.propagation')}</Text>
 
@@ -93,15 +95,14 @@ export function ModeAdvancedDrawer({ open, mode, specs, storedOverrides, custom,
                 <Flex align="center" gap="2">
                   <Text size="2" weight="medium">{label}</Text>
                   <AiModeRawId term={labelTerm} />
-                  <Badge size="1" color="gray" variant="soft">{liveness.text}</Badge>
+                  <Badge>{liveness.text}</Badge>
                   <AiModeRawId term={liveness} />
                 </Flex>
                 {isSet ? (
                   <Button
+                    intent="quiet"
+                    size="sm"
                     type="button"
-                    size="1"
-                    variant="ghost"
-                    color="gray"
                     onClick={() => {
                       set(spec.key, undefined);
                       setIntText((current) => ({ ...current, [spec.key]: '' }));

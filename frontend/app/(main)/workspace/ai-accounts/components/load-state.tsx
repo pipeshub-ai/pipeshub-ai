@@ -2,8 +2,9 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Flex, Text } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Notice } from '@/app/components/ui/notice';
 import type { AccountsError } from '../types';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
@@ -52,27 +53,27 @@ export function LoadState<T>({
     // The server's own reason first (these calls are quiet, so nothing else shows it), else the section's copy.
     const { message, requestId } = load.error;
     return (
-      <Flex direction="column" gap="2" align="start" role="alert">
-        <Flex align="center" gap="2">
-          <MaterialIcon name="error_outline" size={16} color="var(--red-11)" />
-          <Text size="2" style={{ color: 'var(--slate-12)' }}>
-            {message || t(key)}
-          </Text>
-        </Flex>
+      <Notice
+        tone="danger"
+        role="alert"
+        action={
+          load.error.kind !== 'forbidden' && (
+            <Button intent="secondary" size="sm" type="button" onClick={onRetry}>
+              {t('aiAccounts.common.tryAgain')}
+            </Button>
+          )
+        }
+      >
+        {message || t(key)}
         {requestId && (
-          <Text size="1" data-testid="load-error-reference" style={{ color: 'var(--slate-11)' }}>
+          <Text as="p" size="1" mt="1" data-testid="load-error-reference">
             {t('aiAccounts.common.reference', { id: requestId })}
           </Text>
         )}
-        {load.error.kind !== 'forbidden' && (
-          <Button type="button" size="1" variant="soft" color="gray" onClick={onRetry}>
-            {t('aiAccounts.common.tryAgain')}
-          </Button>
-        )}
-      </Flex>
+      </Notice>
     );
   }
-  return <>{children(load.data)}</>;
+  return <div className="enter-fade">{children(load.data)}</div>;
 }
 
 /** A date as the reader's locale writes it. */

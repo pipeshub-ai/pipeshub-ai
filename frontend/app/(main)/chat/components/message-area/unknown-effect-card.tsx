@@ -2,7 +2,10 @@
 
 import React from 'react';
 import NextLink from 'next/link';
-import { Badge, Button, Card, Flex, Link, Text } from '@radix-ui/themes';
+import { Flex, Link, Text } from '@radix-ui/themes';
+import { Card } from '@/app/components/ui/card';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
@@ -43,13 +46,13 @@ export function UnknownEffectCard({ effect, onDecide }: UnknownEffectCardProps) 
   const whyId = `unknown-effect-${effect.childRunId ?? 'run'}-${effect.interactionId}-why`;
   const outcome =
     effect.status === 'answered'
-      ? { color: 'green' as const, label: t('unknownEffectCard.markedDone') }
+      ? { tone: 'success' as const, label: t('unknownEffectCard.markedDone') }
       : effect.status === 'denied'
-        ? { color: 'gray' as const, label: t('unknownEffectCard.markedNotDone') }
+        ? { tone: 'neutral' as const, label: t('unknownEffectCard.markedNotDone') }
         : effect.status === 'approved'
-          ? { color: 'green' as const, label: t('unknownEffectCard.retried') }
+          ? { tone: 'success' as const, label: t('unknownEffectCard.retried') }
           : effect.status === 'expired' || effect.status === 'closed'
-            ? { color: 'gray' as const, label: t('unknownEffectCard.closed') }
+            ? { tone: 'neutral' as const, label: t('unknownEffectCard.closed') }
             : null;
 
   return (
@@ -69,7 +72,7 @@ export function UnknownEffectCard({ effect, onDecide }: UnknownEffectCardProps) 
             <MarkedText text={app ? t('unknownEffectCard.titleIn', { action, app }) : t('unknownEffectCard.title', { action })} />
           </Text>
           {outcome ? (
-            <Badge color={outcome.color} variant="soft">
+            <Badge tone={outcome.tone}>
               {outcome.label}
             </Badge>
           ) : null}
@@ -96,8 +99,7 @@ export function UnknownEffectCard({ effect, onDecide }: UnknownEffectCardProps) 
               </Link>
             ) : null}
             <Button
-              variant="soft"
-              color="gray"
+              intent="secondary"
               disabled={sending}
               onClick={() => onDecide?.('denied')}
               aria-label={t('unknownEffectCard.notDoneLabel', { action })}

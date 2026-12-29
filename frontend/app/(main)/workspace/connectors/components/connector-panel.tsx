@@ -3,7 +3,8 @@
 import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
-import { Flex, Tabs, Box, Button, Text } from '@radix-ui/themes';
+import { Flex, Tabs, Box, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import React, { useEffect, useCallback, useRef, useState } from 'react';
 import { ConnectorIcon, MaterialIcon } from '@/app/components/ui';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
@@ -1090,16 +1091,15 @@ export function ConnectorPanel() {
 
   const headerActions = documentationUrl ? (
     <Button
-      variant="outline"
-      color="gray"
-      size="1"
+      intent="secondary"
+      size="sm"
       aria-label={t('workspace.actions.documentation')}
       onClick={() => {
         window.open(documentationUrl, '_blank', 'noopener,noreferrer');
       }}
-      style={{ cursor: 'pointer', gap: 'var(--space-1)' }}
+      style={{ gap: 'var(--space-1)' }}
     >
-      <MaterialIcon name="open_in_new" size={14} color="var(--gray-11)" />
+      <MaterialIcon name="open_in_new" size={14} color="var(--text-secondary)" />
       <Text size="1">{t('workspace.actions.documentation')}</Text>
     </Button>
   ) : null;
@@ -1178,7 +1178,7 @@ export function ConnectorPanel() {
           >
             <AnimatedTabsList
               style={{
-                borderBottom: '1px solid var(--gray-a6)',
+                borderBottom: '1px solid var(--border-default)',
                 // Stays in view while the panel body scrolls. The body has padding, so reach up over it
                 // (margin) and give it back inside the bar (padding). Solid, so rows scrolling under it do not show through.
                 justifyContent: 'center',
@@ -1188,7 +1188,7 @@ export function ConnectorPanel() {
                 // Same on the sides, so the bar spans the panel edge to edge
                 margin: 'calc(-1 * var(--space-4)) calc(-1 * var(--space-4)) 0',
                 padding: 'var(--space-4) var(--space-4) 0',
-                background: 'var(--olive-2)',
+                background: 'var(--surface-subtle)',
               }}
             >
               <Tabs.Trigger value="authenticate">

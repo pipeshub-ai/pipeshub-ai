@@ -2,8 +2,8 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, Avatar, IconButton, DropdownMenu } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Flex, Avatar, DropdownMenu } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { IconMenuItem } from '@/app/components/ui/icon-menu-item';
 
 export interface AvatarUploadWidgetProps {
@@ -55,17 +55,7 @@ export function AvatarUploadWidget({
       {showDropdown ? (
         <DropdownMenu.Root>
           <DropdownMenu.Trigger>
-            <IconButton
-              variant="soft"
-              color="gray"
-              size="2"
-              className="touch-hit"
-              disabled={uploading}
-              aria-label={triggerAriaLabel}
-              style={{ cursor: uploading ? 'wait' : 'pointer' }}
-            >
-              <MaterialIcon name="edit" size={16} color="var(--gray-11)" />
-            </IconButton>
+            <IconButton intent="secondary" size="md" icon="edit" disabled={uploading} aria-label={triggerAriaLabel} />
           </DropdownMenu.Trigger>
           <DropdownMenu.Content align="end" sideOffset={4}>
             <IconMenuItem icon="upload" onClick={onEditClick}>
@@ -78,17 +68,13 @@ export function AvatarUploadWidget({
         </DropdownMenu.Root>
       ) : (
         <IconButton
-          variant="soft"
-          color="gray"
-          size="2"
-          className="touch-hit"
+          intent="secondary"
+          size="md"
+          icon="edit"
           onClick={onEditClick}
           disabled={uploading}
           aria-label={triggerAriaLabel}
-          style={{ cursor: uploading ? 'wait' : 'pointer' }}
-        >
-          <MaterialIcon name="edit" size={16} color="var(--gray-11)" />
-        </IconButton>
+        />
       )}
     </Flex>
   );

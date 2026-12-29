@@ -1,7 +1,8 @@
 'use client';
 
 import React from 'react';
-import { Box, Button, Flex, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 
 interface RunErrorCardProps {
@@ -74,15 +75,14 @@ export function RunErrorCard({
       </Flex>
       {onRetry && retryLabel ? (
         <Button
-          size="1"
-          variant="soft"
-          color={isError ? 'red' : 'gray'}
+          intent={isError ? 'dangerQuiet' : 'secondary'}
+          size="sm"
+          icon="refresh"
           data-testid={retryTestId}
           disabled={retryDisabled}
           onClick={onRetry}
-          style={{ flexShrink: 0, cursor: 'pointer', alignSelf: 'center' }}
+          style={{ alignSelf: 'center' }}
         >
-          <MaterialIcon name="refresh" size={14} color="currentColor" />
           {retryLabel}
         </Button>
       ) : null}

@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Button, Flex, Text } from '@radix-ui/themes';
+import { Flex } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { EmptyState } from '@/app/components/ui/empty-state';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { isLegacyWordDocFile, isPresentationFile } from '../utils';
@@ -17,9 +19,8 @@ export { MediaRenderer } from './media-renderer';
 export { SpreadsheetRenderer } from './spreadsheet-renderer';
 export { DocxRenderer } from './docx-renderer';
 
-// Fallback renderer for unsupported Office documents (e.g. legacy Word .doc when not converted to PDF)
-export function DocumentPreview({ fileUrl, fileName, fileType, fileBlob }: FilePreviewRendererProps) {
-  const { t } = useTranslation();
+/** Where the file can be downloaded from: its URL, or one made for its blob. */
+function useDownloadHref({ fileUrl, fileBlob }: Pick<FilePreviewRendererProps, 'fileUrl' | 'fileBlob'>): string {
   const [blobUrl, setBlobUrl] = useState('');
 
   useEffect(() => {
@@ -38,112 +39,67 @@ export function DocumentPreview({ fileUrl, fileName, fileType, fileBlob }: FileP
     };
   }, [fileUrl, fileBlob]);
 
-  const downloadHref = (fileUrl && fileUrl.trim() !== '') ? fileUrl : blobUrl;
+  return fileUrl?.trim() ? fileUrl : blobUrl;
+}
+
+function DownloadFileButton({ href, fileName }: { href: string; fileName: string }) {
+  return (
+    <Button asChild>
+      <a href={href} download={fileName}>
+        <MaterialIcon name="download" size={18} />
+        Download file
+      </a>
+    </Button>
+  );
+}
+
+// Fallback renderer for unsupported Office documents (e.g. legacy Word .doc when not converted to PDF)
+export function DocumentPreview({ fileUrl, fileName, fileType, fileBlob }: FilePreviewRendererProps) {
+  const { t } = useTranslation();
+  const downloadHref = useDownloadHref({ fileUrl, fileBlob });
   const isLegacyDoc = isLegacyWordDocFile(undefined, fileName);
 
   return (
-    <Flex
-      direction="column"
-      align="center"
-      justify="center"
-      gap="4"
-      style={{
-        width: '100%',
-        height: '100%',
-        backgroundColor: 'var(--slate-2)',
-        borderRadius: 'var(--radius-3)',
-        padding: 'var(--space-6)',
-      }}
-    >
-      <span className="material-icons-outlined" style={{ fontSize: '48px', color: 'var(--slate-11)' }}>
-        description
-      </span>
-      <Text size="4" weight="medium" style={{ textAlign: 'center' }}>
-        {fileName}
-      </Text>
-      <Text size="2" color="gray" style={{ textAlign: 'center', maxWidth: '400px' }}>
-        {isPresentationFile(fileType, fileName)
+    <EmptyState
+      icon={<MaterialIcon name="description" size={40} color="var(--text-secondary)" />}
+      title={fileName}
+      description={
+        isPresentationFile(fileType, fileName)
           ? t('recordView.previewConversionFailed', {
               defaultValue: 'Preview conversion failed. You can still download the file.',
             })
           : isLegacyDoc
           ? 'This file is in legacy Word (.doc) format. In-browser preview is not supported here; download it to open in Word, or save a copy as .docx to preview in Pipeshub.'
-          : 'Preview not available for this document type. Please download to view.'}
-      </Text>
-      {downloadHref && downloadHref.trim() !== '' && (
-        <Button asChild>
-          <a href={downloadHref} download={fileName}>
-            <MaterialIcon name="download" size={16} />
-            Download file
-          </a>
-        </Button>
-      )}
-    </Flex>
+          : 'Preview not available for this document type. Please download to view.'
+      }
+      action={downloadHref && <DownloadFileButton href={downloadHref} fileName={fileName} />}
+      style={{ height: '100%' }}
+    />
   );
 }
 
 export function UnknownPreview({ fileName, fileUrl, fileBlob, webUrl, previewRenderable }: FilePreviewRendererProps) {
-  const [blobUrl, setBlobUrl] = useState('');
-
-  useEffect(() => {
-    if (fileUrl?.trim()) {
-      setBlobUrl('');
-      return;
-    }
-    if (!fileBlob || fileBlob.size === 0) {
-      setBlobUrl('');
-      return;
-    }
-    const url = URL.createObjectURL(fileBlob);
-    setBlobUrl(url);
-    return () => {
-      URL.revokeObjectURL(url);
-    };
-  }, [fileUrl, fileBlob]);
-
-  const downloadHref = (fileUrl && fileUrl.trim() !== '') ? fileUrl : blobUrl;
+  const downloadHref = useDownloadHref({ fileUrl, fileBlob });
 
   return (
-    <Flex
-      direction="column"
-      align="center"
-      justify="center"
-      gap="4"
-      style={{
-        width: '100%',
-        height: '100%',
-        backgroundColor: 'var(--slate-2)',
-        borderRadius: 'var(--radius-3)',
-        padding: 'var(--space-6)',
-      }}
-    >
-      <span className="material-icons-outlined" style={{ fontSize: '48px', color: 'var(--slate-11)' }}>
-        insert_drive_file
-      </span>
-      <Text size="4" weight="medium" style={{ textAlign: 'center' }}>
-        {fileName}
-      </Text>
-      <Text size="2" color="gray" style={{ textAlign: 'center', maxWidth: '400px' }}>
-        Preview not available for this file type
-      </Text>
-      <Flex gap="3">
-        {previewRenderable !== false && downloadHref && downloadHref.trim() !== '' && (
-          <Button asChild>
-            <a href={downloadHref} download={fileName}>
-              <MaterialIcon name="download" size={16} />
-              Download file
-            </a>
-          </Button>
-        )}
-        {webUrl && webUrl.trim() !== '' && (
-          <Button asChild variant="outline" color="gray">
-            <a href={webUrl} target="_blank" rel="noopener noreferrer">
-              <MaterialIcon name="open_in_new" size={16} />
-              Open in browser
-            </a>
-          </Button>
-        )}
-      </Flex>
-    </Flex>
+    <EmptyState
+      icon={<MaterialIcon name="insert_drive_file" size={40} color="var(--text-secondary)" />}
+      title={fileName}
+      description="Preview not available for this file type"
+      action={
+        <Flex gap="2" justify="center" wrap="wrap">
+          {previewRenderable !== false && downloadHref && <DownloadFileButton href={downloadHref} fileName={fileName} />}
+          {webUrl && webUrl.trim() !== '' && (
+            <Button intent="secondary" asChild>
+              <a href={webUrl} target="_blank" rel="noopener noreferrer">
+                <MaterialIcon name="open_in_new" size={18} />
+                Open in browser
+              </a>
+            </Button>
+          )}
+        </Flex>
+      }
+      style={{ height: '100%' }}
+    />
   );
 }

@@ -40,7 +40,7 @@ export function MessageBubble({ role, content, sources }: MessageBubbleProps) {
       <Flex direction="column" gap="2" style={{ flex: 1, minWidth: 0 }}>
         <Card
           style={{
-            backgroundColor: isUser ? 'var(--accent-3)' : 'var(--slate-3)',
+            backgroundColor: isUser ? 'var(--accent-3)' : 'var(--fill-muted)',
             borderRadius: 'var(--radius-3)',
             padding: 'var(--space-3)',
             maxWidth: '100%',
@@ -49,7 +49,7 @@ export function MessageBubble({ role, content, sources }: MessageBubbleProps) {
           <Text
             size="2"
             style={{
-              color: 'var(--slate-12)',
+              color: 'var(--text-primary)',
               whiteSpace: 'pre-wrap',
               wordBreak: 'break-word',
             }}

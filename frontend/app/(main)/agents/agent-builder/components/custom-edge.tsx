@@ -21,7 +21,7 @@ export default function CustomEdge({
     targetX,
     targetY,
     targetPosition,
-    borderRadius: 18,
+    borderRadius: 16,
   });
 
   const stroke = (style.stroke as string) || FLOW_EDGE.line;

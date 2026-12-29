@@ -2,8 +2,8 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Flex, Text } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Link } from '@radix-ui/themes';
+import { Notice } from '@/app/components/ui/notice';
 import type { VectorDbMemoryReport } from './api';
 
 export type { VectorDbMemoryReport };
@@ -60,38 +60,11 @@ export function VectorDbMemoryWarning({ report }: { report: VectorDbMemoryReport
   }
 
   return (
-    <Flex
-      role="alert"
-      align="start"
-      gap="3"
-      style={{
-        backgroundColor: 'var(--amber-2)',
-        border: '1px solid var(--amber-6)',
-        borderRadius: 'var(--radius-2)',
-        padding: '12px 14px',
-      }}
-    >
-      <Box style={{ flexShrink: 0, marginTop: 2 }}>
-        <MaterialIcon name="warning" size={16} color="var(--amber-11)" />
-      </Box>
-      <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
-        <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-          {title}
-        </Text>
-        <Text size="1" style={{ color: 'var(--slate-11)', lineHeight: '16px' }}>
-          {message}
-        </Text>
-        <Text size="1">
-          <a
-            href={VECTOR_DB_SIZING_GUIDE_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            style={{ color: 'var(--accent-11)' }}
-          >
-            {t('workspace.services.vectorDbMemory.guide')}
-          </a>
-        </Text>
-      </Flex>
-    </Flex>
+    <Notice role="alert" tone="warning" title={title}>
+      <div>{message}</div>
+      <Link href={VECTOR_DB_SIZING_GUIDE_URL} target="_blank" rel="noopener noreferrer">
+        {t('workspace.services.vectorDbMemory.guide')}
+      </Link>
+    </Notice>
   );
 }

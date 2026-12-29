@@ -1,7 +1,8 @@
 'use client';
 
 import { useMemo } from 'react';
-import { Button, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { touchTarget } from '@/app/components/ui/responsive';
@@ -36,7 +37,7 @@ export function ChatGrantsList({ isMobile }: { isMobile: boolean }) {
   if (views.length === 0) {
     // gray-11, not 10: on the popover's panel colour gray-10 text is under WCAG AA's 4.5:1 (axe, BGUI-8).
     return (
-      <Text as="p" size="2" data-testid="chat-grants-empty" style={{ color: 'var(--gray-11)', padding: 'var(--space-2) 0' }}>
+      <Text as="p" size="2" data-testid="chat-grants-empty" style={{ color: 'var(--text-secondary)', padding: 'var(--space-2) 0' }}>
         {t('ui.grants.empty')}
       </Text>
     );
@@ -46,24 +47,23 @@ export function ChatGrantsList({ isMobile }: { isMobile: boolean }) {
     <Flex direction="column" gap="1" role="list" aria-label={t('ui.grants.title')}>
       {views.map((g) => (
         <Flex key={g.id} role="listitem" align="center" gap="3" data-testid="chat-grant" style={{ minHeight: isMobile ? 52 : 44, padding: 'var(--space-1) 0' }}>
-          <MaterialIcon name={g.declined ? 'block' : 'how_to_reg'} size={18} color="var(--gray-11)" />
+          <MaterialIcon name={g.declined ? 'block' : 'how_to_reg'} size={18} color="var(--text-secondary)" />
           <Flex direction="column" style={{ flex: 1, minWidth: 0 }}>
-            <Text size="2" style={{ color: 'var(--gray-12)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={g.title}>
+            <Text size="2" style={{ color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={g.title}>
               {g.title}
             </Text>
-            <Text size="1" style={{ color: 'var(--gray-11)' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
               {g.detail}
             </Text>
           </Flex>
           {owner ? (
             <Button
-              size={isMobile ? '2' : '1'}
-              variant="outline"
-              color="gray"
+              intent="secondary"
+              size={isMobile ? 'md' : 'sm'}
               disabled={removing !== null}
               aria-label={t('ui.grants.removeLabel', { name: g.title })}
               onClick={() => void remove(g)}
-              style={{ margin: 0, flexShrink: 0, ...touchTarget(isMobile) }}
+              style={{ ...touchTarget(isMobile) }}
             >
               {t('ui.grants.remove')}
             </Button>

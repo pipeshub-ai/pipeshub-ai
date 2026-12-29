@@ -1,10 +1,9 @@
 'use client';
 
 import React, { createContext, useContext } from 'react';
-import { Button, IconButton, Text, Tooltip } from '@radix-ui/themes';
-import Image from 'next/image';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 
 interface ShareButtonProps {
   onClick: () => void;
@@ -22,51 +21,19 @@ export function ShareButton({ onClick }: ShareButtonProps) {
 
   if (appearance === 'icon') {
     return (
-      <Tooltip content={t('action.share')} delayDuration={200}>
-        <IconButton
-          size="1"
-          variant="ghost"
-          color="gray"
-          aria-label={t('action.share')}
-          onClick={onClick}
-          className="ghost-box touch-size"
-          style={{ flexShrink: 0, borderRadius: 'var(--radius-2)', cursor: 'pointer' }}
-        >
-          <MaterialIcon name="ios_share" size={16} color="var(--text-secondary)" />
-        </IconButton>
-      </Tooltip>
+      <IconButton
+        icon="ios_share"
+        aria-label={t('action.share')}
+        tooltip
+        onClick={onClick}
+        className="ghost-box touch-size"
+      />
     );
   }
 
   return (
-    <Button
-      size="1"
-      variant="ghost"
-      color="gray"
-      onClick={onClick}
-      style={{
-        padding: '0 var(--space-2)',
-        gap: 'var(--space-1)',
-        borderRadius: 'var(--radius-1)',
-        cursor: 'pointer',
-        flexShrink: 0,
-        color: 'var(--text-secondary)',
-        height: '20px',
-      }}
-    >
-      <Image
-        src="/icons/share/share-2.svg"
-        alt=""
-        width={14}
-        height={14}
-      />
-      <Text
-        size="1"
-        weight="regular"
-        style={{ whiteSpace: 'nowrap', color: 'var(--text-secondary)', letterSpacing: '0.04px' }}
-      >
-        {t('action.share')}
-      </Text>
+    <Button intent="quiet" size="sm" icon="ios_share" onClick={onClick}>
+      {t('action.share')}
     </Button>
   );
 }

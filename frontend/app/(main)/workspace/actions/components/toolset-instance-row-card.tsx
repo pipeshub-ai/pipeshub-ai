@@ -3,7 +3,12 @@
 import { rejectedTime } from '@/app/(main)/chat/connect-cards';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Avatar, Badge, Button, Flex, IconButton, Separator, Text } from '@radix-ui/themes';
+import { Avatar, Flex, Separator, Text } from '@radix-ui/themes';
+import { IconTile } from '@/app/components/ui/icon-tile';
+import { Card } from '@/app/components/ui/card';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ConnectorIcon } from '@/app/components/ui';
 import { isPersonalToolset, type BuilderSidebarToolset } from '@/app/(main)/toolsets/api';
@@ -59,42 +64,23 @@ export function ToolsetInstanceRowCard({
   const toolTags = (instance.tools || []).map((x) => x.name).filter(Boolean);
 
   return (
-    <Flex
-      direction="column"
-      style={{
-        backgroundColor: 'var(--gray-2)',
-        border: '1px solid var(--gray-3)',
-        borderRadius: 'var(--radius-4)',
-        overflow: 'hidden',
-      }}
-    >
+    <Card padding="none">
       {/* Wraps on a narrow screen: the status and buttons move under the name instead of squeezing it out. */}
       <Flex align="center" gap="3" wrap="wrap" style={{ padding: 16, minWidth: 0, rowGap: 'var(--space-3)' }}>
-        <Flex
-          align="center"
-          justify="center"
-          style={{
-            width: 36,
-            height: 36,
-            borderRadius: 'var(--radius-2)',
-            backgroundColor: 'var(--gray-a3)',
-            flexShrink: 0,
-            overflow: 'hidden',
-          }}
-        >
+        <IconTile>
           {instance.toolsetType || instance.name ? (
-            <ConnectorIcon type={instance.toolsetType || instance.name} size={22} />
+            <ConnectorIcon type={instance.toolsetType || instance.name} size={20} />
           ) : (
-            <MaterialIcon name="bolt" size={20} color="var(--gray-11)" />
+            <MaterialIcon name="bolt" size={18} />
           )}
-        </Flex>
+        </IconTile>
         <Flex direction="column" gap="1" style={{ flex: '1 1 10rem', minWidth: 0 }}>
           <Flex align="center" gap="2" style={{ minWidth: 0 }}>
-            <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }} truncate>
+            <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }} truncate>
               {primaryTitle}
             </Text>
             {isPersonalToolset(instance) ? (
-              <Badge size="1" color="gray" variant="soft" style={{ flexShrink: 0 }}>
+              <Badge style={{ flexShrink: 0 }}>
                 {t('workspace.actions.personal.yours')}
               </Badge>
             ) : null}
@@ -123,42 +109,35 @@ export function ToolsetInstanceRowCard({
           style={{ marginLeft: 'auto', maxWidth: '100%', rowGap: 'var(--space-2)' }}
         >
           {showUserAuthFlow ? (
-            <Badge size="3" color="amber" variant="soft">
-              <MaterialIcon name="vpn_key" size={14} color="var(--amber-11)" />
-              <Text as="span" size="2" weight="medium" style={{ color: 'var(--amber-11)' }}>
-                {t('workspace.actions.instanceCard.badgeAuthNeeded')}
-              </Text>
+            <Badge tone="warning" icon="vpn_key">
+              {t('workspace.actions.instanceCard.badgeAuthNeeded')}
             </Badge>
           ) : ok ? (
-            <Badge size="3" color="green" variant="soft">
-              <MaterialIcon name="check" size={14} color="var(--green-11)" />
-              <Text as="span" size="2" weight="medium" style={{ color: 'var(--green-11)' }}>
-                {t('workspace.actions.instanceCard.badgeAuthenticated')}
-              </Text>
+            <Badge tone="success" dot>
+              {t('workspace.actions.instanceCard.badgeAuthenticated')}
             </Badge>
           ) : null}
           {showUserAuthFlow ? (
-            <Button size="2" variant="soft" color="gray" onClick={onAuthenticate}>
+            <Button intent="secondary" onClick={onAuthenticate}>
               {t('workspace.actions.instanceCard.authenticateCta')}
             </Button>
           ) : null}
           {/* On the team page Manage holds the sign-in too; a personal action keeps both. */}
           {ok && (!onManage || scope === 'personal') ? (
-            <Button size="2" variant="soft" color="gray" onClick={onConfigure}>
+            <Button intent="secondary" onClick={onConfigure}>
               {t('workspace.actions.instanceCard.configureCta')}
             </Button>
           ) : null}
           {onManage ? (
             <IconButton
+              intent="secondary"
+              size="md"
               type="button"
-              variant="soft"
-              color="gray"
-              size="2"
               aria-label={t('workspace.actions.instanceCard.manage')}
+              icon="settings"
+              tooltip
               onClick={onManage}
-            >
-              <MaterialIcon name="settings" size={18} color="var(--gray-11)" />
-            </IconButton>
+            />
           ) : null}
         </Flex>
       </Flex>
@@ -166,22 +145,21 @@ export function ToolsetInstanceRowCard({
       {toolTags.length > 0 ? (
         <>
           <Separator size="4" m="0" />
-          <Flex direction="column" gap="2" style={{ padding: '12px 16px 16px' }}>
+          <Flex direction="column" gap="2" px="4" py="3">
             <Flex align="center" justify="between" gap="3" wrap="wrap">
-              <Text size="1" weight="medium" style={{ color: 'var(--gray-11)', letterSpacing: '0.04em' }}>
+              <Text size="1" weight="medium" style={{ color: 'var(--text-secondary)' }}>
                 {t('workspace.actions.instanceCard.availableActionsLabel')}
               </Text>
               {/* On the team page they're in Manage. */}
               {scope === 'personal' && instance.instanceId ? (
-                <Button type="button" size="1" variant="ghost" color="gray" onClick={() => setToolRulesOpen(true)}>
-                  <MaterialIcon name="rule" size={16} color="var(--gray-11)" />
+                <Button intent="quiet" size="sm" icon="rule" type="button" onClick={() => setToolRulesOpen(true)}>
                   {t('workspace.actions.toolRules.open')}
                 </Button>
               ) : null}
             </Flex>
             <Flex gap="2" wrap="wrap">
               {toolTags.map((tag) => (
-                <Badge key={tag} size="1" variant="soft" color="gray">
+                <Badge key={tag}>
                   {tag}
                 </Badge>
               ))}
@@ -193,8 +171,8 @@ export function ToolsetInstanceRowCard({
       {enabledByName ? (
         <>
           <Separator size="4" m="0" />
-          <Flex align="center" gap="3" style={{ padding: '12px 16px 16px' }}>
-            <Text size="1" weight="medium" style={{ color: 'var(--gray-11)', letterSpacing: '0.04em' }}>
+          <Flex align="center" gap="3" px="4" py="3">
+            <Text size="1" weight="medium" style={{ color: 'var(--text-secondary)' }}>
               {t('workspace.actions.instanceCard.enabledByLabel')}
             </Text>
             <Flex align="center" gap="2">
@@ -204,7 +182,7 @@ export function ToolsetInstanceRowCard({
                 fallback={enabledByName?.[0] ?? '?'}
                 radius="full"
               />
-              <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+              <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
                 {enabledByName}
               </Text>
               {when ? (
@@ -227,6 +205,6 @@ export function ToolsetInstanceRowCard({
           personal={isPersonalToolset(instance)}
         />
       ) : null}
-    </Flex>
+    </Card>
   );
 }

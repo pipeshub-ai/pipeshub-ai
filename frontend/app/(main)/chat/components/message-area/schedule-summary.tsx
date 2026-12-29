@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { Box, Button, Flex, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { scheduleCallOf, scheduleChangeOf } from '../../approval-preview';
 import {
@@ -31,7 +32,7 @@ export function ScheduleSummary({ args, fallback }: { args: string; fallback: Re
       direction="column"
       gap="2"
       data-testid="schedule-summary"
-      style={{ padding: 'var(--space-2)', borderRadius: 'var(--radius-2)', backgroundColor: 'var(--olive-3)' }}
+      style={{ padding: 'var(--space-2)', borderRadius: 'var(--radius-2)', backgroundColor: 'var(--fill-muted)' }}
     >
       <PreviewValue field={{ ...call.name, label: words.labels.name }} />
       <Box>
@@ -151,7 +152,7 @@ function ChangeLine({ label, before, after, testId }: { label: string; before: S
         </Text>
       ) : null}
       {before.truncated || after.truncated ? (
-        <Button variant="ghost" size="1" onClick={() => setOpen((v) => !v)} aria-expanded={open} style={{ marginTop: 'var(--space-1)' }}>
+        <Button intent="link" size="sm" onClick={() => setOpen((v) => !v)} aria-expanded={open} style={{ marginTop: 'var(--space-1)' }}>
           {open ? t('approvalCard.flow.showLess') : t('approvalCard.flow.showAll')}
         </Button>
       ) : null}
@@ -167,7 +168,7 @@ export function ScheduleChangeSummary({ words }: { words: ScheduleChangeWords })
       direction="column"
       gap="2"
       data-testid="schedule-change"
-      style={{ padding: 'var(--space-2)', borderRadius: 'var(--radius-2)', backgroundColor: 'var(--olive-3)' }}
+      style={{ padding: 'var(--space-2)', borderRadius: 'var(--radius-2)', backgroundColor: 'var(--fill-muted)' }}
     >
       {words.changes.map((change) => (
         <ChangeLine

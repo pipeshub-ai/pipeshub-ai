@@ -15,8 +15,8 @@ function StatCardShimmer() {
         flex: 1,
         minWidth: 0,
         padding: 'var(--space-6) var(--space-4)',
-        backgroundColor: 'var(--olive-2)',
-        border: '1px solid var(--olive-3)',
+        backgroundColor: 'var(--surface-subtle)',
+        border: '1px solid var(--border-subtle)',
         borderRadius: 'var(--radius-1)',
         minHeight: 160,
       }}
@@ -67,7 +67,7 @@ export function OverviewRecordTypesShimmer({ rows = 4 }: { rows?: number }) {
           justify="between"
           style={{
             padding: 'var(--space-2) 0',
-            borderBottom: '1px solid var(--gray-a3)',
+            borderBottom: '1px solid var(--border-subtle)',
           }}
         >
           <ShimmerBar width={labelWidths[i % labelWidths.length]} height={12} style={{ maxWidth: 160 }} />

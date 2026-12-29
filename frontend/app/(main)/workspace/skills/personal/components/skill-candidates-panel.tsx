@@ -2,11 +2,14 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Button, Flex, ScrollArea, Text } from '@radix-ui/themes';
+import { Flex, ScrollArea, Text } from '@radix-ui/themes';
+import { EmptyState } from '@/app/components/ui/empty-state';
+import { Card } from '@/app/components/ui/card';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { Fold } from '@/app/components/ui/fold';
-import { LoadingButton } from '@/app/components/ui/loading-button';
 import { WorkspaceRightPanel } from '../../../components';
 import { toast } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api';
@@ -111,129 +114,111 @@ export function SkillCandidatesPanel() {
       open={candidatesPanelOpen}
       onOpenChange={(open) => { if (!open) closeCandidatesPanel(); }}
       title={t('workspace.skills.candidates.title')}
-      icon={<MaterialIcon name="auto_awesome" size={20} color="var(--slate-12)" />}
+      icon={<MaterialIcon name="auto_awesome" size={20} color="var(--text-primary)" />}
       hideFooter
     >
       {loading ? (
         <ListSkeleton variant="two-line" count={4} statusLabel={t('workspace.skills.loading')} />
       ) : candidates.length === 0 ? (
-        <Flex direction="column" align="center" justify="center" gap="2" style={{ paddingTop: 60 }}>
-          <MaterialIcon name="check_circle" size={32} color="var(--gray-11)" />
-          <Text size="2" style={{ color: 'var(--gray-11)' }}>{t('workspace.skills.candidates.empty')}</Text>
-        </Flex>
+        <EmptyState
+          icon={<MaterialIcon name="check_circle" size={32} color="var(--text-secondary)" />}
+          title={t('workspace.skills.candidates.empty')}
+        />
       ) : (
         <Flex direction="column" gap="3">
-          <Text size="1" style={{ color: 'var(--gray-11)' }}>{t('workspace.skills.candidates.subtitle')}</Text>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>{t('workspace.skills.candidates.subtitle')}</Text>
           {candidates.map((candidate) => {
             const isExpanded = expandedId === candidate.candidate_id;
             return (
-              <Flex
-                key={candidate.candidate_id}
-                direction="column"
-                gap="2"
-                style={{
-                  padding: 'var(--space-3)',
-                  border: '1px solid var(--olive-3)',
-                  borderRadius: 'var(--radius-2)',
-                  background: isExpanded ? 'var(--olive-2)' : undefined,
-                }}
-              >
-                <Flex align="center" gap="2">
-                  <MaterialIcon name="auto_awesome" size={16} color="var(--amber-11)" />
-                  <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', flex: 1 }}>{candidate.name}</Text>
-                  {candidate.category && (
-                    <Badge size="1" variant="soft" color="gray">{candidate.category}</Badge>
+              <Card key={candidate.candidate_id} padding="sm" surface={isExpanded ? 'subtle' : 'raised'}>
+                <Flex direction="column" gap="2">
+                  <Flex align="center" gap="2">
+                    <MaterialIcon name="auto_awesome" size={16} color="var(--amber-11)" />
+                    <Text size="2" weight="medium" style={{ color: 'var(--text-primary)', flex: 1 }}>{candidate.name}</Text>
+                    {candidate.category && (
+                      <Badge>{candidate.category}</Badge>
+                    )}
+                  </Flex>
+                  {candidate.description && (
+                    <Text size="1" style={{ color: 'var(--text-secondary)' }}>{candidate.description}</Text>
                   )}
-                </Flex>
-                {candidate.description && (
-                  <Text size="1" style={{ color: 'var(--gray-11)' }}>{candidate.description}</Text>
-                )}
 
-                {/* Expanded body view */}
-                <Fold open={isExpanded && !!candidate.body}>
-                  <ScrollArea
-                    style={{
-                      maxHeight: 240,
-                      border: '1px solid var(--olive-4)',
-                      borderRadius: 'var(--radius-1)',
-                      padding: 'var(--space-2)',
-                      background: 'var(--olive-1)',
-                      marginTop: 4,
-                    }}
-                  >
-                    <Text
-                      as="div"
-                      size="1"
+                  {/* Expanded body view */}
+                  <Fold open={isExpanded && !!candidate.body}>
+                    <ScrollArea
                       style={{
-                        fontFamily: 'monospace',
-                        whiteSpace: 'pre-wrap',
-                        wordBreak: 'break-word',
-                        color: 'var(--slate-11)',
+                        maxHeight: 240,
+                        border: '1px solid var(--border-default)',
+                        borderRadius: 'var(--radius-1)',
+                        padding: 'var(--space-2)',
+                        background: 'var(--surface-raised)',
+                        marginTop: 4,
                       }}
                     >
-                      {candidate.body}
-                    </Text>
-                  </ScrollArea>
-                </Fold>
+                      <Text
+                        as="div"
+                        size="1"
+                        style={{
+                          fontFamily: 'monospace',
+                          whiteSpace: 'pre-wrap',
+                          wordBreak: 'break-word',
+                          color: 'var(--text-secondary)',
+                        }}
+                      >
+                        {candidate.body}
+                      </Text>
+                    </ScrollArea>
+                  </Fold>
 
-                {/* Source trajectory summary if present */}
-                <Fold open={isExpanded && !!candidate.source_trajectory_summary}>
-                  <Flex direction="column" gap="1" style={{ marginTop: 4 }}>
-                    <Text size="1" weight="medium" style={{ color: 'var(--gray-11)' }}>
-                      How it was learned:
-                    </Text>
-                    <Text size="1" style={{ color: 'var(--gray-11)' }}>
-                      {candidate.source_trajectory_summary}
-                    </Text>
+                  {/* Source trajectory summary if present */}
+                  <Fold open={isExpanded && !!candidate.source_trajectory_summary}>
+                    <Flex direction="column" gap="1" style={{ marginTop: 4 }}>
+                      <Text size="1" weight="medium" style={{ color: 'var(--text-secondary)' }}>
+                        How it was learned:
+                      </Text>
+                      <Text size="1" style={{ color: 'var(--text-secondary)' }}>
+                        {candidate.source_trajectory_summary}
+                      </Text>
+                    </Flex>
+                  </Fold>
+
+                  <Flex gap="2" align="center" wrap="wrap" mt="1">
+                    <Button
+                      intent="secondary"
+                      size="sm"
+                      icon={isExpanded ? 'visibility_off' : 'visibility'}
+                      onClick={() => toggleExpand(candidate.candidate_id)}
+                    >
+                      {isExpanded ? t('workspace.skills.candidates.hide') : t('workspace.skills.candidates.view')}
+                    </Button>
+                    <Button
+                      intent="accent"
+                      size="sm"
+                      icon="edit"
+                      onClick={() => handleEditAndApprove(candidate)}
+                      disabled={!!busyId}
+                    >
+                      {t('workspace.skills.candidates.editAndApprove')}
+                    </Button>
+                    <Button
+                      size="sm"
+                      onClick={() => handleApprove(candidate)}
+                      loading={busyId === candidate.candidate_id}
+                      disabled={!!busyId && busyId !== candidate.candidate_id}
+                    >
+                      {t('workspace.skills.candidates.approve')}
+                    </Button>
+                    <Button
+                      intent="dangerQuiet"
+                      size="sm"
+                      onClick={() => handleReject(candidate)}
+                      disabled={!!busyId}
+                    >
+                      {t('workspace.skills.candidates.reject')}
+                    </Button>
                   </Flex>
-                </Fold>
-
-                <Flex gap="2" align="center" style={{ marginTop: 4 }}>
-                  <Button
-                    variant="soft"
-                    color="gray"
-                    size="1"
-                    onClick={() => toggleExpand(candidate.candidate_id)}
-                    style={{ cursor: 'pointer' }}
-                  >
-                    <MaterialIcon
-                      name={isExpanded ? 'visibility_off' : 'visibility'}
-                      size={14}
-                    />
-                    {isExpanded ? t('workspace.skills.candidates.hide') : t('workspace.skills.candidates.view')}
-                  </Button>
-                  <Button
-                    variant="soft"
-                    size="1"
-                    onClick={() => handleEditAndApprove(candidate)}
-                    disabled={!!busyId}
-                    style={{ cursor: 'pointer' }}
-                  >
-                    <MaterialIcon name="edit" size={14} />
-                    {t('workspace.skills.candidates.editAndApprove')}
-                  </Button>
-                  <LoadingButton
-                    variant="solid"
-                    color="green"
-                    size="1"
-                    onClick={() => handleApprove(candidate)}
-                    loading={busyId === candidate.candidate_id}
-                    disabled={!!busyId && busyId !== candidate.candidate_id}
-                  >
-                    {t('workspace.skills.candidates.approve')}
-                  </LoadingButton>
-                  <Button
-                    variant="outline"
-                    color="red"
-                    size="1"
-                    onClick={() => handleReject(candidate)}
-                    disabled={!!busyId}
-                    style={{ cursor: 'pointer' }}
-                  >
-                    {t('workspace.skills.candidates.reject')}
-                  </Button>
                 </Flex>
-              </Flex>
+              </Card>
             );
           })}
         </Flex>

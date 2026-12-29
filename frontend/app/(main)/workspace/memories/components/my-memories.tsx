@@ -2,8 +2,12 @@
 
 import React, { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Flex, Heading, SegmentedControl, Text } from '@radix-ui/themes';
+import { Box, Flex } from '@radix-ui/themes';
 import { BetaBadge } from '@/app/components/ui/beta-badge';
+import { EmptyState } from '@/app/components/ui/empty-state';
+import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Notice } from '@/app/components/ui/notice';
+import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
 import { toast } from '@/lib/store/toast-store';
 import { useFeatureFlagGuard } from '@/lib/hooks/use-feature-flag-guard';
 import {
@@ -14,6 +18,7 @@ import {
 import { LoadState } from '../../ai-accounts/components/load-state';
 import { SettingsSection } from '../../components/settings-section';
 import { SettingsPageContainer } from '../../components/settings-page-container';
+import { SettingsPageHeader } from '../../components/settings-page-header';
 import { isHarnessError, refusalText, toHarnessError } from '../../harness-ui/refusal';
 import { MEMORY_REFUSALS, type MemoryFilter } from '../api';
 import { useMemoriesStore } from '../store';
@@ -59,72 +64,58 @@ export function MyMemories() {
   return (
     <Box style={{ height: '100%', overflowY: 'auto' }}>
       <SettingsPageContainer>
-        <Box style={{ marginBottom: 'var(--space-6)' }}>
-          <Flex align="center" gap="2">
-            <Heading as="h1" size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
-              {t('memories.title')}
-            </Heading>
-            <BetaBadge />
-          </Flex>
-          <Text size="2" as="p" style={{ color: 'var(--slate-11)', marginTop: 'var(--space-1)' }}>
-            {t('memories.subtitle')}
-          </Text>
+        <SettingsPageHeader title={t('memories.title')} badge={<BetaBadge />} subtitle={t('memories.subtitle')} />
+        <Flex direction="column" gap="5">
           {!saving && (
-            <Text size="2" as="p" role="note" style={{ color: 'var(--amber-11)', marginTop: 'var(--space-2)' }}>
+            <Notice tone="warning" role="note">
               {t('memories.notSaving')}
-            </Text>
+            </Notice>
           )}
-        </Box>
-        <Box style={{ marginBottom: 'var(--space-4)' }}>
           <RememberSwitch />
-        </Box>
-        <SettingsSection
-          title={t('memories.listTitle')}
-          description={t('memories.listDescription')}
-          rightAction={
-            <SegmentedControl.Root
-              value={filter}
-              aria-label={t('memories.filterLabel')}
-              onValueChange={(value) => void loadOwn(value as MemoryFilter)}
-            >
-              {FILTERS.map((value) => (
-                <SegmentedControl.Item key={value} value={value}>
-                  {t(`memories.filter.${value}`)}
-                </SegmentedControl.Item>
-              ))}
-            </SegmentedControl.Root>
-          }
-        >
-          <LoadState load={own} unavailableKey="memories.unavailable" onRetry={() => void loadOwn()}>
-            {(memories) =>
-              memories.length === 0 ? (
-                <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                  {t(filter === 'review' ? 'memories.emptyReview' : 'memories.empty')}
-                </Text>
-              ) : (
-                <Flex direction="column" gap="3">
-                  {memories.map((memory) => {
-                    const head = memory.targetChanged?.currentMemoryId;
-                    return (
-                      <MemoryRow
-                        key={memory.memoryId}
-                        memory={memory}
-                        currentVersion={
-                          head ? (memories.find((m) => m.memoryId === head)?.content ?? quotes[head] ?? null) : null
-                        }
-                        actions={{
-                          edit: (content) => decide(memory.memoryId, editOwn(memory.memoryId, content, head)),
-                          review: (decision) => decide(memory.memoryId, reviewOwn(memory.memoryId, decision, head)),
-                          remove: () => removeOwn(memory.memoryId),
-                        }}
-                      />
-                    );
-                  })}
-                </Flex>
-              )
+          <SettingsSection
+            title={t('memories.listTitle')}
+            description={t('memories.listDescription')}
+            rightAction={
+              <SegmentedTabs
+                value={filter}
+                aria-label={t('memories.filterLabel')}
+                onValueChange={(value: MemoryFilter) => void loadOwn(value)}
+                items={FILTERS.map((value) => ({ value, label: t(`memories.filter.${value}`) }))}
+              />
             }
-          </LoadState>
-        </SettingsSection>
+          >
+            <LoadState load={own} unavailableKey="memories.unavailable" onRetry={() => void loadOwn()}>
+              {(memories) =>
+                memories.length === 0 ? (
+                  <EmptyState
+                    icon={<MaterialIcon name="psychology" size={32} color="var(--text-tertiary)" />}
+                    title={t(filter === 'review' ? 'memories.emptyReview' : 'memories.empty')}
+                  />
+                ) : (
+                  <Flex direction="column" gap="2">
+                    {memories.map((memory) => {
+                      const head = memory.targetChanged?.currentMemoryId;
+                      return (
+                        <MemoryRow
+                          key={memory.memoryId}
+                          memory={memory}
+                          currentVersion={
+                            head ? (memories.find((m) => m.memoryId === head)?.content ?? quotes[head] ?? null) : null
+                          }
+                          actions={{
+                            edit: (content) => decide(memory.memoryId, editOwn(memory.memoryId, content, head)),
+                            review: (decision) => decide(memory.memoryId, reviewOwn(memory.memoryId, decision, head)),
+                            remove: () => removeOwn(memory.memoryId),
+                          }}
+                        />
+                      );
+                    })}
+                  </Flex>
+                )
+              }
+            </LoadState>
+          </SettingsSection>
+        </Flex>
       </SettingsPageContainer>
     </Box>
   );

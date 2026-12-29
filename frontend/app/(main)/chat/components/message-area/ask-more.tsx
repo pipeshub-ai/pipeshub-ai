@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useState } from 'react';
-import { Flex, Box, Text, IconButton } from '@radix-ui/themes';
+import React from 'react';
+import { Flex, Box, Text } from '@radix-ui/themes';
+import { IconTile } from '@/app/components/ui/icon-tile';
 import { useTranslation } from 'react-i18next';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { pressable } from '@/app/components/ui/pressable';
@@ -16,7 +17,6 @@ interface AskMoreProps {
 }
 
 export function AskMore({ questions, onQuestionClick }: AskMoreProps) {
-  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const { t } = useTranslation();
 
   if (questions.length === 0) return null;
@@ -54,16 +54,12 @@ export function AskMore({ questions, onQuestionClick }: AskMoreProps) {
             align="center"
             justify="between"
             {...pressable(() => onQuestionClick(question))}
-            onMouseEnter={() => setHoveredIndex(index)}
-            onMouseLeave={() => setHoveredIndex(null)}
-            className="conversation-fade-in"
+            className="hover-fill conversation-fade-in"
             style={{
-              background: hoveredIndex === index ? 'var(--fill-muted)' : 'var(--surface-subtle)',
+              backgroundColor: 'var(--surface-subtle)',
               border: '1px solid var(--border-subtle)',
-              borderRadius: 'var(--radius-1)',
+              borderRadius: 'var(--radius-2)',
               padding: 'var(--space-2) var(--space-2) var(--space-2) var(--space-3)',
-              cursor: 'pointer',
-              transition: 'background-color var(--motion-micro) var(--motion-ease)',
               animationDelay: `${(questions.length - 1 - index) * ENTRANCE_STAGGER_MS}ms`,
             }}
           >
@@ -80,25 +76,12 @@ export function AskMore({ questions, onQuestionClick }: AskMoreProps) {
             </Text>
 
             {/* Assistant icon */}
-            <IconButton
-              asChild
-              aria-hidden
-              size="1"
-              variant="soft"
-              style={{
-                borderRadius: 'var(--radius-1)',
-                backgroundColor: 'var(--fill-hover)',
-                marginLeft: 'var(--space-2)',
-                flexShrink: 0,
-              }}
-            >
-              <span>
-                <ChatStarIcon
+            <IconTile size="sm" style={{ marginLeft: 'var(--space-2)' }}>
+              <ChatStarIcon
                   size={16}
                   color="var(--text-secondary)"
                 />
-              </span>
-            </IconButton>
+            </IconTile>
           </Flex>
         ))}
       </Flex>

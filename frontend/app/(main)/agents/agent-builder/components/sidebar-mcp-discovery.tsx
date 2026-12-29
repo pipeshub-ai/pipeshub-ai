@@ -2,8 +2,10 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Dialog, Flex, IconButton, Text } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Notice } from '@/app/components/ui/notice';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { McpServersApi } from '../../../workspace/mcp-servers/api';
 import { isOfferedForNewServers, offeredForPersonalServers } from '../../../workspace/mcp-servers/catalog-replacement';
@@ -113,19 +115,16 @@ export function AgentBuilderMcpDiscovery({
         <Flex direction="column" gap="1" data-testid="mcp-builder-from-catalog">
           <Text
             size="1"
-            weight="bold"
-            style={{
-              color: 'var(--gray-11)',
-              padding: '6px 8px 2px',
-            }}
+            weight="medium"
+            style={{ color: 'var(--text-secondary)', padding: 'var(--space-2) var(--space-2) 0' }}
           >
             {t('workspace.mcpServers.discover.fromCatalog')}
           </Text>
           {fromCatalog.map((tpl) => (
             <Flex key={tpl.typeId} align="center" gap="2" style={{ padding: '4px 8px' }}>
-              <McpServerIcon typeId={tpl.typeId} name={tpl.displayName} size={16} color="var(--gray-11)" />
+              <McpServerIcon typeId={tpl.typeId} name={tpl.displayName} size={16} color="var(--text-secondary)" />
               <Flex direction="column" style={{ minWidth: 0, flex: 1 }}>
-                <Text size="1" weight="medium" truncate style={{ color: 'var(--gray-12)' }}>
+                <Text size="1" weight="medium" truncate style={{ color: 'var(--text-primary)' }}>
                   {tpl.displayName}
                 </Text>
                 {tpl.matchedCapability && (
@@ -135,18 +134,16 @@ export function AgentBuilderMcpDiscovery({
                 )}
               </Flex>
               <Button
-                size="1"
-                variant="soft"
-                color="gray"
+                intent="secondary"
+                size="sm"
                 onClick={() => openDetails(tpl, false)}
-                style={{ cursor: 'pointer' }}
               >
                 {canAdd ? t('workspace.mcpServers.discover.add') : t('workspace.mcpServers.discover.view')}
               </Button>
             </Flex>
           ))}
           {!canAdd && (
-            <Text size="1" style={{ color: 'var(--gray-11)', padding: '2px 8px' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)', padding: '2px 8px' }}>
               {t('workspace.mcpServers.discover.askAdmin')}
             </Text>
           )}
@@ -154,62 +151,46 @@ export function AgentBuilderMcpDiscovery({
       )}
 
       <Button
-        size="1"
-        variant="outline"
-        color="gray"
+        intent="secondary"
+        size="sm"
+        icon="explore"
         onClick={openBrowse}
-        style={{ cursor: 'pointer', margin: '6px 8px 0' }}
+        style={{ alignSelf: 'flex-start', margin: 'var(--space-2) var(--space-2) 0' }}
       >
-        <MaterialIcon name="explore" size={15} color="currentColor" />
         {t('workspace.mcpServers.discover.browse')}
       </Button>
 
-      <Dialog.Root open={browseOpen} onOpenChange={setBrowseOpen}>
-        <Dialog.Content
-          maxWidth="1040px"
-          style={{
-            height: 'min(760px, calc(100vh - 48px))',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 'var(--space-3)',
-          }}
-        >
-          <Flex align="center" justify="between" gap="3">
-            <Dialog.Title mb="0">
-              {t('workspace.mcpServers.discover.browse')}
-            </Dialog.Title>
-            <Dialog.Close>
-              <IconButton variant="ghost" color="gray" aria-label={t('common.close')}>
-                <MaterialIcon name="close" size={18} color="currentColor" />
-              </IconButton>
-            </Dialog.Close>
-          </Flex>
-          <Dialog.Description size="2" style={{ color: 'var(--gray-11)' }}>
-            {canAdd ? t('workspace.mcpServers.discover.browseHint') : t('workspace.mcpServers.discover.askAdmin')}
-          </Dialog.Description>
-          <Flex direction="column" style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
-            {catalogFailed ? (
-              <Flex direction="column" align="start" gap="2">
-                <Text size="2" style={{ color: 'var(--gray-11)' }}>
-                  {t('workspace.mcpServers.discover.catalogLoadFailed')}
-                </Text>
-                <Button size="1" variant="soft" color="gray" onClick={() => setCatalogFailed(false)}>
-                  {t('action.tryAgain')}
-                </Button>
-              </Flex>
-            ) : catalog === null ? (
-              <ListSkeleton variant="two-line" count={4} statusLabel={t('workspace.mcpServers.loading')} />
-            ) : (
-              <McpDiscover
-                catalog={catalog}
-                instances={mcpServers}
-                onOpen={(tpl) => openDetails(tpl, true)}
-                onAdd={canAdd ? startSetup : (tpl) => openDetails(tpl, true)}
-              />
-            )}
-          </Flex>
-        </Dialog.Content>
-      </Dialog.Root>
+      <AppDialog
+        open={browseOpen}
+        onOpenChange={setBrowseOpen}
+        width="xl"
+        title={t('workspace.mcpServers.discover.browse')}
+        description={canAdd ? t('workspace.mcpServers.discover.browseHint') : t('workspace.mcpServers.discover.askAdmin')}
+        style={{ height: 'min(760px, 85dvh)' }}
+      >
+        {catalogFailed ? (
+          <Notice
+            tone="danger"
+            role="alert"
+            action={
+              <Button intent="secondary" size="sm" onClick={() => setCatalogFailed(false)}>
+                {t('action.tryAgain')}
+              </Button>
+            }
+          >
+            {t('workspace.mcpServers.discover.catalogLoadFailed')}
+          </Notice>
+        ) : catalog === null ? (
+          <ListSkeleton variant="two-line" count={4} statusLabel={t('workspace.mcpServers.loading')} />
+        ) : (
+          <McpDiscover
+            catalog={catalog}
+            instances={mcpServers}
+            onOpen={(tpl) => openDetails(tpl, true)}
+            onAdd={canAdd ? startSetup : (tpl) => openDetails(tpl, true)}
+          />
+        )}
+      </AppDialog>
 
       <McpCatalogDetails
         template={details}

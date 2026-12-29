@@ -2,9 +2,12 @@
 
 import React, { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Box, Button, Callout, Dialog, Flex, IconButton, Separator, Text, TextField } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { Flex, Text } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { IconTile } from '@/app/components/ui/icon-tile';
+import { Notice } from '@/app/components/ui/notice';
+import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
+import { FormField } from '@/app/(main)/workspace/components/form-field';
 import { isProcessedError } from '@/lib/api';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { McpServersApi } from '../../../workspace/mcp-servers/api';
@@ -18,13 +21,7 @@ import type { McpMyServerEntry } from '../../../workspace/mcp-servers/types';
 import { McpLogoImage } from '../../../workspace/mcp-servers/components';
 import { useMcpServerLogo } from '../../../workspace/mcp-servers/logo-store';
 import { mcpOAuthFailureMessage, useMcpOAuthPopup } from '../../../workspace/mcp-servers/hooks/use-mcp-oauth-popup';
-import {
-  toolsetDialogBackdropStyle,
-  toolsetDialogFooterPrimaryClusterStyle,
-  toolsetDialogFooterToolbarStyle,
-  toolsetDialogPanelStyle,
-  toolsetDialogPrimaryActionsStyle,
-} from './toolset-config-dialog-styles';
+import { CredentialsActions, CredentialsSubject, CredentialsTools } from './credentials-dialog-parts';
 import { browserOAuthBaseUrl } from '@/lib/api/frontend-public-url';
 import { SecretTextField } from '@/app/components/ui/secret-text-field';
 
@@ -170,258 +167,121 @@ export function McpCredentialsDialog({
   const displayName = instance.name || instance.typeId || t('agentBuilder.mcpServerDefaultName');
   const tools = instance.tools || [];
 
-  const showFooterPrimaryCluster = isOAuthMode || (!isOAuthMode && !isNoneMode);
-
   return (
     <>
-      <Dialog.Root open onOpenChange={(open) => !open && !busy && onClose()}>
-        <Box
-          style={{ ...toolsetDialogBackdropStyle, cursor: busy ? 'not-allowed' : 'pointer' }}
-          onClick={() => !busy && onClose()}
-        />
-        <Dialog.Content style={{ ...toolsetDialogPanelStyle, maxHeight: 'min(90vh, 40rem)', overflow: 'auto' }}>
-          <Box style={{ width: '100%', minWidth: 0 }}>
-            <Flex align="start" justify="between" gap="3" mb="3">
-              <Flex align="center" gap="3" style={{ minWidth: 0, flex: 1 }}>
-                <Box
-                  style={{
-                    width: 44,
-                    height: 44,
-                    borderRadius: 'var(--radius-3)',
-                    border: '1px solid var(--gray-a4)',
-                    background: 'var(--gray-2)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    flexShrink: 0,
-                  }}
+      <AppDialog
+        open
+        onOpenChange={(open) => !open && onClose()}
+        busy={busy}
+        closeButton
+        title={t('agentBuilder.mcpCredentialsTitle')}
+        description={t('agentBuilder.mcpCredentialsDesc')}
+        footer={
+          <CredentialsActions
+            authenticated={isAuthenticated}
+            oauth={isOAuthMode}
+            hasPrimary={!isNoneMode}
+            primaryDisabled={!isFieldValid}
+            saving={saving}
+            authenticating={authenticating}
+            busy={busy}
+            closeDisabled={busy}
+            onSave={() => void handleSaveCredentials()}
+            onConnect={() => void handleOAuthConnect()}
+            onRemove={() => setRemoveConfirmOpen(true)}
+            onClose={onClose}
+          />
+        }
+      >
+        <Flex direction="column" gap="4">
+          <CredentialsSubject
+            mark={logo ? <IconTile size="lg"><McpLogoImage src={logo} size={28} /></IconTile> : <IconTile size="lg" icon="hub" />}
+            name={displayName}
+            badges={[instance.authMode]}
+          />
+
+          {isAgentScoped ? <Notice icon="smart_toy">{t('agentBuilder.agentCredentialScopeCallout')}</Notice> : null}
+          {isAgentScoped && !isNoneMode ? (
+            <Notice tone="warning">{t('agentBuilder.agentCredentialPersonalSignInWarning')}</Notice>
+          ) : null}
+          {error ? (
+            <Notice tone="danger" role="alert">
+              {error}
+            </Notice>
+          ) : null}
+
+          {isNoneMode ? <Text size="2">{t('agentBuilder.noCredentialsRequired')}</Text> : null}
+
+          {isOAuthMode ? (
+            <Notice tone={isAuthenticated ? 'success' : 'info'} icon={isAuthenticated ? 'verified_user' : 'link'}>
+              {isAuthenticated ? t('agentBuilder.oauthConnectedDesc') : t('agentBuilder.oauthPendingDesc')}
+            </Notice>
+          ) : null}
+
+          {!isOAuthMode && !isNoneMode ? (
+            <>
+              {isHeaderMode ? (
+                <FormField
+                  label={t('workspace.mcpServers.form.headerValue', { headerName: instance.headerName || 'Authorization' })}
                 >
-                  {logo ? <McpLogoImage src={logo} size={28} /> : <MaterialIcon name="hub" size={28} color="var(--slate-11)" />}
-                </Box>
-                <Box style={{ minWidth: 0 }}>
-                  <Dialog.Title style={{ marginBottom: 4 }}>{t('agentBuilder.mcpCredentialsTitle')}</Dialog.Title>
-                  <Text size="3" weight="bold" style={{ color: 'var(--slate-12)', display: 'block' }}>
-                    {displayName}
-                  </Text>
-                  <Flex gap="2" wrap="wrap" mt="2">
-                    <Badge size="1" color="gray">
-                      {instance.authMode}
-                    </Badge>
-                  </Flex>
-                </Box>
-              </Flex>
-              <IconButton variant="ghost" color="gray" onClick={() => !busy && onClose()} disabled={busy} aria-label={t('common.close')}>
-                <MaterialIcon name="close" size={20} />
-              </IconButton>
-            </Flex>
-
-            <Dialog.Description size="2" mb="3" style={{ color: 'var(--slate-11)' }}>
-              {t('agentBuilder.mcpCredentialsDesc')}
-            </Dialog.Description>
-
-            {isAgentScoped ? (
-              <Callout.Root color="jade" variant="surface" size="1" mb="3">
-                <Callout.Icon>
-                  <MaterialIcon name="smart_toy" size={18} />
-                </Callout.Icon>
-                <Callout.Text size="1" style={{ color: 'var(--slate-11)' }}>
-                  {t('agentBuilder.agentCredentialScopeCallout')}
-                </Callout.Text>
-              </Callout.Root>
-            ) : null}
-            {isAgentScoped && !isNoneMode ? (
-              <Callout.Root color="amber" variant="surface" size="1" mb="3">
-                <Callout.Icon>
-                  <MaterialIcon name="warning" size={18} />
-                </Callout.Icon>
-                <Callout.Text size="1">{t('agentBuilder.agentCredentialPersonalSignInWarning')}</Callout.Text>
-              </Callout.Root>
-            ) : null}
-
-            {error ? (
-              <Callout.Root color="red" variant="surface" size="1" mb="3">
-                <Callout.Text style={{ flex: 1, minWidth: 0 }}>{error}</Callout.Text>
-              </Callout.Root>
-            ) : null}
-
-            {isNoneMode ? <Text size="2">{t('agentBuilder.noCredentialsRequired')}</Text> : null}
-
-            {isOAuthMode ? (
-              <Callout.Root color="blue" variant="surface" size="1">
-                <Callout.Icon>
-                  <MaterialIcon name={isAuthenticated ? 'verified_user' : 'link'} size={18} />
-                </Callout.Icon>
-                <Callout.Text size="1" style={{ color: 'var(--slate-11)' }}>
-                  {isAuthenticated ? t('agentBuilder.oauthConnectedDesc') : t('agentBuilder.oauthPendingDesc')}
-                </Callout.Text>
-              </Callout.Root>
-            ) : null}
-
-            {!isOAuthMode && !isNoneMode ? (
-              <Flex direction="column" gap="4">
-                <Separator size="4" />
-                {isHeaderMode ? (
-                  <Box>
-                    <Text size="2" weight="medium" mb="2" style={{ color: 'var(--slate-12)', display: 'block' }}>
-                      {t('workspace.mcpServers.form.headerValue', { headerName: instance.headerName || 'Authorization' })}
-                    </Text>
+                  <SecretTextField
+                    size="2"
+                    value={headerValue}
+                    onChange={(e) => setHeaderValue(e.target.value)}
+                    disabled={busy}
+                    autoFocus
+                  />
+                </FormField>
+              ) : multiEnv ? (
+                envKeys.map((envKey, index) => (
+                  <FormField key={envKey} label={envKey} required={requiredEnv.includes(envKey)} optional={!requiredEnv.includes(envKey)}>
                     <SecretTextField
                       size="2"
-                      value={headerValue}
-                      onChange={(e) => setHeaderValue(e.target.value)}
+                      masked={isSecretFieldName(envKey)}
+                      value={envValues[envKey] ?? ''}
+                      onChange={(e) => setEnvValues((prev) => ({ ...prev, [envKey]: e.target.value }))}
                       disabled={busy}
-                      autoFocus
+                      autoFocus={index === 0}
                     />
-                  </Box>
-                ) : multiEnv ? (
-                  envKeys.map((envKey, index) => (
-                    <Box key={envKey}>
-                      <Text size="2" weight="medium" mb="2" style={{ color: 'var(--slate-12)', display: 'block' }}>
-                        {envKey}
-                        {!requiredEnv.includes(envKey) ? ' (optional)' : ''}
-                      </Text>
-                      <SecretTextField
-                        size="2"
-                        masked={isSecretFieldName(envKey)}
-                        value={envValues[envKey] ?? ''}
-                        onChange={(e) => setEnvValues((prev) => ({ ...prev, [envKey]: e.target.value }))}
-                        disabled={busy}
-                        autoFocus={index === 0}
-                      />
-                    </Box>
-                  ))
-                ) : (
-                  <Box>
-                    <Text size="2" weight="medium" mb="2" style={{ color: 'var(--slate-12)', display: 'block' }}>
-                      {t('workspace.mcpServers.form.apiToken')}
-                    </Text>
-                    <SecretTextField
-                      size="2"
-                      value={apiToken}
-                      onChange={(e) => setApiToken(e.target.value)}
-                      disabled={busy}
-                      autoFocus
-                    />
-                  </Box>
-                )}
-                {isAuthenticated ? (
-                  <Callout.Root color="green" variant="surface" size="1">
-                    <Callout.Text size="1">{t('agentBuilder.credentialUpdateHint')}</Callout.Text>
-                  </Callout.Root>
-                ) : null}
-              </Flex>
-            ) : null}
+                  </FormField>
+                ))
+              ) : (
+                <FormField label={t('workspace.mcpServers.form.apiToken')}>
+                  <SecretTextField
+                    size="2"
+                    value={apiToken}
+                    onChange={(e) => setApiToken(e.target.value)}
+                    disabled={busy}
+                    autoFocus
+                  />
+                </FormField>
+              )}
+              {isAuthenticated ? <Notice tone="success">{t('agentBuilder.credentialUpdateHint')}</Notice> : null}
+            </>
+          ) : null}
 
-            {tools.length > 0 ? (
-              <Box mt="4">
-                <Text size="2" weight="medium" mb="2" style={{ color: 'var(--slate-12)', display: 'block' }}>
-                  {t('agentBuilder.availableToolsHeading', { count: tools.length })}
-                </Text>
-                <Flex gap="2" wrap="wrap" align="center">
-                  {tools.slice(0, 12).map((tool) => (
-                    <Badge key={tool.namespacedName || tool.name} size="1" color="gray" variant="surface">
-                      {tool.name}
-                    </Badge>
-                  ))}
-                  {tools.length > 12 ? (
-                    <Badge size="1" color="gray" variant="soft">
-                      {t('agentBuilder.moreItems', { count: tools.length - 12 })}
-                    </Badge>
-                  ) : null}
-                </Flex>
-              </Box>
-            ) : null}
+          <CredentialsTools names={tools.map((tool) => tool.name)} />
+        </Flex>
+      </AppDialog>
 
-            <Separator size="4" my="4" />
-
-            {showFooterPrimaryCluster ? (
-              <Box style={toolsetDialogFooterToolbarStyle}>
-                {isOAuthMode ? (
-                  <Flex wrap="wrap" gap="2" style={{ ...toolsetDialogPrimaryActionsStyle, ...toolsetDialogFooterPrimaryClusterStyle }}>
-                    <Button size="2" variant="soft" color="green" onClick={() => void handleOAuthConnect()} disabled={busy}>
-                      {authenticating
-                        ? t('agentBuilder.waitingOAuth')
-                        : isAuthenticated
-                          ? t('agentBuilder.reconnectOAuth')
-                          : t('agentBuilder.authenticateOAuth')}
-                    </Button>
-                    {isAuthenticated ? (
-                      <Button size="2" variant="soft" color="red" onClick={() => setRemoveConfirmOpen(true)} disabled={busy}>
-                        {t('agentBuilder.disconnectOAuth')}
-                      </Button>
-                    ) : null}
-                  </Flex>
-                ) : (
-                  <Flex wrap="wrap" gap="2" style={{ ...toolsetDialogPrimaryActionsStyle, ...toolsetDialogFooterPrimaryClusterStyle }}>
-                    <LoadingButton
-                      size="2"
-                      variant="soft"
-                      color="green"
-                      onClick={() => void handleSaveCredentials()}
-                      disabled={!isFieldValid || (busy && !saving)}
-                      loading={saving}
-                      loadingLabel={t('agentBuilder.savingCredentials')}
-                    >
-                      {isAuthenticated ? t('agentBuilder.updateCredentials') : t('agentBuilder.saveCredentials')}
-                    </LoadingButton>
-                    {isAuthenticated ? (
-                      <Button size="2" variant="soft" color="red" onClick={() => setRemoveConfirmOpen(true)} disabled={busy}>
-                        {t('agentBuilder.removeCredentials')}
-                      </Button>
-                    ) : null}
-                  </Flex>
-                )}
-                <Box style={{ flexShrink: 0, marginInlineStart: 'auto' }}>
-                  <Button size="2" variant="outline" color="gray" onClick={() => !busy && onClose()} disabled={busy}>
-                    {isAuthenticated ? t('common.close') : t('action.cancel')}
-                  </Button>
-                </Box>
-              </Box>
-            ) : (
-              <Flex justify="end" width="100%">
-                <Button size="2" variant="soft" color="gray" onClick={() => !busy && onClose()} disabled={busy}>
-                  {t('common.close')}
-                </Button>
-              </Flex>
-            )}
-          </Box>
-        </Dialog.Content>
-      </Dialog.Root>
-
-      <Dialog.Root open={removeConfirmOpen} onOpenChange={setRemoveConfirmOpen}>
-        <Box
-          style={{ ...toolsetDialogBackdropStyle, zIndex: 1001, cursor: removing ? 'not-allowed' : 'pointer' }}
-          onClick={() => !removing && setRemoveConfirmOpen(false)}
-        />
-        <Dialog.Content style={{ ...toolsetDialogPanelStyle, maxWidth: 'min(28rem, calc(100vw - 2rem))', zIndex: 1002 }}>
-          <Dialog.Title>
-            {isOAuthMode
-              ? t('agentBuilder.disconnectOAuthTitle', { name: displayName })
-              : t('agentBuilder.removeCredentialsTitle')}
-          </Dialog.Title>
-          <Text size="2" mb="3" style={{ color: 'var(--slate-11)' }}>
-            {isOAuthMode
-              ? t('agentBuilder.disconnectOAuthDesc', { name: displayName })
-              : t('agentBuilder.removeCredentialsDesc', { name: displayName })}
-          </Text>
-          <Flex gap="2" justify="end">
-            <Dialog.Close>
-              <Button variant="outline" color="gray" disabled={removing}>
-                {t('action.cancel')}
-              </Button>
-            </Dialog.Close>
-            <Button color="red" onClick={() => void handleRemoveConfirmed()} disabled={removing}>
-              {removing
-                ? isOAuthMode
-                  ? t('agentBuilder.disconnectOAuthProgress')
-                  : t('agentBuilder.removing')
-                : isOAuthMode
-                  ? t('agentBuilder.disconnectOAuth')
-                  : t('agentBuilder.remove')}
-            </Button>
-          </Flex>
-        </Dialog.Content>
-      </Dialog.Root>
+      <ConfirmationDialog
+        open={removeConfirmOpen}
+        onOpenChange={setRemoveConfirmOpen}
+        title={
+          isOAuthMode
+            ? t('agentBuilder.disconnectOAuthTitle', { name: displayName })
+            : t('agentBuilder.removeCredentialsTitle')
+        }
+        message={
+          isOAuthMode
+            ? t('agentBuilder.disconnectOAuthDesc', { name: displayName })
+            : t('agentBuilder.removeCredentialsDesc', { name: displayName })
+        }
+        confirmLabel={isOAuthMode ? t('agentBuilder.disconnectOAuth') : t('agentBuilder.remove')}
+        confirmLoadingLabel={isOAuthMode ? t('agentBuilder.disconnectOAuthProgress') : t('agentBuilder.removing')}
+        isLoading={removing}
+        onConfirm={() => void handleRemoveConfirmed()}
+      />
     </>
   );
 }

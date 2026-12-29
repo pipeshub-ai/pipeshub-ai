@@ -5,9 +5,13 @@ import { sidePanelFrame } from '@/app/components/ui/responsive';
 import { useTranslation } from 'react-i18next';
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { AlertDialog, Dialog, Flex, Box, Text, Button, IconButton, VisuallyHidden } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { AlertDialog, Dialog, Flex, Box, Text, VisuallyHidden } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
+import { Card } from '@/app/components/ui/card';
+import { EmptyState } from '@/app/components/ui/empty-state';
+import { IconTile } from '@/app/components/ui/icon-tile';
+import { Notice } from '@/app/components/ui/notice';
 import { useUserStore } from '@/lib/store/user-store';
 import { useAuthStore } from '@/config';
 import { usePaginatedList } from '@/app/(main)/workspace/hooks/use-paginated-list';
@@ -52,6 +56,14 @@ const REMOVE_TARGET_KEYS: Partial<Record<ShareEntityType, string>> = {
   project: 'shareSidebar.removeTarget.project',
   artifact: 'shareSidebar.removeTarget.artifact',
 };
+
+function SectionLabel({ children, ...margins }: { children: React.ReactNode; mt?: '4'; mb?: '2' }) {
+  return (
+    <Text as="div" size="1" weight="medium" {...margins} style={{ color: 'var(--text-secondary)' }}>
+      {children}
+    </Text>
+  );
+}
 
 interface ShareSidebarProps {
   open: boolean;
@@ -549,10 +561,9 @@ export function ShareSidebar({
           ...sidePanelFrame(isMobile),
           padding: 0,
           margin: 0,
-          background: 'var(--frost-bg)',
-          border: '1px solid var(--olive-3)',
-          borderRadius: isMobile ? 0 : 'var(--radius-2)',
-          backdropFilter: 'var(--frost-filter)',
+          background: 'var(--surface-raised)',
+          border: '1px solid var(--border-subtle)',
+          borderRadius: isMobile ? 0 : 'var(--radius-4)',
           overflow: 'hidden',
           display: 'flex',
           flexDirection: 'column',
@@ -571,47 +582,18 @@ export function ShareSidebar({
               justify="between"
               style={{
                 padding: '12px 16px',
-                borderBottom: '1px solid var(--olive-3)',
+                borderBottom: '1px solid var(--border-subtle)',
                 flexShrink: 0,
               }}
             >
               <Flex align="center" gap="2">
-                <IconButton
-                  variant="ghost"
-                  color="gray"
-                  size="2"
-                  onClick={() => setCurrentView('share')}
-                  aria-label={t('common.back')}
-                >
-                  <MaterialIcon name="arrow_back" size={18} color="var(--slate-11)" />
-                </IconButton>
-                <Flex
-                  align="center"
-                  justify="center"
-                  style={{
-                    width: 28,
-                    height: 28,
-                    borderRadius: '50%',
-                    backgroundColor: 'var(--slate-3)',
-                  }}
-                >
-                  <MaterialIcon name="group" size={16} color="var(--slate-11)" />
-                </Flex>
-                <Text size="3" weight="medium" style={{ color: 'var(--slate-12)' }}>
+                <IconButton size="md" icon="arrow_back" onClick={() => setCurrentView('share')} aria-label={t('common.back')} />
+                <IconTile icon="group" size="sm" />
+                <Text size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
                   {t('workspace.teams.createTeam')}
                 </Text>
               </Flex>
-              <IconButton
-                variant="ghost"
-                // Radix ghost buttons pull out by their padding; keep the header's own inset
-                style={{ margin: 0 }}
-                color="gray"
-                size="2"
-                onClick={() => onOpenChange(false)}
-                aria-label={t('common.close')}
-              >
-                <MaterialIcon name="close" size={18} color="var(--slate-11)" />
-              </IconButton>
+              <IconButton size="md" icon="close" onClick={() => onOpenChange(false)} aria-label={t('common.close')} />
             </Flex>
 
             {/* Scrollable body */}
@@ -631,29 +613,25 @@ export function ShareSidebar({
               gap="2"
               style={{
                 padding: '12px 16px',
-                borderTop: '1px solid var(--olive-3)',
+                borderTop: '1px solid var(--border-subtle)',
                 flexShrink: 0,
               }}
             >
               <Button
-                variant="outline"
-                color="gray"
-                size="2"
+                intent="secondary"
                 onClick={() => setCurrentView('share')}
                 disabled={createFormState.isSubmitting}
               >
                 {t('action.cancel')}
               </Button>
-              <LoadingButton
-                variant="solid"
-                size="2"
+              <Button
                 onClick={() => createFormRef.current?.submit()}
                 disabled={!createFormState.isValid}
                 loading={createFormState.isSubmitting}
                 loadingLabel={t('action.creating')}
               >
                 {t('workspace.teams.createTeam')}
-              </LoadingButton>
+              </Button>
             </Flex>
           </Flex>
         ) : (
@@ -663,24 +641,14 @@ export function ShareSidebar({
               align="center"
               justify="between"
               style={{
-                padding: '8px 16px',
-                borderBottom: '1px solid var(--olive-3)',
+                padding: '8px 8px 8px 16px',
+                borderBottom: '1px solid var(--border-subtle)',
               }}
             >
-              <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+              <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
                 {adapter.sidebarTitle}
               </Text>
-              <IconButton
-                variant="ghost"
-                // Radix ghost buttons pull out by their padding; keep the header's own inset
-                style={{ margin: 0 }}
-                color="gray"
-                size="2"
-                onClick={() => onOpenChange(false)}
-                aria-label={t('common.close')}
-              >
-                <MaterialIcon name="close" size={16} color="var(--text-secondary)" />
-              </IconButton>
+              <IconButton size="md" icon="close" onClick={() => onOpenChange(false)} aria-label={t('common.close')} />
             </Flex>
 
             {/* The caller's settings (who can find it, what new chats share) come first, as General access does in the
@@ -726,10 +694,10 @@ export function ShareSidebar({
                           : 'var(--accent-11)';
                     return (
                       <Flex key={s.id} direction="column" style={{ minWidth: 0 }}>
-                        <Text size="1" weight="medium" truncate style={{ color: 'var(--slate-12)' }}>
+                        <Text size="1" weight="medium" truncate style={{ color: 'var(--text-primary)' }}>
                           {s.name || s.email}
                         </Text>
-                        <Text size="1" style={{ color: check ? color : 'var(--slate-11)' }}>
+                        <Text size="1" style={{ color: check ? color : 'var(--text-secondary)' }}>
                           {check
                             ? (check.message ??
                               t(
@@ -752,21 +720,9 @@ export function ShareSidebar({
                 </Text>
               )}
               {adapter.notice && (
-                <Flex
-                  align="start"
-                  gap="2"
-                  style={{
-                    marginTop: 8,
-                    padding: '8px 10px',
-                    borderRadius: 'var(--radius-2)',
-                    background: 'var(--amber-a3)',
-                  }}
-                >
-                  <MaterialIcon name="info" size={16} color="var(--amber-11)" />
-                  <Text size="1" style={{ color: 'var(--slate-12)' }}>
-                    {adapter.notice}
-                  </Text>
-                </Flex>
+                <Notice tone="warning" icon="info" mt="2">
+                  {adapter.notice}
+                </Notice>
               )}
             </Box>
 
@@ -801,26 +757,14 @@ export function ShareSidebar({
                       style={{ marginTop: 'var(--space-2)', marginBottom: 'var(--space-2)' }}
                     >
                       {filteredTeams.length > 0 && (
-                        <Text
-                          size="1"
-                          weight="medium"
-                          style={{
-                            color: 'var(--text-secondary)',
-                            letterSpacing: '0.05em',
-                          }}
-                        >
-                          {t('shareSidebar.suggestedTeams')}
-                        </Text>
+                        <SectionLabel>{t('shareSidebar.suggestedTeams')}</SectionLabel>
                       )}
                       <Button
-                        variant="ghost"
-                        color="gray"
-                        size="1"
+                        intent="quiet"
+                        size="sm"
+                        icon="add"
                         onClick={() => setCurrentView('create-team')}
                       >
-                        <span aria-hidden="true" style={{ display: 'inline-flex' }}>
-                          <MaterialIcon name="add" size={14} color="var(--emerald-11)" />
-                        </span>
                         {t('shareSidebar.createNewTeam')}
                       </Button>
                     </Flex>
@@ -851,21 +795,7 @@ export function ShareSidebar({
                   {/* Suggested members */}
                   {filteredMembers.length > 0 && (
                     <>
-                      <Text
-                        size="1"
-                        weight="medium"
-                        style={{
-                          color: 'var(--slate-11)',
-                          marginTop: 16,
-                          marginBottom: 8,
-                          display: 'block',
-                          // textTransform: 'uppercase',
-                          letterSpacing: '0.05em',
-                          fontStyle: 'normal',
-                        }}
-                      >
-                        {t('shareSidebar.suggestedMembers')}
-                      </Text>
+                      <SectionLabel mt="4" mb="2">{t('shareSidebar.suggestedMembers')}</SectionLabel>
                       {filteredMembers.slice(0, SUGGESTED_MEMBERS_SHOWN).map((user) => (
                         <ShareableRow
                           key={user.id}
@@ -891,44 +821,25 @@ export function ShareSidebar({
 
                   {/* The member list did not load: say so, with the reason, and offer to load it again. */}
                   {membersLoadFailure && (
-                    <Flex
-                      direction="column"
-                      align="start"
-                      gap="2"
+                    <Notice
+                      tone="danger"
                       role="alert"
-                      style={{ marginTop: 16, padding: 'var(--space-3)', borderRadius: 'var(--radius-2)', background: 'var(--red-a2)' }}
+                      mt="4"
+                      title={t('shareSidebar.membersLoadFailed')}
+                      action={
+                        <Button size="sm" intent="secondary" onClick={() => setReloadKey((k) => k + 1)}>
+                          {t('shareSidebar.membersRetry')}
+                        </Button>
+                      }
                     >
-                      <Text size="2" weight="medium" style={{ color: 'var(--red-11)' }}>
-                        {t('shareSidebar.membersLoadFailed')}
-                      </Text>
-                      {membersLoadReason && (
-                        <Text size="1" style={{ color: 'var(--slate-11)' }}>
-                          {membersLoadReason}
-                        </Text>
-                      )}
-                      <Button size="2" variant="soft" onClick={() => setReloadKey((k) => k + 1)}>
-                        {t('shareSidebar.membersRetry')}
-                      </Button>
-                    </Flex>
+                      {membersLoadReason}
+                    </Notice>
                   )}
 
                   {/* Existing members */}
                   {existingMembers.length > 0 && (
                     <>
-                      <Text
-                        size="1"
-                        weight="medium"
-                        style={{
-                          color: 'var(--slate-11)',
-                          marginTop: 16,
-                          marginBottom: 8,
-                          display: 'block',
-                          // textTransform: 'uppercase',
-                          letterSpacing: '0.05em',
-                        }}
-                      >
-                        {t('workspace.teams.detail.members')}
-                      </Text>
+                      <SectionLabel mt="4" mb="2">{t('workspace.teams.detail.members')}</SectionLabel>
                       {/* Teams first, then users */}
                       {[...existingMembers]
                         .sort((a, b) => {
@@ -967,7 +878,7 @@ export function ShareSidebar({
 
                   {/* Loading more indicator */}
                   {paginated.isLoadingMore && (
-                    <Text size="1" style={{ color: 'var(--slate-11)', textAlign: 'center', padding: 8, display: 'block' }}>
+                    <Text size="1" style={{ color: 'var(--text-secondary)', textAlign: 'center', padding: 8, display: 'block' }}>
                       {t('shareSidebar.loadingMoreUsers')}
                     </Text>
                   )}
@@ -977,15 +888,7 @@ export function ShareSidebar({
                     filteredMembers.length === 0 &&
                     existingMembers.length === 0 &&
                     !membersLoadFailure && (
-                      <Flex
-                        align="center"
-                        justify="center"
-                        style={{ padding: '40px 0' }}
-                      >
-                        <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                          {t('shareSidebar.noResults')}
-                        </Text>
-                      </Flex>
+                      <EmptyState title={t('shareSidebar.noResults')} />
                     )}
                 </>
               )}
@@ -998,30 +901,26 @@ export function ShareSidebar({
               gap="2"
               style={{
                 padding: '12px 16px',
-                borderTop: '1px solid var(--olive-3)',
+                borderTop: '1px solid var(--border-subtle)',
                 flexShrink: 0,
               }}
             >
               <Button
-                variant="outline"
-                color="gray"
-                size="2"
+                intent="secondary"
                 onClick={() => onOpenChange(false)}
               >
                 {canAdd ? t('action.cancel') : t('common.close')}
               </Button>
 
               {canAdd && (
-              <LoadingButton
-                variant="solid"
-                size="2"
+              <Button
                 onClick={handleShare}
                 disabled={selectedItems.length === 0 || selectedItems.some((s) => s.isInvalid) || blockedByCheck}
                 loading={isSubmitting}
                 loadingLabel={t('shareSidebar.sharing')}
               >
                 {t('action.share')}
-              </LoadingButton>
+              </Button>
               )}
             </Flex>
           </Flex>
@@ -1044,18 +943,7 @@ export function ShareSidebar({
               )}
             </AlertDialog.Description>
             {pendingRemoval && (
-              <Flex
-                direction="column"
-                gap="2"
-                mt="3"
-                data-testid="remove-access-member"
-                style={{
-                  padding: 'var(--space-3)',
-                  border: '1px solid var(--olive-3)',
-                  borderRadius: 'var(--radius-3)',
-                  background: 'var(--olive-2)',
-                }}
-              >
+              <Card surface="subtle" padding="sm" mt="3" data-testid="remove-access-member">
                 <ShareableRow
                   type={pendingRemoval.type === 'user' ? 'member' : 'team'}
                   name={pendingRemoval.name}
@@ -1069,23 +957,23 @@ export function ShareSidebar({
                   avatarUrl={pendingRemoval.avatarUrl}
                 />
                 {adapter.supportsRoles && (pendingRemoval.type === 'user' || adapter.teamsHaveRoles) && (
-                  <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                  <Text as="p" size="1" mt="2" style={{ color: 'var(--text-secondary)' }}>
                     {t('shareSidebar.removeConfirmCurrentAccess', {
                       role: (adapter.roleOptions?.labels ?? roleLabels)[pendingRemoval.role]?.label ?? pendingRemoval.role,
                     })}
                   </Text>
                 )}
-              </Flex>
+              </Card>
             )}
             <Flex gap="2" justify="end" mt="4">
               <AlertDialog.Cancel>
-                <Button variant="outline" color="gray">
+                <Button intent="secondary">
                   {t('action.cancel')}
                 </Button>
               </AlertDialog.Cancel>
               <AlertDialog.Action>
                 <Button
-                  color="red"
+                  intent="danger"
                   onClick={() => {
                     if (pendingRemoval) void removeMemberNow(pendingRemoval.id, pendingRemoval.type);
                     setPendingRemoval(null);

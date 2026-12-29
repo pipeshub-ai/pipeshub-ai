@@ -3,9 +3,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import useSWR from 'swr';
 import { useTranslation } from 'react-i18next';
-import { Box, Flex, Switch, Text } from '@radix-ui/themes';
+import { Box, Text } from '@radix-ui/themes';
 import { SWR_POLICY } from '@/lib/api/swr-cache';
-import { SettingsSection } from '../../components';
+import { SettingsSection, SwitchRow } from '../../components';
 import type { GeneralPageSettings } from '../general-page-settings';
 import { METRICS_KEY, MetricsApi, storedSwitch } from './api';
 
@@ -57,32 +57,21 @@ export function useGeneralDataCollection(active: boolean): GeneralPageSettings {
   }, [mutate]);
 
   const section = telemetryEnabled ? (
-    <SettingsSection
-      title={t('workspace.general.dataCollection')}
-      rightAction={
-        <Flex align="center" gap="2">
-          <Switch aria-label={t('workspace.general.enableDataCollection')} checked={checked} onCheckedChange={setChecked} size="1" />
-          <Text size="2" style={{ color: 'var(--slate-11)' }}>
-            {t('workspace.general.enableDataCollection')}
-          </Text>
-        </Flex>
-      }
-    >
-      <Box style={{ padding: 'var(--space-4) var(--space-5)' }}>
-        {/* By the saved switch: collection follows what was saved, not an unsaved toggle. */}
-        {saved && (
-          <Text
-            size="2"
-            weight="medium"
-            style={{ color: 'var(--accent-11)', display: 'block', marginBottom: 'var(--space-3)' }}
-          >
-            {t(unknown ? 'workspace.general.dataCollectionUnknown' : 'workspace.general.dataCollectionActive')}
-          </Text>
-        )}
-        <Text size="2" style={{ color: 'var(--slate-11)', display: 'block', marginBottom: 'var(--space-3)' }}>
-          {t('workspace.general.dataCollectionDescription')}
+    <SettingsSection title={t('workspace.general.dataCollection')} gap="4">
+      {/* By the saved switch: collection follows what was saved, not an unsaved toggle. */}
+      {saved && (
+        <Text size="2" weight="medium" style={{ color: 'var(--accent-11)' }}>
+          {t(unknown ? 'workspace.general.dataCollectionUnknown' : 'workspace.general.dataCollectionActive')}
         </Text>
-        <Flex direction="column" gap="2" style={{ paddingLeft: 'var(--space-1)' }}>
+      )}
+      <SwitchRow
+        label={t('workspace.general.enableDataCollection')}
+        description={t('workspace.general.dataCollectionDescription')}
+        checked={checked}
+        onChange={setChecked}
+      />
+      <Box asChild m="0" pl="4">
+        <ul>
           {[
             t('workspace.general.dataCollectionReason1'),
             t('workspace.general.dataCollectionReason2'),
@@ -90,23 +79,11 @@ export function useGeneralDataCollection(active: boolean): GeneralPageSettings {
             t('workspace.general.dataCollectionReason4'),
             t('workspace.general.dataCollectionReason5'),
           ].map((item) => (
-            <Flex key={item} align="start" gap="2">
-              <Box
-                style={{
-                  width: 'var(--space-1)',
-                  height: 'var(--space-1)',
-                  borderRadius: '50%',
-                  backgroundColor: 'var(--slate-9)',
-                  marginTop: 'var(--space-2)',
-                  flexShrink: 0,
-                }}
-              />
-              <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                {item}
-              </Text>
-            </Flex>
+            <li key={item} style={{ color: 'var(--text-secondary)' }}>
+              <Text size="2">{item}</Text>
+            </li>
           ))}
-        </Flex>
+        </ul>
       </Box>
     </SettingsSection>
   ) : null;

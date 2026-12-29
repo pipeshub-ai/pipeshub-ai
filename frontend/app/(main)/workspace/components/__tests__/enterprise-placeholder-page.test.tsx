@@ -7,7 +7,7 @@ vi.mock('@/app/components/ui/MaterialIcon', () => ({
   MaterialIcon: ({ name }: { name: string }) => <span>{name}</span>,
 }));
 // jsdom has no matchMedia.
-vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false }));
+vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false, useIsBelowDesktop: () => false }));
 
 const replace = vi.fn();
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace, push: vi.fn() }) }));

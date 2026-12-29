@@ -1,11 +1,14 @@
 'use client';
 
 import React, { useId, useMemo, useState } from 'react';
-import { Box, Flex, IconButton, Text, TextArea, Tooltip } from '@radix-ui/themes';
+import { Box, Flex, Text, TextArea } from '@radix-ui/themes';
+import { Card } from '@/app/components/ui/card';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Fold } from '@/app/components/ui/fold';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { pressable } from '@/app/components/ui/pressable';
 import { formatFileSize } from '@/app/components/file-preview/utils';
 import type { AppliedFilters } from '@/chat/types';
 import type { ProjectDetail, ProjectKnowledgeScope } from '@/chat/project-types';
@@ -15,7 +18,7 @@ import { ConnectorsCard } from './connectors-card';
 import { CollectionsCard } from './collections-card';
 import { FilesCard } from './files-card';
 import { ToolsMcpCard } from './tools-mcp-card';
-import { PanelCard, PanelHeader } from './panel-section';
+import { PanelHeader } from './panel-section';
 
 export type SetupSectionKey = 'instructions' | 'files' | 'connectors' | 'collections' | 'tools' | 'members';
 
@@ -64,32 +67,19 @@ function SetupRow({
     setHasExpanded(true);
   }
   return (
-    <Box style={{ borderTop: isFirst ? 'none' : '1px solid var(--olive-4)' }}>
+    <Box style={{ borderTop: isFirst ? 'none' : '1px solid var(--border-subtle)' }}>
       <Flex
         align="center"
         justify="between"
         gap="2"
-        role={clickable ? 'button' : undefined}
-        tabIndex={clickable ? 0 : undefined}
-        onClick={clickable ? onToggle : undefined}
-        onKeyDown={
-          clickable
-            ? (e) => {
-                // A key pressed on the nested `action` button bubbles here; handling it
-                // would cancel that button's own activation and toggle the row instead.
-                if (e.target !== e.currentTarget) return;
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  onToggle();
-                }
-              }
-            : undefined
-        }
-        style={{ padding: 'var(--space-3) 0', cursor: clickable ? 'pointer' : 'default' }}
+        {...(clickable ? pressable(onToggle) : {})}
+        aria-expanded={expandable && clickable ? expanded : undefined}
+        className={clickable ? 'hover-row' : undefined}
+        style={{ padding: 'var(--space-3) var(--space-4)' }}
       >
         <Flex align="center" gap="2" style={{ minWidth: 0, flex: 1 }}>
-          <MaterialIcon name={icon} size={16} color="var(--slate-11)" />
-          <Text size="2" style={{ color: 'var(--slate-12)' }}>
+          <MaterialIcon name={icon} size={16} color="var(--text-secondary)" />
+          <Text size="2" style={{ color: 'var(--text-primary)' }}>
             {label}
           </Text>
         </Flex>
@@ -100,7 +90,7 @@ function SetupRow({
             <Text
               size="1"
               style={{
-                color: 'var(--slate-11)',
+                color: 'var(--text-secondary)',
                 maxWidth: 130,
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
@@ -116,10 +106,10 @@ function SetupRow({
             <MaterialIcon
               name="chevron_right"
               size={16}
-              color="var(--slate-11)"
+              color="var(--text-secondary)"
               style={{
                 transform: expanded ? 'rotate(90deg)' : 'none',
-                transition: expandable ? 'transform 0.15s ease' : undefined,
+                transition: expandable ? 'transform var(--motion-control) var(--motion-ease)' : undefined,
                 display: 'block',
                 flexShrink: 0,
               }}
@@ -129,7 +119,7 @@ function SetupRow({
       </Flex>
       {expandable && (
         <Fold open={expanded} keepMounted={!lazy || hasExpanded}>
-          <Box style={{ paddingBottom: 'var(--space-3)' }}>{children}</Box>
+          <Box style={{ padding: 'var(--space-1) var(--space-4) var(--space-4)' }}>{children}</Box>
         </Fold>
       )}
     </Box>
@@ -141,7 +131,7 @@ function SetStatus({ done, text }: { done: boolean; text: string }) {
   return (
     <Flex align="center" gap="1">
       {done && <MaterialIcon name="check" size={14} color="var(--jade-11)" />}
-      <Text size="1" style={{ color: done ? 'var(--jade-11)' : 'var(--slate-11)' }}>
+      <Text size="1" style={{ color: done ? 'var(--jade-11)' : 'var(--text-secondary)' }}>
         {text}
       </Text>
     </Flex>
@@ -272,11 +262,11 @@ export function ProjectSettingsPanel({
   };
 
   return (
-    <PanelCard>
+    <Card padding="none" surface="subtle" style={{ overflow: 'hidden' }}>
       <PanelHeader
         title={t('chat.projects.workspace.projectSetupTitle', { defaultValue: 'Project setup' })}
         trailing={
-          <Text size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
+          <Text size="1" weight="medium" style={{ color: 'var(--text-secondary)' }}>
             {t('chat.projects.workspace.projectSetupProgress', {
               defaultValue: '{{done}} / {{total}}',
               done: setupProgress,
@@ -285,205 +275,197 @@ export function ProjectSettingsPanel({
           </Text>
         }
       />
-      <Box style={{ padding: '0 var(--space-4)' }}>
-        {/* Instructions */}
-        <SetupRow
-          icon="description"
-          label={t('chat.projects.workspace.instructionsTitle')}
-          statusText={
-            <SetStatus
-              done={hasInstructions}
-              text={
-                hasInstructions
-                  ? t('chat.projects.workspace.statusSet', { defaultValue: 'Set' })
-                  : t('chat.projects.workspace.statusNotSet', { defaultValue: 'Not set' })
-              }
+      {/* Instructions */}
+      <SetupRow
+        icon="description"
+        label={t('chat.projects.workspace.instructionsTitle')}
+        statusText={
+          <SetStatus
+            done={hasInstructions}
+            text={
+              hasInstructions
+                ? t('chat.projects.workspace.statusSet', { defaultValue: 'Set' })
+                : t('chat.projects.workspace.statusNotSet', { defaultValue: 'Not set' })
+            }
+          />
+        }
+        action={
+          canEdit && !isEditingInstructions ? (
+            <IconButton
+              icon="edit"
+              tooltip
+              aria-label={t('chat.projects.workspace.editInstructions')}
+              onClick={onStartEditInstructions}
+              style={{ marginBlock: -4 }}
             />
-          }
-          action={
-            canEdit && !isEditingInstructions ? (
-              <Tooltip content={t('chat.projects.workspace.editInstructions')}>
-                <IconButton
-                  size="1"
-                  variant="ghost"
-                  color="gray"
-                  aria-label={t('chat.projects.workspace.editInstructions')}
-                  onClick={onStartEditInstructions}
-                >
-                  <MaterialIcon name="edit" size={16} color="var(--gray-11)" />
-                </IconButton>
-              </Tooltip>
-            ) : undefined
-          }
-          isFirst
-          isExpanded={expandedSection === 'instructions'}
-          onToggle={() => toggleSection('instructions')}
-        >
-          {isEditingInstructions ? (
-            <Flex direction="column" gap="2">
-              <TextArea
-                value={instructionsDraft}
-                onChange={(e) => onInstructionsDraftChange(e.target.value)}
-                placeholder={t('chat.projects.workspace.instructionsPlaceholder')}
-                aria-label={t('chat.projects.workspace.instructionsTitle')}
-                aria-describedby={`${instructionsFieldId}-count`}
-                rows={12}
-                maxLength={PROJECT_INSTRUCTIONS_MAX}
-                autoFocus
-                style={{ minHeight: 220, maxHeight: '60vh', resize: 'vertical' }}
-              />
-              <Flex gap="2" justify="between" align="center">
-                <CharCount id={`${instructionsFieldId}-count`} length={instructionsDraft.length} max={PROJECT_INSTRUCTIONS_MAX} />
-                <Flex gap="2">
-                <LoadingButton
-                  size="1"
-                  variant="outline"
-                  color="gray"
+          ) : undefined
+        }
+        isFirst
+        isExpanded={expandedSection === 'instructions'}
+        onToggle={() => toggleSection('instructions')}
+      >
+        {isEditingInstructions ? (
+          <Flex direction="column" gap="2">
+            <TextArea
+              value={instructionsDraft}
+              onChange={(e) => onInstructionsDraftChange(e.target.value)}
+              placeholder={t('chat.projects.workspace.instructionsPlaceholder')}
+              aria-label={t('chat.projects.workspace.instructionsTitle')}
+              aria-describedby={`${instructionsFieldId}-count`}
+              rows={12}
+              maxLength={PROJECT_INSTRUCTIONS_MAX}
+              autoFocus
+              style={{ minHeight: 220, maxHeight: '60vh', resize: 'vertical' }}
+            />
+            <Flex gap="2" justify="between" align="center">
+              <CharCount id={`${instructionsFieldId}-count`} length={instructionsDraft.length} max={PROJECT_INSTRUCTIONS_MAX} />
+              <Flex gap="2">
+                <Button
+                  intent="secondary"
+                  size="sm"
                   onClick={onCancelEditInstructions}
                   disabled={isSavingInstructions}
                 >
                   {t('action.cancel')}
-                </LoadingButton>
-                <LoadingButton
-                  size="1"
-                  color="jade"
+                </Button>
+                <Button
+                  size="sm"
                   onClick={onSaveInstructions}
                   loading={isSavingInstructions}
                   loadingLabel={t('chat.projects.workspace.saving')}
                 >
                   {t('chat.projects.workspace.save')}
-                </LoadingButton>
-                </Flex>
+                </Button>
               </Flex>
             </Flex>
-          ) : (
-            <Text
-              size="2"
-              style={{
-                color: project.instructions ? 'var(--slate-12)' : 'var(--slate-11)',
-                whiteSpace: 'pre-wrap',
-              }}
-            >
-              {project.instructions?.trim() || t('chat.projects.workspace.noInstructions')}
-            </Text>
-          )}
-        </SetupRow>
+          </Flex>
+        ) : (
+          <Text
+            size="2"
+            style={{
+              color: project.instructions ? 'var(--text-primary)' : 'var(--text-secondary)',
+              whiteSpace: 'pre-wrap',
+            }}
+          >
+            {project.instructions?.trim() || t('chat.projects.workspace.noInstructions')}
+          </Text>
+        )}
+      </SetupRow>
 
-        {/* Files (backed by the project's hidden linked Collection) */}
-        <SetupRow
-          icon="attach_file"
-          label={t('chat.projects.workspace.filesTitle')}
-          statusText={
-            fileSummary.count === 0
-              ? t('chat.projects.workspace.filesStatusNone', { defaultValue: 'No files' })
-              : fileSummary.totalBytes > 0
-                ? t('chat.projects.workspace.filesStatusCountWithSize', {
-                    count: fileSummary.count,
-                    size: formatFileSize(fileSummary.totalBytes),
-                    defaultValue: '{{count}} files · {{size}}',
-                  })
-                : t('chat.projects.workspace.filesStatusCount', {
-                    count: fileSummary.count,
-                    defaultValue: '{{count}} files',
-                  })
-          }
-          isFirst={false}
-          isExpanded={expandedSection === 'files'}
-          onToggle={() => toggleSection('files')}
-        >
-          <FilesCard
-            projectId={project._id}
-            linkedKnowledgeBaseId={project.linkedKnowledgeBaseId}
-            canEdit={canEdit}
-            isDirectEditor={isDirectEditor}
-            onKbCreated={onKbCreated}
-            onSummaryChange={setFileSummary}
-          />
-        </SetupRow>
-
-        {/* Connectors (knowledgeScope.apps — indexed sources, not action toolsets) */}
-        <SetupRow
-          icon="hub"
-          label={t('chat.projects.workspace.connectorsTitle', { defaultValue: 'Connectors' })}
-          statusText={
-            connectorCount > 0
-              ? t('chat.projects.workspace.connectorsStatusCount', {
-                  count: connectorCount,
-                  defaultValue: '{{count}} connected',
+      {/* Files (backed by the project's hidden linked Collection) */}
+      <SetupRow
+        icon="attach_file"
+        label={t('chat.projects.workspace.filesTitle')}
+        statusText={
+          fileSummary.count === 0
+            ? t('chat.projects.workspace.filesStatusNone', { defaultValue: 'No files' })
+            : fileSummary.totalBytes > 0
+              ? t('chat.projects.workspace.filesStatusCountWithSize', {
+                  count: fileSummary.count,
+                  size: formatFileSize(fileSummary.totalBytes),
+                  defaultValue: '{{count}} files · {{size}}',
                 })
-              : t('chat.projects.workspace.connectorsStatusNone', { defaultValue: 'None' })
-          }
-          isFirst={false}
-          isExpanded={expandedSection === 'connectors'}
-          onToggle={() => toggleSection('connectors')}
-          lazy
-        >
-          <ConnectorsCard
-            knowledgeScope={project.knowledgeScope}
-            appliedFilters={project.appliedFilters}
-            canEdit={canEdit}
-            onChange={onConnectorsChange}
-          />
-        </SetupRow>
-
-        {/* Collections (knowledgeScope.kb — workspace collections) */}
-        <SetupRow
-          icon="folder"
-          label={t('chat.projects.workspace.collectionsTitle', { defaultValue: 'Collections' })}
-          statusText={
-            collectionCount > 0
-              ? t('chat.projects.workspace.collectionsStatusCount', {
-                  count: collectionCount,
-                  defaultValue: '{{count}} selected',
+              : t('chat.projects.workspace.filesStatusCount', {
+                  count: fileSummary.count,
+                  defaultValue: '{{count}} files',
                 })
-              : t('chat.projects.workspace.collectionsStatusNone', { defaultValue: 'None' })
-          }
-          isFirst={false}
-          isExpanded={expandedSection === 'collections'}
-          onToggle={() => toggleSection('collections')}
-          lazy
-        >
-          <CollectionsCard
-            knowledgeScope={project.knowledgeScope}
-            appliedFilters={project.appliedFilters}
-            canEdit={canEdit}
-            onChange={onCollectionsChange ?? onConnectorsChange}
-          />
-        </SetupRow>
-
-        {/* Tools & MCP */}
-        <SetupRow
-          icon="build"
-          label={t('chat.projects.workspace.toolsTitle', { defaultValue: 'Tools & MCP' })}
-          statusText={
-            toolCount > 0
-              ? t('chat.projects.workspace.toolsStatusCount', { count: toolCount, defaultValue: '{{count}} enabled' })
-              : t('chat.projects.workspace.toolsStatusNone')
-          }
-          isFirst={false}
-          isExpanded={expandedSection === 'tools'}
-          onToggle={() => toggleSection('tools')}
-          lazy
-        >
-          <ToolsMcpCard selectedTools={project.tools ?? []} canEdit={canEdit} onChange={onToolsChange} />
-        </SetupRow>
-
-        {/* Members */}
-        <SetupRow
-          icon="group"
-          label={t('chat.projects.workspace.membersTitle')}
-          statusText={
-            memberCount > 0
-              ? t('chat.projects.workspace.memberCount', { count: memberCount })
-              : t('chat.projects.workspace.membersStatusOnlyYou')
-          }
-          isFirst={false}
-          isExpanded={false}
-          expandable={false}
-          clickable={isOwner}
-          onToggle={onOpenShare}
+        }
+        isFirst={false}
+        isExpanded={expandedSection === 'files'}
+        onToggle={() => toggleSection('files')}
+      >
+        <FilesCard
+          projectId={project._id}
+          linkedKnowledgeBaseId={project.linkedKnowledgeBaseId}
+          canEdit={canEdit}
+          isDirectEditor={isDirectEditor}
+          onKbCreated={onKbCreated}
+          onSummaryChange={setFileSummary}
         />
-      </Box>
-    </PanelCard>
+      </SetupRow>
+
+      {/* Connectors (knowledgeScope.apps — indexed sources, not action toolsets) */}
+      <SetupRow
+        icon="hub"
+        label={t('chat.projects.workspace.connectorsTitle', { defaultValue: 'Connectors' })}
+        statusText={
+          connectorCount > 0
+            ? t('chat.projects.workspace.connectorsStatusCount', {
+                count: connectorCount,
+                defaultValue: '{{count}} connected',
+              })
+            : t('chat.projects.workspace.connectorsStatusNone', { defaultValue: 'None' })
+        }
+        isFirst={false}
+        isExpanded={expandedSection === 'connectors'}
+        onToggle={() => toggleSection('connectors')}
+        lazy
+      >
+        <ConnectorsCard
+          knowledgeScope={project.knowledgeScope}
+          appliedFilters={project.appliedFilters}
+          canEdit={canEdit}
+          onChange={onConnectorsChange}
+        />
+      </SetupRow>
+
+      {/* Collections (knowledgeScope.kb — workspace collections) */}
+      <SetupRow
+        icon="folder"
+        label={t('chat.projects.workspace.collectionsTitle', { defaultValue: 'Collections' })}
+        statusText={
+          collectionCount > 0
+            ? t('chat.projects.workspace.collectionsStatusCount', {
+                count: collectionCount,
+                defaultValue: '{{count}} selected',
+              })
+            : t('chat.projects.workspace.collectionsStatusNone', { defaultValue: 'None' })
+        }
+        isFirst={false}
+        isExpanded={expandedSection === 'collections'}
+        onToggle={() => toggleSection('collections')}
+        lazy
+      >
+        <CollectionsCard
+          knowledgeScope={project.knowledgeScope}
+          appliedFilters={project.appliedFilters}
+          canEdit={canEdit}
+          onChange={onCollectionsChange ?? onConnectorsChange}
+        />
+      </SetupRow>
+
+      {/* Tools & MCP */}
+      <SetupRow
+        icon="build"
+        label={t('chat.projects.workspace.toolsTitle', { defaultValue: 'Tools & MCP' })}
+        statusText={
+          toolCount > 0
+            ? t('chat.projects.workspace.toolsStatusCount', { count: toolCount, defaultValue: '{{count}} enabled' })
+            : t('chat.projects.workspace.toolsStatusNone')
+        }
+        isFirst={false}
+        isExpanded={expandedSection === 'tools'}
+        onToggle={() => toggleSection('tools')}
+        lazy
+      >
+        <ToolsMcpCard selectedTools={project.tools ?? []} canEdit={canEdit} onChange={onToolsChange} />
+      </SetupRow>
+
+      {/* Members */}
+      <SetupRow
+        icon="group"
+        label={t('chat.projects.workspace.membersTitle')}
+        statusText={
+          memberCount > 0
+            ? t('chat.projects.workspace.memberCount', { count: memberCount })
+            : t('chat.projects.workspace.membersStatusOnlyYou')
+        }
+        isFirst={false}
+        isExpanded={false}
+        expandable={false}
+        clickable={isOwner}
+        onToggle={onOpenShare}
+      />
+    </Card>
   );
 }

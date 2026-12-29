@@ -53,17 +53,17 @@ function ProfileField({ label, value, valueColor }: ProfileFieldProps) {
   return (
     <Box
       style={{
-        background: 'var(--olive-2)',
-        border: '1px solid var(--olive-3)',
+        background: 'var(--surface-subtle)',
+        border: '1px solid var(--border-subtle)',
         borderRadius: 'var(--radius-2)',
         padding: 'var(--space-3) var(--space-4)',
       }}
     >
       <Flex direction="column" gap="1">
-        <Text size="1" style={{ color: 'var(--slate-11)' }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
           {label}
         </Text>
-        <Text size="2" weight="medium" style={{ color: valueColor || 'var(--slate-12)' }}>
+        <Text size="2" weight="medium" style={{ color: valueColor || 'var(--text-primary)' }}>
           {value}
         </Text>
       </Flex>
@@ -114,18 +114,18 @@ export function UserProfileSidebar() {
         {/* Name — own card with avatar */}
         <Box
           style={{
-            backgroundColor: 'var(--olive-2)',
-            border: '1px solid var(--olive-3)',
+            backgroundColor: 'var(--surface-subtle)',
+            border: '1px solid var(--border-subtle)',
             borderRadius: 'var(--radius-2)',
             padding: 'var(--space-3) var(--space-4)',
           }}
         >
           <Flex align="center" justify="between">
             <Flex direction="column" gap="1">
-              <Text size="1" style={{ color: 'var(--slate-11)' }}>
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                 {t('workspace.users.profile.name')}
               </Text>
-              <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+              <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
                 {nameWithSuffix}
               </Text>
             </Flex>

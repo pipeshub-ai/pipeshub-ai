@@ -1,8 +1,8 @@
 'use client';
 
-import { Flex, IconButton, SegmentedControl, Switch, Text, Tooltip } from '@radix-ui/themes';
+import { Flex, SegmentedControl, Switch, Text } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import type { Direction } from '../types';
 
 export interface ToolbarProps {
@@ -22,12 +22,6 @@ export interface ToolbarProps {
   /** Direction and include-tests belong to the code graph. */
   codeControls?: boolean;
 }
-
-const icon = (name: string) => (
-  <span aria-hidden="true" style={{ display: 'inline-flex' }}>
-    <MaterialIcon name={name} size={18} />
-  </span>
-);
 
 /**
  * The controls of the header, in groups: how the code reads, and the view. All at one height (Radix size 2). There are no
@@ -70,25 +64,26 @@ export function Toolbar(props: ToolbarProps) {
       {code && !compact ? codeControls : null}
       <Flex align="center" gap="1" style={compact ? { marginLeft: 'auto' } : undefined}>
         {!props.tableView && !props.tableOnly ? (
-          <Tooltip content={t('graph.ui.fit', { defaultValue: 'Fit the graph in view' })}>
-            <IconButton size="2" variant="soft" color="gray" disabled={!props.hasGraph} aria-label={t('graph.ui.fit')} onClick={props.onFit}>
-              {icon('fit_screen')}
-            </IconButton>
-          </Tooltip>
+          <IconButton
+            intent="secondary"
+            size="md"
+            icon="fit_screen"
+            tooltip={t('graph.ui.fit', { defaultValue: 'Fit the graph in view' })}
+            disabled={!props.hasGraph}
+            aria-label={t('graph.ui.fit')}
+            onClick={props.onFit}
+          />
         ) : null}
         {!props.tableOnly ? (
-          <Tooltip content={props.tableView ? t('graph.ui.showGraph') : t('graph.ui.showTable')}>
-            <IconButton
-              size="2"
-              variant="soft"
-              color="gray"
-              disabled={!props.hasGraph}
-              aria-label={props.tableView ? t('graph.ui.showGraph') : t('graph.ui.showTable')}
-              onClick={props.onToggleView}
-            >
-              {icon(props.tableView ? 'hub' : 'table_rows')}
-            </IconButton>
-          </Tooltip>
+          <IconButton
+            intent="secondary"
+            size="md"
+            icon={props.tableView ? 'hub' : 'table_rows'}
+            tooltip
+            disabled={!props.hasGraph}
+            aria-label={props.tableView ? t('graph.ui.showGraph') : t('graph.ui.showTable')}
+            onClick={props.onToggleView}
+          />
         ) : null}
       </Flex>
       {code && compact ? (

@@ -1,7 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useRef } from 'react';
-import { Box, Button, Flex, IconButton, Text, Tooltip } from '@radix-ui/themes';
+import { Box, Flex, Text, Tooltip } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { MobileBottomSheet } from '@/app/components/ui/mobile-bottom-sheet';
@@ -135,8 +137,8 @@ export function BackgroundAgentsHost({ isMobile, open = true }: { isMobile: bool
           {body}
           {!request && finished.length > 0 ? (
             <Flex justify="center" style={{ marginTop: 'var(--space-4)' }}>
-              <Button size="2" variant="ghost" color="gray" onClick={clearFinished} style={{ margin: 0, minHeight: 44, gap: 'var(--space-2)' }}>
-                <MaterialIcon name="delete" size={18} color="var(--gray-11)" />
+              <Button intent="quiet" onClick={clearFinished} style={{ gap: 'var(--space-2)' }}>
+                <MaterialIcon name="delete" size={18} color="var(--text-secondary)" />
                 {t('backgroundAgents.clearFinished')}
               </Button>
             </Flex>
@@ -161,32 +163,32 @@ export function BackgroundAgentsHost({ isMobile, open = true }: { isMobile: bool
         flex: 1,
         minWidth: 0,
         height: '100%',
-        borderLeft: '1px solid var(--olive-3)',
+        borderLeft: '1px solid var(--border-subtle)',
         backgroundColor: 'var(--color-panel-solid)',
         outline: 'none',
       }}
     >
-      <Flex align="center" gap="1" style={{ height: 48, flexShrink: 0, padding: '0 var(--space-2) 0 var(--space-3)', borderBottom: '1px solid var(--olive-3)' }}>
+      <Flex align="center" gap="1" style={{ height: 48, flexShrink: 0, padding: '0 var(--space-2) 0 var(--space-3)', borderBottom: '1px solid var(--border-subtle)' }}>
         {request ? (
           <Tooltip content={t('backgroundAgents.back')}>
-            <IconButton size="1" variant="ghost" color="gray" aria-label={t('backgroundAgents.back')} onClick={back} style={{ margin: 0, width: 28, height: 28 }}>
-              <MaterialIcon name="arrow_back" size={16} color="var(--gray-11)" />
+            <IconButton aria-label={t('backgroundAgents.back')} onClick={back} style={{ width: 28, height: 28 }}>
+              <MaterialIcon name="arrow_back" size={16} color="var(--text-secondary)" />
             </IconButton>
           </Tooltip>
         ) : null}
-        <Text as="div" size="2" weight="medium" style={{ flex: 1, color: 'var(--gray-12)', paddingLeft: request ? 'var(--space-1)' : 0 }}>
+        <Text as="div" size="2" weight="medium" style={{ flex: 1, color: 'var(--text-primary)', paddingLeft: request ? 'var(--space-1)' : 0 }}>
           {t('backgroundAgents.title')}
         </Text>
         {!request && finished.length > 0 ? (
           <Tooltip content={t('backgroundAgents.clearFinished')}>
-            <IconButton size="1" variant="ghost" color="gray" aria-label={t('backgroundAgents.clearFinished')} onClick={clearFinished} style={{ margin: 0, width: 28, height: 28 }}>
-              <MaterialIcon name="delete" size={16} color="var(--gray-11)" />
+            <IconButton aria-label={t('backgroundAgents.clearFinished')} onClick={clearFinished} style={{ width: 28, height: 28 }}>
+              <MaterialIcon name="delete" size={16} color="var(--text-secondary)" />
             </IconButton>
           </Tooltip>
         ) : null}
         <Tooltip content={t('backgroundAgents.close')}>
-          <IconButton size="1" variant="ghost" color="gray" aria-label={t('backgroundAgents.close')} onClick={dismiss} style={{ margin: 0, width: 28, height: 28 }}>
-            <MaterialIcon name="close" size={16} color="var(--gray-11)" />
+          <IconButton aria-label={t('backgroundAgents.close')} onClick={dismiss} style={{ width: 28, height: 28 }}>
+            <MaterialIcon name="close" size={16} color="var(--text-secondary)" />
           </IconButton>
         </Tooltip>
       </Flex>

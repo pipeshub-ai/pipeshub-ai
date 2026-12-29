@@ -239,8 +239,12 @@ describe("a project's More chats for a project that is gone or no longer the per
 
     renderMore('your', PROJECT);
 
-    expect(await screen.findByText('No chats yet')).toBeTruthy();
+    expect(await screen.findByText('Failed to load')).toBeTruthy();
     expect(screen.queryByText("This project isn't available to you")).toBeNull();
+
+    api.listConversations.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(api.listConversations).toHaveBeenCalled());
   });
 });
 

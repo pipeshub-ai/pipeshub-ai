@@ -2,8 +2,10 @@
 
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Dialog, Flex, Text } from '@radix-ui/themes';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { Text } from '@radix-ui/themes';
+import { Notice } from '@/app/components/ui/notice';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Button } from '@/app/components/ui/button';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { ToolsetsApi } from '@/app/(main)/toolsets/api';
 import {
@@ -80,73 +82,55 @@ export function ToolsetToolRulesDialog({
   };
 
   return (
-    <Dialog.Root open={open} onOpenChange={(v) => !editor.saving && onOpenChange(v)}>
-      <Dialog.Content
-        container={container ?? undefined}
-        style={{
-          maxWidth: '44rem',
-          padding: 'var(--space-5)',
-          borderRadius: 'var(--radius-5)',
-          border: '1px solid var(--olive-a3)',
-        }}
-      >
-        <Dialog.Title style={{ color: 'var(--slate-12)' }}>
-          {t('workspace.actions.toolRules.title', { name: instanceName })}
-        </Dialog.Title>
-        <Dialog.Description size="2" style={{ color: 'var(--slate-11)', marginTop: 4 }}>
+    <AppDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      busy={editor.saving}
+      container={container ?? undefined}
+      width="lg"
+      title={t('workspace.actions.toolRules.title', { name: instanceName })}
+      description={
+        <>
           {t(personal ? 'workspace.mcpServers.toolRules.description.personal' : 'workspace.actions.toolRules.description')}
-        </Dialog.Description>
-        {ready && !editor.canEdit && (
-          <Text as="p" size="2" mt="2" style={{ color: 'var(--slate-11)' }}>
-            {t('workspace.actions.toolRules.readOnly')}
-          </Text>
-        )}
-
-        <Flex direction="column" mt="4">
-          {toolsFailure ? (
-            <Text as="p" size="2" role="alert" style={{ color: 'var(--red-11)' }}>
-              {loadFailureText(t('workspace.actions.toolRules.toolsError'), toolsFailure.error)}
-            </Text>
-          ) : tools === null ? (
-            <ListSkeleton variant="two-line" count={4} statusLabel={t('workspace.mcpServers.toolRules.loading')} />
-          ) : tools.length === 0 ? (
-            <Text as="p" size="2" style={{ color: 'var(--slate-11)' }}>
-              {t('workspace.mcpServers.toolRules.noTools')}
-            </Text>
-          ) : (
-            <McpToolRulesList editor={editor} maxListHeight="55vh" />
-          )}
-        </Flex>
-
-        <Flex justify="end" gap="2" mt="5">
-          {editable ? (
-            <>
-              <Dialog.Close>
-                <Button type="button" variant="outline" color="gray" size="2" disabled={editor.saving}>
-                  {t('common.cancel')}
-                </Button>
-              </Dialog.Close>
-              <LoadingButton
-                type="button"
-                variant="solid"
-                size="2"
-                disabled={editor.changes === 0}
-                loading={editor.saving}
-                loadingLabel={t('common.saving')}
-                onClick={() => void save()}
-              >
-                {t('common.save')}
-              </LoadingButton>
-            </>
-          ) : (
-            <Dialog.Close>
-              <Button type="button" variant="soft" color="gray" size="2">
-                {t('common.close')}
-              </Button>
-            </Dialog.Close>
-          )}
-        </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
+          {ready && !editor.canEdit && <> <span>{t('workspace.actions.toolRules.readOnly')}</span></>}
+        </>
+      }
+      footer={
+        editable ? (
+          <>
+            <Button intent="secondary" type="button" disabled={editor.saving} onClick={() => onOpenChange(false)}>
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="button"
+              disabled={editor.changes === 0}
+              loading={editor.saving}
+              loadingLabel={t('common.saving')}
+              onClick={() => void save()}
+            >
+              {t('common.save')}
+            </Button>
+          </>
+        ) : (
+          <Button intent="secondary" type="button" onClick={() => onOpenChange(false)}>
+            {t('common.close')}
+          </Button>
+        )
+      }
+    >
+      {toolsFailure ? (
+        <Notice tone="danger" role="alert">
+          {loadFailureText(t('workspace.actions.toolRules.toolsError'), toolsFailure.error)}
+        </Notice>
+      ) : tools === null ? (
+        <ListSkeleton variant="two-line" count={4} statusLabel={t('workspace.mcpServers.toolRules.loading')} />
+      ) : tools.length === 0 ? (
+        <Text as="p" size="2" style={{ color: 'var(--text-secondary)' }}>
+          {t('workspace.mcpServers.toolRules.noTools')}
+        </Text>
+      ) : (
+        <McpToolRulesList editor={editor} maxListHeight="55vh" />
+      )}
+    </AppDialog>
   );
 }

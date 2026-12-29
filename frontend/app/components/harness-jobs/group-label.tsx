@@ -9,7 +9,7 @@ import { Text } from '@radix-ui/themes';
  * `count` follows the name in the same muted voice. `as="h3"` when the label heads a region a screen reader jumps by.
  */
 export function GroupLabel({ children, count, as = 'span', id }: { children: ReactNode; count?: number; as?: 'span' | 'div' | 'h3'; id?: string }) {
-  const style = { color: 'var(--gray-11)', textTransform: 'uppercase' as const, letterSpacing: '0.4px', margin: 0, fontWeight: 500 };
+  const style = { color: 'var(--text-secondary)', textTransform: 'uppercase' as const, letterSpacing: '0.4px', margin: 0, fontWeight: 500 };
   const body = (
     <>
       {children}
@@ -17,7 +17,7 @@ export function GroupLabel({ children, count, as = 'span', id }: { children: Rea
       {count !== undefined ? (
         <>
           {' '}
-          <span style={{ color: 'var(--gray-11)' }}>{count}</span>
+          <span style={{ color: 'var(--text-secondary)' }}>{count}</span>
         </>
       ) : null}
     </>

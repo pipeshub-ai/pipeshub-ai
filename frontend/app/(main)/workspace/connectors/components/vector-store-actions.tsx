@@ -2,9 +2,10 @@
 
 import React, { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Dialog, Button, Flex, Box, Text, Callout, TextField } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { Flex, Box, Text, TextField } from '@radix-ui/themes';
+import { Notice } from '@/app/components/ui/notice';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Button } from '@/app/components/ui/button';
 import { useToastStore } from '@/lib/store/toast-store';
 import { ConnectorsApi } from '../api';
 import { missingSetupOf } from '@/lib/api/setup-required';
@@ -152,125 +153,97 @@ export function VectorStoreActions() {
             key={op}
             align="center"
             justify="between"
-            style={{ width: '100%', gap: 'var(--space-4)' }}
+            gap="4"
+            wrap="wrap"
+            style={{ width: '100%' }}
           >
-            <Box style={{ flex: 1 }}>
+            <Box style={{ flex: '1 1 240px', minWidth: 0 }}>
               <Text
                 size="2"
                 weight="medium"
-                style={{ color: 'var(--slate-12)', display: 'block' }}
+                style={{ color: 'var(--text-primary)', display: 'block' }}
               >
                 {item.label}
               </Text>
               <Text
                 size="1"
                 style={{
-                  color: 'var(--slate-11)',
+                  color: 'var(--text-secondary)',
                   display: 'block',
-                  marginTop: 2,
-                  lineHeight: '16px',
-                  fontWeight: 300,
                 }}
               >
                 {item.description}
               </Text>
             </Box>
             <Button
-              size="2"
-              variant="soft"
-              color={isDestructive ? 'red' : 'gray'}
-              style={{ flexShrink: 0, cursor: 'pointer', minHeight: 44 }}
+              intent={isDestructive ? 'dangerQuiet' : 'secondary'}
+              icon={isDestructive ? 'delete_sweep' : 'refresh'}
               onClick={() => setPendingOperation(op)}
             >
-              <MaterialIcon
-                name={isDestructive ? 'delete_sweep' : 'refresh'}
-                size={16}
-              />
               {item.buttonLabel}
             </Button>
           </Flex>
         );
       })}
 
-      <Dialog.Root
+      <AppDialog
         open={pendingOperation !== null}
         onOpenChange={(open) => {
-          if (!open && !isRunning) closeDialog();
+          if (!open) closeDialog();
         }}
+        busy={isRunning}
+        width="sm"
+        title={active?.dialogTitle ?? ''}
+        description={active?.dialogBody}
+        footer={
+          <>
+            <Button intent="secondary" disabled={isRunning} onClick={closeDialog}>
+              {t('common.cancel', 'Cancel')}
+            </Button>
+            <Button
+              intent={pendingOperation === 'cleanup' ? 'danger' : 'primary'}
+              loading={isRunning}
+              disabled={!isConfirmationSatisfied}
+              onClick={() => pendingOperation && runOperation(pendingOperation)}
+            >
+              {active?.confirm}
+            </Button>
+          </>
+        }
       >
-        <Dialog.Content maxWidth="460px">
-          {active && (
-            <>
-              <Dialog.Title>{active.dialogTitle}</Dialog.Title>
-              <Dialog.Description size="2" mb="3">
-                {active.dialogBody}
-              </Dialog.Description>
-
-              <Callout.Root
-                color={pendingOperation === 'cleanup' ? 'red' : 'gray'}
-                size="1"
-                mb="4"
-              >
-                <Callout.Icon>
-                  <MaterialIcon
-                    name={pendingOperation === 'cleanup' ? 'warning' : 'schedule'}
-                    size={16}
-                  />
-                </Callout.Icon>
-                <Callout.Text>
-                  <Text size="2">{active.warning}</Text>
-                </Callout.Text>
-              </Callout.Root>
-
-              {confirmationToken && (
-                <Flex direction="column" gap="2" mb="4">
-                  <Text size="2" style={{ color: 'var(--gray-11)' }}>
-                    {t(
-                      'workspace.connectors.vectorStore.typePrompt',
-                      'Type {{token}} to confirm.',
-                      { token: confirmationToken },
-                    )}
-                  </Text>
-                  <TextField.Root
-                    size="2"
-                    value={typedConfirmation}
-                    placeholder={confirmationToken}
-                    disabled={isRunning}
-                    autoFocus
-                    onChange={(e) => setTypedConfirmation(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (
-                        e.key === 'Enter' &&
-                        isConfirmationSatisfied &&
-                        !isRunning &&
-                        pendingOperation
-                      ) {
-                        runOperation(pendingOperation);
-                      }
-                    }}
-                  />
-                </Flex>
-              )}
-
-              <Flex gap="3" justify="end">
-                <Dialog.Close>
-                  <Button variant="outline" color="gray" disabled={isRunning}>
-                    {t('common.cancel', 'Cancel')}
-                  </Button>
-                </Dialog.Close>
-                <LoadingButton
-                  loading={isRunning}
-                  disabled={!isConfirmationSatisfied}
-                  color={pendingOperation === 'cleanup' ? 'red' : undefined}
-                  onClick={() => pendingOperation && runOperation(pendingOperation)}
-                >
-                  {active.confirm}
-                </LoadingButton>
+        {active && (
+          <Flex direction="column" gap="4">
+            <Notice
+              tone={pendingOperation === 'cleanup' ? 'danger' : 'neutral'}
+              icon={pendingOperation === 'cleanup' ? 'warning' : 'schedule'}
+            >
+              {active.warning}
+            </Notice>
+            {confirmationToken && (
+              <Flex direction="column" gap="2">
+                <Text size="2" style={{ color: 'var(--text-secondary)' }}>
+                  {t('workspace.connectors.vectorStore.typePrompt', 'Type {{token}} to confirm.', {
+                    token: confirmationToken,
+                  })}
+                </Text>
+                <TextField.Root
+                  size="2"
+                  value={typedConfirmation}
+                  placeholder={confirmationToken}
+                  disabled={isRunning}
+                  autoFocus
+                  onChange={(e) => setTypedConfirmation(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && isConfirmationSatisfied && !isRunning && pendingOperation) {
+                      runOperation(pendingOperation);
+                    }
+                  }}
+                />
               </Flex>
-            </>
-          )}
-        </Dialog.Content>
-      </Dialog.Root>
+            )}
+          </Flex>
+        )}
+      </AppDialog>
     </>
   );
 }

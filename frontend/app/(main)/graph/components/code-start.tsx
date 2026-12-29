@@ -1,10 +1,14 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Badge, Button, Card, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
+import { Card } from '@/app/components/ui/card';
 import { useTranslation } from 'react-i18next';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Notice } from '@/app/components/ui/notice';
 import { GraphApi } from '../api';
 import type { CodeRepoInfo } from '../types';
 import { SearchBox, type SearchPick } from './search-box';
@@ -42,9 +46,11 @@ export function CodeStart(props: { includeTests: boolean; initialRepo?: string |
   const [repos, setRepos] = useState<CodeRepoInfo[] | null>(null);
   const [starts, setStarts] = useState<Record<string, StartNode[]>>({});
   const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let alive = true;
+    setFailed(false);
     GraphApi.repos().then(
       async (list) => {
         if (!alive) return;
@@ -58,21 +64,29 @@ export function CodeStart(props: { includeTests: boolean; initialRepo?: string |
       () => alive && setFailed(true),
     );
     return () => { alive = false; };
-  }, []);
+  }, [attempt]);
 
   return (
     <Flex direction="column" gap="4" style={{ maxWidth: 640, width: '100%', margin: '0 auto' }}>
       <Flex direction="column" gap="2">
         <Text size="3" weight="medium">{t('graph.code.searchTitle', { defaultValue: 'Find code' })}</Text>
         <SearchBox
+          key={attempt}
           includeTests={props.includeTests}
           initialRepo={props.initialRepo}
           focusSignal={props.focusSignal}
           onPick={(pick: SearchPick) => props.onPick(pick)}
         />
       </Flex>
-      {failed || (repos && repos.length === 0) ? (
-        <Text size="2" color="gray">{t('graph.code.noRepos', { defaultValue: 'No repository is synced yet. Connect a code repository, wait for its sync, then return here.' })}</Text>
+      {/* The search box above says that the repositories could not be read. */}
+      {failed ? (
+        <Button intent="secondary" size="sm" icon="refresh" onClick={() => setAttempt((n) => n + 1)} style={{ alignSelf: 'flex-start' }}>
+          {t('graph.ui.action.retry')}
+        </Button>
+      ) : null}
+      {!failed && repos === null ? <ListSkeleton variant="menu-row" count={3} /> : null}
+      {repos && repos.length === 0 ? (
+        <Notice tone="neutral">{t('graph.code.noRepos', { defaultValue: 'No repository is synced yet. Connect a code repository, wait for its sync, then return here.' })}</Notice>
       ) : null}
       {repos && repos.length > 0 ? (
         <Flex direction="column" gap="2">
@@ -83,13 +97,13 @@ export function CodeStart(props: { includeTests: boolean; initialRepo?: string |
       {(repos ?? []).map((repo) => {
         const nodes = starts[repo.repo];
         return (
-          <Card key={`${repo.connector_id}:${repo.repo}`} size="1" style={{ padding: 0 }}>
+          <Card key={`${repo.connector_id}:${repo.repo}`} padding="none" className="enter-fade">
             <Flex align="center" justify="between" gap="2" px="3" py="2" style={{ borderBottom: '1px solid var(--gray-a4)' }}>
               <Flex align="center" gap="2" style={{ minWidth: 0 }}>
-                <MaterialIcon name="folder" size={18} color="var(--gray-11)" />
+                <MaterialIcon name="folder" size={18} color="var(--text-secondary)" />
                 <Text size="2" weight="medium" truncate>{repo.repo}</Text>
               </Flex>
-              {nodes ? <Badge color="gray" variant="soft">{nodes.length}</Badge> : null}
+              {nodes ? <Badge className="figures">{nodes.length}</Badge> : null}
             </Flex>
             <div role="list" aria-label={repo.repo} style={{ maxHeight: LIST_HEIGHT, overflowY: 'auto', padding: 4 }}>
               {nodes === undefined ? <ListSkeleton variant="menu-row" count={3} statusLabel={t('graph.code.finding', { defaultValue: 'Finding where this repository starts…' })} /> : null}
@@ -97,11 +111,9 @@ export function CodeStart(props: { includeTests: boolean; initialRepo?: string |
               {nodes?.map((node) => (
                 <div role="listitem" key={`${node.filePath}#${node.qualifiedName ?? ''}`}>
                   <Button
-                    variant="ghost"
-                    color="gray"
-                    highContrast
+                    intent="quiet"
                     onClick={() => props.onPick(node)}
-                    style={{ width: '100%', justifyContent: 'flex-start', height: 'auto', margin: 0, padding: '6px 8px', textAlign: 'start' }}
+                    style={{ width: '100%', justifyContent: 'flex-start', height: 'auto', padding: '6px 8px', textAlign: 'start' }}
                   >
                     <Flex direction="column" align="start" gap="1" style={{ minWidth: 0, width: '100%' }}>
                       <Text size="2" weight="medium" style={{ overflowWrap: 'anywhere' }}>{node.label}</Text>

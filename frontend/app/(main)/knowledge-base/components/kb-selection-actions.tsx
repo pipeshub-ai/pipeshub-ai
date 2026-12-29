@@ -23,8 +23,8 @@ export function KbSelectionActions(_props: KbSelectionActionsProps) {
   if (!show) return null;
   return (
     <Flex align="center" gap="2" data-testid="kb-selection-actions-notice">
-      <MaterialIcon name="low_priority" size={14} color="var(--slate-11)" />
-      <Text size="1" style={{ color: 'var(--slate-11)' }}>
+      <MaterialIcon name="low_priority" size={14} color="var(--text-secondary)" />
+      <Text size="1" style={{ color: 'var(--text-secondary)' }}>
         {t('kb.selectionActionsNotice')}
       </Text>
       <EnterpriseBadge availableIn="enterprise" tooltip={t('kb.selectionActionsNoticeEnterprise')} />

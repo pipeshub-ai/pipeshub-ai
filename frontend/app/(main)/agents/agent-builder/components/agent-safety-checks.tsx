@@ -3,8 +3,9 @@
 import React, { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useReactFlow } from '@xyflow/react';
-import { Button, Flex, IconButton, Select, Switch, Text, TextArea, TextField } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Flex, Select, Switch, Text, TextArea, TextField } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
 import {
   DEFAULT_COMMAND_TIMEOUT_S,
   FILE_FORMATS,
@@ -185,7 +186,7 @@ export function AgentSafetyChecks({ nodeId, stored, readOnly }: { nodeId: string
                       disabled={readOnly}
                       onValueChange={(kind) => edit(row.id, { kind: kind as CheckKind })}
                     >
-                      <Select.Trigger className="nodrag nopan" aria-label={t('agentBuilder.gates.kindLabel')} style={{ minHeight: 32 }} />
+                      <Select.Trigger className="nodrag nopan" aria-label={t('agentBuilder.gates.kindLabel')} />
                       <Select.Content>
                         {KINDS.map((kind) => (
                           <Select.Item key={kind} value={kind}>
@@ -211,7 +212,7 @@ export function AgentSafetyChecks({ nodeId, stored, readOnly }: { nodeId: string
                         disabled={readOnly}
                         onValueChange={(format) => edit(row.id, { format: format as CheckRow['format'] })}
                       >
-                        <Select.Trigger className="nodrag nopan" aria-label={t('agentBuilder.gates.formatLabel')} style={{ minHeight: 32 }} />
+                        <Select.Trigger className="nodrag nopan" aria-label={t('agentBuilder.gates.formatLabel')} />
                         <Select.Content>
                           <Select.Item value={ANY_FORMAT}>{t('agentBuilder.gates.anyFormat')}</Select.Item>
                           {FILE_FORMATS.map((format) => (
@@ -255,18 +256,15 @@ export function AgentSafetyChecks({ nodeId, stored, readOnly }: { nodeId: string
                     ) : null}
                     {readOnly ? null : (
                       <IconButton
+                        size="md"
+                        icon="close"
                         className="nodrag nopan"
-                        variant="ghost"
-                        color="gray"
                         aria-label={t('agentBuilder.gates.remove', { check: label })}
                         onClick={() => {
                           const left = rows.filter((other) => other.id !== row.id);
                           commit({ rows: left, ...(left.length === 0 ? { verify: false } : {}) });
                         }}
-                        style={{ minWidth: 32, minHeight: 32 }}
-                      >
-                        <MaterialIcon name="close" size={16} color="var(--gray-11)" />
-                      </IconButton>
+                      />
                     )}
                   </Flex>
                   {row.kind === 'json_schema' ? (
@@ -289,8 +287,7 @@ export function AgentSafetyChecks({ nodeId, stored, readOnly }: { nodeId: string
               );
             })}
             {readOnly || rows.length >= MAX_CHECKS ? null : (
-              <Button className="nodrag nopan" variant="soft" size="1" onClick={add} style={{ alignSelf: 'flex-start', minHeight: 32 }}>
-                <MaterialIcon name="add" size={14} />
+              <Button intent="accent" size="sm" icon="add" className="nodrag nopan" onClick={add} style={{ alignSelf: 'flex-start' }}>
                 {t('agentBuilder.gates.addCheck')}
               </Button>
             )}
@@ -303,7 +300,7 @@ export function AgentSafetyChecks({ nodeId, stored, readOnly }: { nodeId: string
                 disabled={readOnly}
                 onValueChange={(value) => commit({ onFail: value as 'continue' | 'flag' })}
               >
-                <Select.Trigger className="nodrag nopan" aria-label={t('agentBuilder.gates.whenFails')} style={{ minHeight: 32 }} />
+                <Select.Trigger className="nodrag nopan" aria-label={t('agentBuilder.gates.whenFails')} />
                 <Select.Content>
                   <Select.Item value="continue">{t('agentBuilder.gates.onFailContinue', { rounds: FIX_ROUNDS })}</Select.Item>
                   <Select.Item value="flag">{t('agentBuilder.gates.onFailFlag')}</Select.Item>

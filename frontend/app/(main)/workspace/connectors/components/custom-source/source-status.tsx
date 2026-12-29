@@ -3,11 +3,11 @@
 import React from 'react';
 import useSWR from 'swr';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Callout, Flex, Grid, Text } from '@radix-ui/themes';
+import { Box, Flex, Grid, Text } from '@radix-ui/themes';
 import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
-import { LoadingButton } from '@/app/components/ui/loading-button';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Button } from '@/app/components/ui/button';
+import { Notice } from '@/app/components/ui/notice';
 import { SWR_NS } from '@/lib/api/swr-cache';
 import { formatDateTime } from '@/lib/utils/formatters';
 import { ConnectorsApi } from '../../api';
@@ -61,7 +61,7 @@ export function SourceStatus({ sourceId }: { sourceId: string }) {
           <Grid columns={{ initial: '2', sm: '4' }} gap="3">
             {figures.map(([name, value]) => (
               <Box key={name} data-testid={`custom-source-count-${name}`}>
-                <Text as="div" size="1" style={{ color: 'var(--gray-11)' }}>
+                <Text as="div" size="1" style={{ color: 'var(--text-secondary)' }}>
                   {t(`workspace.customSources.status.${name}`)}
                 </Text>
                 <Text as="div" size="5" weight="medium">
@@ -71,27 +71,19 @@ export function SourceStatus({ sourceId }: { sourceId: string }) {
             ))}
           </Grid>
           {counts?.total === 0 ? (
-            <Text size="2" role="status" style={{ color: 'var(--gray-11)' }}>
+            <Text size="2" role="status" style={{ color: 'var(--text-secondary)' }}>
               {t('workspace.customSources.status.nothingYet')}
             </Text>
           ) : null}
           {indexing?.onHold && backlog > 0 ? (
-            <Callout.Root color="gray" size="1" role="status">
-              <Callout.Icon>
-                <MaterialIcon name="pause_circle" size={16} />
-              </Callout.Icon>
-              <Callout.Text>{t('workspace.connectors.progress.indexing.onHold', { n: backlog })}</Callout.Text>
-            </Callout.Root>
+            <Notice tone="neutral" icon="pause_circle" role="status">
+              {t('workspace.connectors.progress.indexing.onHold', { n: backlog })}
+            </Notice>
           ) : null}
           {isFallingBehind(indexing) ? (
-            <Callout.Root color="amber" size="1" role="status">
-              <Callout.Icon>
-                <MaterialIcon name="schedule" size={16} />
-              </Callout.Icon>
-              <Callout.Text>
-                {t('workspace.customSources.status.behind', { count: indexing?.waiting ?? 0 })}
-              </Callout.Text>
-            </Callout.Root>
+            <Notice tone="warning" icon="schedule" role="status">
+              {t('workspace.customSources.status.behind', { count: indexing?.waiting ?? 0 })}
+            </Notice>
           ) : null}
         </Flex>
       )}
@@ -107,7 +99,7 @@ export function ProblemsSection({ sourceId }: { sourceId: string }) {
       title={t('workspace.customSources.problems.title')}
       description={t('workspace.customSources.problems.description')}
       rightAction={
-        <Button size="1" variant="soft" color="gray" className="touch-hit" disabled={list.busy} onClick={list.reload}>
+        <Button size="sm" intent="secondary" disabled={list.busy} onClick={list.reload}>
           {t('action.refresh')}
         </Button>
       }
@@ -117,7 +109,7 @@ export function ProblemsSection({ sourceId }: { sourceId: string }) {
       ) : !list.items ? (
         <ListSkeleton variant="two-line" count={2} />
       ) : list.items.length === 0 && !list.hasMore ? (
-        <Text size="2" style={{ color: 'var(--gray-11)' }}>
+        <Text size="2" style={{ color: 'var(--text-secondary)' }}>
           {t('workspace.customSources.problems.none')}
         </Text>
       ) : (
@@ -127,18 +119,18 @@ export function ProblemsSection({ sourceId }: { sourceId: string }) {
               <Text size="2" weight="medium" style={{ overflowWrap: 'anywhere' }}>
                 {problem.id}
               </Text>
-              <Text size="2" style={{ color: 'var(--gray-11)', overflowWrap: 'anywhere' }}>
+              <Text size="2" style={{ color: 'var(--text-secondary)', overflowWrap: 'anywhere' }}>
                 {problem.message}
               </Text>
-              <Text size="1" style={{ color: 'var(--gray-11)' }}>
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                 {formatDateTime(problem.at)}
               </Text>
             </Flex>
           ))}
           {list.hasMore ? (
-            <LoadingButton size="1" variant="soft" color="gray" className="touch-hit" loading={list.busy} onClick={list.more}>
+            <Button size="sm" intent="secondary" loading={list.busy} onClick={list.more}>
               {t('workspace.customSources.showMore')}
-            </LoadingButton>
+            </Button>
           ) : null}
           {list.error ? (
             <Text size="2" role="alert" style={{ color: 'var(--red-11)' }}>

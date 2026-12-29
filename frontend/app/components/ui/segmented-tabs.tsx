@@ -6,13 +6,15 @@ export interface SegmentedTabsItem<V extends string> {
   value: V;
   label: string;
   disabled?: boolean;
+  /** Shown before the label. */
+  icon?: React.ReactNode;
   /** Shown after the label, e.g. a count. */
   badge?: React.ReactNode;
 }
 
 export interface SegmentedTabsProps<V extends string> {
   value: V;
-  onValueChange: (next: V) => void;
+  onValueChange: (next: NoInfer<V>) => void;
   items: SegmentedTabsItem<V>[];
   /** 'radio' for filters (radiogroup/radio), 'tabs' when it switches panels (tablist/tab). */
   kind?: 'radio' | 'tabs';
@@ -26,7 +28,6 @@ export interface SegmentedTabsProps<V extends string> {
 
 const HEIGHT = 32;
 const INSET = 2;
-const RADIUS = 4;
 
 /**
  * Segmented control whose segments size to their labels (equal side padding), unlike Radix
@@ -109,7 +110,7 @@ export function SegmentedTabs<V extends string>({
         minWidth: 0,
         maxWidth: '100%',
         height: HEIGHT,
-        borderRadius: RADIUS,
+        borderRadius: 'var(--radius-2)',
         display: fill ? 'flex' : 'inline-flex',
         width: fill ? '100%' : undefined,
         flexDirection: 'row',
@@ -135,7 +136,7 @@ export function SegmentedTabs<V extends string>({
             height: HEIGHT - 2 * INSET,
             transform: `translateX(${pill.left}px)`,
             boxSizing: 'border-box',
-            borderRadius: RADIUS - 1,
+            borderRadius: 'var(--radius-1)',
             border: selectedBorder,
             background: selectedBg,
             pointerEvents: 'none',
@@ -171,12 +172,12 @@ export function SegmentedTabs<V extends string>({
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              borderRadius: RADIUS - 1,
+              borderRadius: 'var(--radius-1)',
               position: 'relative',
               border: paintsOwnPill ? selectedBorder : '1px solid transparent',
               // Unselected background comes from .segmented-tab (hover state) in globals.css
               background: paintsOwnPill ? selectedBg : undefined,
-              fontSize: size === '1' ? 12 : 14,
+              fontSize: size === '1' ? 'var(--font-size-1)' : 'var(--font-size-2)',
               lineHeight: size === '1' ? '16px' : '20px',
               letterSpacing: size === '1' ? '0.04px' : undefined,
               fontWeight: selected ? 500 : 400,
@@ -185,6 +186,7 @@ export function SegmentedTabs<V extends string>({
               opacity: item.disabled ? 0.5 : 1,
             }}
           >
+            {item.icon}
             <span
               className="segmented-tab-label"
               data-label={item.label}

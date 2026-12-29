@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useId, useMemo, useState } from 'react';
-import { Box, Button, Flex, Text, TextArea } from '@radix-ui/themes';
+import { Box, Flex, Text, TextArea } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { diffLines, diffTarget, MAX_DENY_REASON_CHARS, type DiffLineKind } from '../../approval-preview';
 
@@ -10,10 +11,10 @@ export const DIFF_PREVIEW_LINES = 12;
 
 const LINE_STYLE: Record<DiffLineKind, React.CSSProperties> = {
   file: { display: 'none' },
-  hunk: { color: 'var(--slate-11)' },
+  hunk: { color: 'var(--text-secondary)' },
   add: { backgroundColor: 'var(--green-3)', color: 'var(--green-11)' },
   del: { backgroundColor: 'var(--red-3)', color: 'var(--red-11)' },
-  ctx: { color: 'var(--slate-11)' },
+  ctx: { color: 'var(--text-secondary)' },
 };
 
 /**
@@ -35,18 +36,18 @@ export function EffectDiff({ diff, truncated }: { diff: string; truncated: boole
         role="region"
         aria-label={t('approvalCard.effect.diffLabel', { target: target ?? t('approvalCard.effect.diffUntitled') })}
         style={{
-          border: '1px solid var(--slate-4)',
+          border: '1px solid var(--border-default)',
           borderRadius: 'var(--radius-2)',
           overflow: 'hidden',
           fontFamily: 'var(--code-font-family, ui-monospace, SFMono-Regular, Menlo, monospace)',
-          fontSize: 12,
+          fontSize: 'var(--font-size-1)',
           lineHeight: 1.5,
         }}
       >
         {target ? (
           <Box
             data-testid="approval-diff-target"
-            style={{ backgroundColor: 'var(--slate-3)', color: 'var(--slate-11)', padding: '4px 10px', overflowWrap: 'anywhere' }}
+            style={{ backgroundColor: 'var(--fill-muted)', color: 'var(--text-secondary)', padding: '4px 10px', overflowWrap: 'anywhere' }}
           >
             {target}
           </Box>
@@ -65,8 +66,8 @@ export function EffectDiff({ diff, truncated }: { diff: string; truncated: boole
       </Box>
       {lines.length > DIFF_PREVIEW_LINES ? (
         <Button
-          variant="ghost"
-          size="1"
+          intent="link"
+          size="sm"
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}
           data-testid="approval-diff-toggle"
@@ -160,16 +161,15 @@ export function DenyReasonForm({
         {t('approvalCard.denyReason.counter', { count: reason.length, max: MAX_DENY_REASON_CHARS })}
       </Text>
       <Flex gap="2" justify="end" wrap="wrap">
-        <Button variant="ghost" onClick={onCancel} disabled={disabled} style={{ minHeight: 44 }}>
+        <Button intent="link" onClick={onCancel} disabled={disabled}>
           {t('approvalCard.denyReason.cancel')}
         </Button>
         <Button
-          color="red"
+          intent="danger"
           onClick={() => onDeny(reason.trim())}
           disabled={disabled}
           aria-label={denyLabel}
           data-testid="deny-confirm"
-          style={{ minHeight: 44 }}
         >
           {denyText}
         </Button>

@@ -1,7 +1,8 @@
 'use client';
 
 import { useTranslation } from 'react-i18next';
-import { Button, Dialog, Flex, Text } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Button } from '@/app/components/ui/button';
 import { EnterpriseFeatureNotice } from '@/config';
 
 interface ToolsetToolRulesNoticeProps {
@@ -21,26 +22,23 @@ export function ToolsetToolRulesNotice({ open, onOpenChange, instanceName, conta
   const { t } = useTranslation();
 
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Content maxWidth="520px" container={container ?? undefined}>
-        <Dialog.Title>{t('workspace.actions.toolRules.title', { name: instanceName })}</Dialog.Title>
-        <Flex direction="column" gap="3">
-          <Text size="2" style={{ color: 'var(--gray-11)' }}>
-            {t('workspace.actions.toolRules.defaults')}
-          </Text>
-          <EnterpriseFeatureNotice availableIn="enterprise"
-            title={t('workspace.actions.toolRules.enterpriseTitle')}
-            description={t('workspace.actions.toolRules.enterpriseDescription')}
-          />
-        </Flex>
-        <Flex justify="end" mt="4">
-          <Dialog.Close>
-            <Button variant="soft" color="gray">
-              {t('common.close')}
-            </Button>
-          </Dialog.Close>
-        </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
+    <AppDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      container={container ?? undefined}
+      title={t('workspace.actions.toolRules.title', { name: instanceName })}
+      description={t('workspace.actions.toolRules.defaults')}
+      footer={
+        <Button intent="secondary" onClick={() => onOpenChange(false)}>
+          {t('common.close')}
+        </Button>
+      }
+    >
+      <EnterpriseFeatureNotice
+        availableIn="enterprise"
+        title={t('workspace.actions.toolRules.enterpriseTitle')}
+        description={t('workspace.actions.toolRules.enterpriseDescription')}
+      />
+    </AppDialog>
   );
 }

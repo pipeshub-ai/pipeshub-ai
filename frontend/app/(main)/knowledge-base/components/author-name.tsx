@@ -12,7 +12,7 @@ export function AuthorName({ name }: { name: string }) {
       <Text
         size="2"
         title={name}
-        style={{ color: 'var(--gray-12)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+        style={{ color: 'var(--text-primary)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
       >
         {name}
       </Text>

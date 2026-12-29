@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useCallback, useEffect, useId, useMemo, useState } from 'react';
-import { Box, Button, Flex, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { Fold } from '@/app/components/ui/fold';
 import ReactMarkdown, { type Components } from 'react-markdown';
@@ -46,7 +47,7 @@ function Rows({ label, rows }: { label: string; rows: ReadonlyArray<BriefRow> })
         {rows.map((row, i) => (
           <li key={`${row.icon}-${i}`} style={{ display: 'flex', gap: 'var(--space-2)', alignItems: 'flex-start' }}>
             <span aria-hidden="true" style={{ display: 'inline-flex', marginTop: 2 }}>
-              <MaterialIcon name={row.icon} size={16} color="var(--gray-11)" />
+              <MaterialIcon name={row.icon} size={16} color="var(--text-secondary)" />
             </span>
             <Flex direction="column">
               <Text size="2">{row.text}</Text>
@@ -88,10 +89,10 @@ function BriefSection({
         aria-controls={contentId}
         onClick={onToggle}
         data-testid={`${testId}-toggle`}
-        style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-1)', minHeight: touch ? 44 : 32, background: 'none', border: 0, padding: 0, cursor: 'pointer', color: 'var(--gray-12)', font: 'inherit' }}
+        style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-1)', minHeight: touch ? 44 : 32, background: 'none', border: 0, padding: 0, cursor: 'pointer', color: 'var(--text-primary)', font: 'inherit' }}
       >
         <span aria-hidden="true" style={{ display: 'inline-flex' }}>
-          <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={16} color="var(--gray-11)" />
+          <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={16} color="var(--text-secondary)" />
         </span>
         <Text size="1" weight="medium">
           {label}
@@ -137,7 +138,7 @@ function Failed({ onRetry }: { onRetry: () => void }) {
       <Text size="1" color="gray">
         {t('jobPanel.briefFailed')}
       </Text>
-      <Button size="1" variant="soft" color="gray" onClick={onRetry}>
+      <Button intent="secondary" size="sm" onClick={onRetry}>
         {t('jobPanel.tryAgain')}
       </Button>
     </Flex>
@@ -185,7 +186,7 @@ function Prose({ text, testId, size = 2 }: { text: string; testId: string; size?
         gap: 'var(--space-2)',
         fontSize: `var(--font-size-${size})`,
         lineHeight: 1.55,
-        color: size === 2 ? 'var(--gray-12)' : 'var(--gray-11)',
+        color: size === 2 ? 'var(--text-primary)' : 'var(--text-secondary)',
         overflowWrap: 'anywhere',
       }}
     >
@@ -219,14 +220,13 @@ function Task({ task, touch }: { task: BriefTaskView; touch: boolean }) {
       </div>
       {long ? (
         <Button
-          size="1"
-          variant="ghost"
-          color="gray"
+          intent="quiet"
+          size="sm"
           aria-expanded={whole}
           aria-controls={contentId}
           onClick={() => setWhole((v) => !v)}
           data-testid="job-brief-more"
-          style={{ alignSelf: 'flex-start', minHeight: touch ? 44 : undefined, margin: 0 }}
+          style={{ alignSelf: 'flex-start', minHeight: touch ? 44 : undefined }}
         >
           {t(whole ? 'jobPanel.showLess' : 'jobPanel.showMore')}
         </Button>
@@ -245,7 +245,7 @@ function Task({ task, touch }: { task: BriefTaskView; touch: boolean }) {
       {task.limits.length ? (
         <Flex align="center" gap="1" data-testid="job-brief-limits">
           <span aria-hidden="true" style={{ display: 'inline-flex' }}>
-            <MaterialIcon name="schedule" size={14} color="var(--gray-11)" />
+            <MaterialIcon name="schedule" size={14} color="var(--text-secondary)" />
           </span>
           <Text size="1" color="gray">
             {task.limits.join(' · ')}

@@ -80,7 +80,9 @@ vi.mock('../../connectors/components/vector-store-actions', () => ({
   VectorStoreActions: () => <div>vector-store-actions</div>,
 }));
 
-vi.mock('../../components', () => ({
+vi.mock('../../components', async () => ({
+  SettingsPageHeader: ({ title }: { title: string }) => <h1>{title}</h1>,
+  ...(await vi.importActual<typeof import('../../components/settings-row')>('../../components/settings-row')),
   ConfirmationDialog: () => null,
   SettingsSaveBar: ({ visible, onSave }: { visible: boolean; onSave: () => void }) =>
     visible ? <button onClick={onSave}>save-bar</button> : null,
@@ -96,7 +98,6 @@ vi.mock('../../components', () => ({
       {children}
     </div>
   ),
-  SettingsRow: () => null,
 }));
 
 vi.mock('react-i18next', async () => {
@@ -274,7 +275,7 @@ describe('LabsPage load failures', () => {
       vi.mocked(LabsApi.getAvailableFlags).mockClear();
       renderPage();
 
-      expect((await screen.findByRole('alert')).textContent).toBe(
+      expect((await screen.findByRole('alert')).textContent).toContain(
         (en.workspace.labs as Record<string, unknown>).loadError ?? 'workspace.labs.loadError',
       );
       expect(screen.queryByRole('spinbutton')).toBeNull();

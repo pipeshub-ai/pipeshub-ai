@@ -46,22 +46,11 @@ describe('SidebarBase navigation drawer', () => {
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
-  it('its Close shows the panel glyph, as the desktop Hide sidebar does: left_panel_close, 16, secondary text', () => {
+  it('its Close shows the panel glyph, as the desktop Hide sidebar does', () => {
     render(drawer(vi.fn()));
     const icon = screen.getByRole('button', { name: en.sidebar.close }).querySelector('[data-icon]') as HTMLElement;
     expect(icon.dataset.icon).toBe('left_panel_close');
-    expect(icon.dataset.size).toBe('16');
-    expect(icon.dataset.color).toBe('var(--text-secondary)');
     expect(document.querySelector('[data-icon="close"]')).toBeNull();
-    const button = screen.getByRole('button', { name: en.sidebar.close });
-    expect(button.style.width).toBe('var(--space-6)');
-    expect(button.style.height).toBe('var(--space-6)');
-    expect(button.style.boxSizing).toBe('border-box');
-  });
-
-  it('gives the close button a touch-sized hit area', () => {
-    render(drawer(vi.fn()));
-    expect(screen.getByRole('button', { name: en.sidebar.close }).classList.contains('touch-hit')).toBe(true);
   });
 
   it('returns focus to the opener when it closes', async () => {

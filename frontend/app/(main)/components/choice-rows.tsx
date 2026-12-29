@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useId } from 'react';
-import { Flex, Text } from '@radix-ui/themes';
+import { Text } from '@radix-ui/themes';
+import { IconTile } from '@/app/components/ui/icon-tile';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ThemeableAssetIcon } from '@/app/components/ui/themeable-asset-icon';
 import type { AIModelProvider } from '@/app/(main)/workspace/ai-models/types';
@@ -17,7 +18,7 @@ export interface Choice {
 export const icon = (name: string) => <MaterialIcon name={name} size={18} color="var(--accent-11)" />;
 
 export const logo = (provider: AIModelProvider) =>
-  provider.iconPath ? <ThemeableAssetIcon src={provider.iconPath} size={18} color="var(--slate-12)" /> : icon('memory');
+  provider.iconPath ? <ThemeableAssetIcon src={provider.iconPath} size={18} color="var(--text-primary)" /> : icon('memory');
 
 // The system-provided embedding model first, as onboarding lists it.
 export function defaultFirst(providers: AIModelProvider[]): AIModelProvider[] {
@@ -35,6 +36,7 @@ export function ChoiceRows({ rows, numbered = false }: { rows: Choice[]; numbere
           type="button"
           aria-label={c.label}
           aria-describedby={c.description ? `${idPrefix}-${c.id}` : undefined}
+          className="hover-row"
           onClick={c.onPick}
           style={{
             display: 'flex',
@@ -42,23 +44,15 @@ export function ChoiceRows({ rows, numbered = false }: { rows: Choice[]; numbere
             gap: 'var(--space-3)',
             width: '100%',
             minHeight: 56,
-            padding: 'var(--space-2) 0',
-            border: 'none',
-            borderTop: index ? '1px solid var(--olive-4)' : 'none',
-            background: 'transparent',
-            cursor: 'pointer',
+            padding: 'var(--space-2)',
+            borderTop: index ? '1px solid var(--border-subtle)' : 'none',
+            font: 'inherit',
             textAlign: 'left',
           }}
         >
-          <Flex
-            align="center"
-            justify="center"
-            style={{ width: 32, height: 32, flexShrink: 0, borderRadius: 'var(--radius-2)', background: 'var(--olive-3)' }}
-          >
-            {c.mark}
-          </Flex>
+          <IconTile>{c.mark}</IconTile>
           <span style={{ flex: 1, minWidth: 0 }}>
-            <Text as="span" size="2" weight="medium" style={{ display: 'block', color: 'var(--slate-12)' }}>
+            <Text as="span" size="2" weight="medium" style={{ display: 'block', color: 'var(--text-primary)' }}>
               {c.label}
             </Text>
             {c.description && (

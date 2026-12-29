@@ -2,8 +2,10 @@
 
 import React, { useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, Box, Text, Switch, TextField, Callout } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Flex, Text, TextField } from '@radix-ui/themes';
+import { Fold } from '@/app/components/ui/fold';
+import { Notice } from '@/app/components/ui/notice';
+import { SwitchRow } from '@/app/(main)/workspace/components/settings-row';
 import { MAX_IMAGES_PER_PAGE } from '../types';
 
 export const MIN_IMAGES = 1;
@@ -36,7 +38,6 @@ export function SendImagesRow({
   const [inputValue, setInputValue] = useState(String(maxImages));
   const [invalid, setInvalid] = useState(false);
   const helpId = useId();
-  const switchId = useId();
 
   useEffect(() => {
     setInputValue(String(maxImages));
@@ -55,70 +56,18 @@ export function SendImagesRow({
   };
 
   return (
-    <Flex
-      direction="column"
-      gap="3"
-      style={{
-        padding: '12px 14px',
-        border: '1px solid var(--olive-3)',
-        borderRadius: 'var(--radius-1)',
-        background: 'var(--olive-2)',
-      }}
-    >
-      <Flex align="center" gap="3">
-        <Flex
-          align="center"
-          justify="center"
-          style={{
-            width: 36,
-            height: 36,
-            borderRadius: 'var(--radius-2)',
-            backgroundColor: 'var(--slate-3)',
-            flexShrink: 0,
-          }}
-        >
-          <MaterialIcon name="image" size={18} color="var(--slate-11)" />
-        </Flex>
+    <>
+      <SwitchRow
+        label={t('workspace.webSearch.sendImages')}
+        description={t('workspace.webSearch.sendImagesDescription')}
+        checked={enabled}
+        disabled={disabled}
+        onChange={onToggle}
+      />
 
-        <Box style={{ flex: 1, minWidth: 0 }}>
-          <Text
-            as="label"
-            htmlFor={switchId}
-            size="2"
-            weight="medium"
-            style={{ color: 'var(--slate-12)', display: 'block' }}
-          >
-            {t('workspace.webSearch.sendImages')}
-          </Text>
-          <Text size="1" style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, fontWeight: 300 }}>
-            {t('workspace.webSearch.sendImagesDescription')}
-          </Text>
-        </Box>
-
-        <Flex align="center" style={{ flexShrink: 0, minHeight: 44 }}>
-          <Switch
-            id={switchId}
-            color="jade"
-            size="2"
-            checked={enabled}
-            disabled={disabled}
-            onCheckedChange={onToggle}
-          />
-        </Flex>
-      </Flex>
-
-      {enabled && (
-        <Flex
-          direction="column"
-          gap="2"
-          style={{
-            padding: '10px 12px 12px',
-            borderRadius: 'var(--radius-2)',
-            backgroundColor: 'var(--slate-2)',
-            border: '1px solid var(--slate-4)',
-          }}
-        >
-          <Text as="label" size="1" weight="medium" style={{ color: 'var(--slate-12)' }}>
+      <Fold open={enabled}>
+        <Flex direction="column" gap="2">
+          <Text as="label" size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
             {t('workspace.webSearch.maxImages')}
             <TextField.Root
               type="number"
@@ -142,18 +91,13 @@ export function SendImagesRow({
             id={helpId}
             size="1"
             role={invalid ? 'alert' : undefined}
-            style={{ color: invalid ? 'var(--red-11)' : 'var(--slate-11)', fontWeight: 300 }}
+            style={{ color: invalid ? 'var(--red-11)' : 'var(--text-secondary)' }}
           >
             {invalid ? t('workspace.webSearch.maxImagesInvalid') : t('workspace.webSearch.maxImagesHelp')}
           </Text>
-          <Callout.Root color="amber" size="1" variant="soft">
-            <Callout.Icon>
-              <MaterialIcon name="warning" size={14} color="var(--amber-11)" />
-            </Callout.Icon>
-            <Callout.Text>{t('workspace.webSearch.imagesCostWarning')}</Callout.Text>
-          </Callout.Root>
+          <Notice tone="warning">{t('workspace.webSearch.imagesCostWarning')}</Notice>
         </Flex>
-      )}
-    </Flex>
+      </Fold>
+    </>
   );
 }

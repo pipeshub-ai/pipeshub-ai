@@ -1,9 +1,11 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
-import { Flex, Box, Text, Button, Spinner } from '@radix-ui/themes';
+import { Flex } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
-import { InfoBanner } from './info-banner';
+import { Notice } from '@/app/components/ui/notice';
+import { StepCard } from './step-card';
 import { useOnboardingStore } from '../store';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { toast } from '@/lib/store/toast-store';
@@ -116,81 +118,46 @@ export function StepStorage({
 
   const isFormValid = !reloadFailed && isStorageFormValid(form, saved);
 
+  const title = inSettings ? undefined : t('onboarding.stepHeading', { name: t('onboarding.stepStorage.stepName') });
+
   if (loadingConfig) {
     return (
-      <Box
-        style={{
-          backgroundColor: 'var(--gray-2)',
-          border: '1px solid var(--gray-4)',
-          borderRadius: 'var(--radius-3)',
-          padding: '24px',
-          width: 'min(576px, 100%)',
-          minHeight: '200px',
-        }}
-      >
+      <StepCard width="form" title={title}>
         <FormFieldsSkeleton fields={3} />
-      </Box>
+      </StepCard>
     );
   }
 
   return (
-    <Box
-      style={{
-        backgroundColor: 'var(--gray-2)',
-        border: '1px solid var(--gray-4)',
-        borderRadius: 'var(--radius-3)',
-        width: 'min(576px, 100%)',
-        maxHeight: '100%',
-        display: 'flex',
-        flexDirection: 'column',
-        overflow: 'hidden',
-      }}
-    >
-      {/* Fixed Sub-header: the wizard's, not the settings page's */}
-      {!inSettings && (
-        <Box
-          style={{
-            flexShrink: 0,
-            padding: '12px 16px 12px',
-            borderBottom: '1px solid var(--gray-4)',
-          }}
+    <StepCard
+      width="form"
+      title={title}
+      footer={
+        <Button
+          size="lg"
+          onClick={handleSubmit}
+          disabled={!isFormValid}
+          loading={submitting}
+          loadingLabel={t('onboarding.saving')}
+          style={{ width: '100%' }}
         >
-          <Text
-            as="div"
-            size="1"
-            style={{ color: 'var(--gray-11)', marginBottom: '4px', letterSpacing: '0.02em' }}
-          >
-            {t('onboarding.systemConfig')}
-          </Text>
-          <Text
-            as="div"
-            size="4"
-            weight="bold"
-            style={{ color: 'var(--gray-12)' }}
-          >
-            {t('onboarding.stepHeading', { name: t('onboarding.stepStorage.stepName') })}
-          </Text>
-        </Box>
-      )}
-
-      {/* Scrollable fields */}
-      <Box style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '24px' }}>
-        <Flex direction="column" gap="6">
+          {t('onboarding.save')}
+        </Button>
+      }
+    >
+      <Flex direction="column" gap="5">
         {/* The wizard's banner says storage can be skipped; here it cannot. */}
-        {!inSettings && <InfoBanner message={t('onboarding.stepStorage.infoBanner')} />}
-
+        {!inSettings && <Notice>{t('onboarding.stepStorage.infoBanner')}</Notice>}
         {reloadFailed && (
-          <Text size="2" role="alert" style={{ color: 'var(--red-11)' }}>
+          <Notice tone="danger" role="alert">
             {t('onboarding.stepStorage.reloadFailed')}
-          </Text>
+          </Notice>
         )}
-
         {saveError && (
-          <Text size="2" style={{ color: 'var(--red-11)' }}>
+          <Notice tone="danger" role="alert">
             {saveError}
-          </Text>
+          </Notice>
         )}
-
         <StorageConfigFields
           form={form}
           onChange={handleChange}
@@ -198,28 +165,7 @@ export function StepStorage({
           providers={inSettings ? SETTINGS_PROVIDERS : ONBOARDING_PROVIDERS}
           disabled={submitting}
         />
-
-        </Flex>
-      </Box>
-
-      {/* Fixed footer: Save button */}
-      <Box style={{ flexShrink: 0, padding: '0 24px 24px' }}>
-        <Button
-          onClick={handleSubmit}
-          disabled={submitting || !isFormValid}
-          size="3"
-          style={{ width: '100%' }}
-        >
-          {submitting ? (
-            <Flex align="center" gap="2">
-              <Spinner size="1" />
-              {t('onboarding.saving')}
-            </Flex>
-          ) : (
-            t('onboarding.save')
-          )}
-        </Button>
-      </Box>
-    </Box>
+      </Flex>
+    </StepCard>
   );
 }

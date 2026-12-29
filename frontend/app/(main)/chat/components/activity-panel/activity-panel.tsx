@@ -1,7 +1,10 @@
 'use client';
 
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Badge, Box, Button, Flex, IconButton, Spinner, Text, VisuallyHidden } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Box, Flex, Spinner, Text, VisuallyHidden } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -85,22 +88,22 @@ function RunStatus({ view }: { view: ActivityView }) {
   const { t } = useTranslation();
   switch (view.status) {
     case 'queued':
-      return <Badge color="gray" variant="soft" highContrast>{t('activityPanel.status.queued')}</Badge>;
+      return <Badge>{t('activityPanel.status.queued')}</Badge>;
     case 'running':
       return (
-        <Badge color="blue" variant="soft" highContrast>
+        <Badge tone="info">
           <Spinner size="1" />
           {t('activityPanel.status.running')}
         </Badge>
       );
     case 'waiting':
-      return <Badge color="amber" variant="soft" highContrast>{t('activityPanel.status.waiting')}</Badge>;
+      return <Badge tone="warning">{t('activityPanel.status.waiting')}</Badge>;
     case 'completed':
-      return <Badge color="green" variant="soft" highContrast>{t('activityPanel.status.completed')}</Badge>;
+      return <Badge tone="success">{t('activityPanel.status.completed')}</Badge>;
     case 'failed':
-      return <Badge color="red" variant="soft" highContrast>{t('activityPanel.status.failed')}</Badge>;
+      return <Badge tone="danger">{t('activityPanel.status.failed')}</Badge>;
     default:
-      return <Badge color="gray" variant="soft" highContrast>{t('activityPanel.status.cancelled')}</Badge>;
+      return <Badge>{t('activityPanel.status.cancelled')}</Badge>;
   }
 }
 
@@ -271,7 +274,7 @@ export function ActivityPanelView({ run, state, variant, onClose, footer, job }:
       <>
       <Flex direction="column" gap="1" style={{ padding: variant === 'pane' ? 'var(--space-3) var(--space-4)' : '0 0 var(--space-2)', flexShrink: 0 }}>
         <Flex align="center" gap="2">
-          <Icon name="terminal" size={18} color="var(--gray-11)" />
+          <Icon name="terminal" size={18} color="var(--text-secondary)" />
           <Flex align="center" gap="2" style={{ flex: 1, minWidth: 0 }}>
             <Text id={headingId} size="3" weight="medium">
               {variant === 'pane' ? t('activityPanel.title') : <VisuallyHidden>{t('activityPanel.title')}</VisuallyHidden>}
@@ -280,7 +283,7 @@ export function ActivityPanelView({ run, state, variant, onClose, footer, job }:
           </Flex>
           {view ? <RunStatus view={view} /> : null}
           {variant === 'pane' ? (
-            <IconButton variant="ghost" color="gray" size="2" onClick={onClose} aria-label={t('activityPanel.close')}>
+            <IconButton size="md" onClick={onClose} aria-label={t('activityPanel.close')}>
               <Icon name="close" size={18} />
             </IconButton>
           ) : null}
@@ -327,7 +330,7 @@ export function ActivityPanelView({ run, state, variant, onClose, footer, job }:
             ) : null}
             {view && connection !== 'unavailable' && isEmpty(view, tools) ? (
               <Flex direction="column" gap="1" data-testid="activity-empty" style={{ padding: 'var(--space-6) 0', alignItems: 'center', textAlign: 'center' }}>
-                <Icon name="terminal" size={28} color="var(--gray-11)" />
+                <Icon name="terminal" size={28} color="var(--text-secondary)" />
                 <Text size="2" weight="medium">
                   {t('activityPanel.empty')}
                 </Text>
@@ -390,7 +393,7 @@ export function ActivityPanelView({ run, state, variant, onClose, footer, job }:
         </Box>
         {hasNew && !following ? (
           <Button
-            size="1"
+            size="sm"
             onClick={jumpToLatest}
             style={{ position: 'absolute', left: '50%', transform: 'translateX(-50%)', bottom: 'var(--space-3)' }}
           >

@@ -1,7 +1,8 @@
 'use client';
 
 import React from 'react';
-import { Flex, IconButton, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
 import { useTranslation } from 'react-i18next';
@@ -37,16 +38,16 @@ export function QuotedExcerptChip({ excerpt, truncated, onDismiss }: QuotedExcer
           flex: 1,
           padding: 'var(--space-1) var(--space-2)',
           borderRadius: 'var(--radius-2)',
-          backgroundColor: 'var(--olive-3)',
+          backgroundColor: 'var(--fill-muted)',
           borderLeft: '3px solid var(--olive-8)',
         }}
       >
-        <MaterialIcon name="format_quote" size={16} color="var(--slate-11)" />
+        <MaterialIcon name="format_quote" size={16} color="var(--text-secondary)" />
         <Text
           size="1"
           title={excerpt}
           style={{
-            color: 'var(--slate-11)',
+            color: 'var(--text-secondary)',
             overflow: 'hidden',
             textOverflow: 'ellipsis',
             whiteSpace: 'nowrap',
@@ -61,14 +62,10 @@ export function QuotedExcerptChip({ excerpt, truncated, onDismiss }: QuotedExcer
         </Text>
       </Flex>
       <IconButton
-        variant="ghost"
-        color="gray"
-        size="1"
         onClick={onDismiss}
         aria-label={t('chat.dismissQuote', 'Remove quote')}
-        style={{ margin: 0, cursor: 'pointer', flexShrink: 0 }}
       >
-        <MaterialIcon name="close" size={ICON_SIZES.SECONDARY} color="var(--slate-11)" />
+        <MaterialIcon name="close" size={ICON_SIZES.SECONDARY} color="var(--text-secondary)" />
       </IconButton>
     </Flex>
   );

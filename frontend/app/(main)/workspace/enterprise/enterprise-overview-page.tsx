@@ -3,11 +3,15 @@
 import type { CSSProperties, ReactNode } from 'react';
 import { Link } from '@/lib/navigation';
 import { useTranslation } from 'react-i18next';
-import { Badge, Box, Button, Flex, Grid, Heading, Link as RadixLink, Table, Text } from '@radix-ui/themes';
+import { Box, Flex, Grid, Heading, Link as RadixLink, Table, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Badge } from '@/app/components/ui/badge';
+import { Card } from '@/app/components/ui/card';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { enterpriseContactUrl } from '@/lib/constants/enterprise';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
+import { SettingsPageHeader } from '@/app/(main)/workspace/components/settings-page-header';
 import { useEnterpriseAdminGate } from '@/app/(main)/workspace/components/use-enterprise-admin-gate';
 import { ENTERPRISE_FEATURES } from './enterprise-feature-pages';
 import { isPro, planLabelKey, useCurrentPlan, type CurrentPlan } from '@/app/(main)/workspace/license/use-current-plan';
@@ -46,7 +50,7 @@ function Icon({ name, size = 18, color = 'var(--accent-11)' }: { name: string; s
 function TalkWithUs() {
   const { t } = useTranslation();
   return (
-    <Button asChild size="2" className="touch-hit">
+    <Button asChild>
       <a href={enterpriseContactUrl('overview')} target="_blank" rel="noopener noreferrer">
         <Icon name="chat" size={16} color="currentColor" />
         {t('workspace.enterprise.contact')}
@@ -57,22 +61,17 @@ function TalkWithUs() {
 
 function PlanCard({ id, emphasis, children }: { id: string; emphasis?: boolean; children: ReactNode }) {
   return (
-    <Flex
-      asChild
-      direction="column"
-      gap="4"
-      style={{
-        padding: 'var(--space-5)',
-        borderRadius: 'var(--radius-4)',
-        border: `1px solid ${emphasis ? 'var(--accent-a6)' : 'var(--olive-4)'}`,
-        background: emphasis
-          ? 'linear-gradient(180deg, var(--accent-a3), var(--color-panel-solid) 120px)'
-          : 'var(--color-panel-solid)',
-        minWidth: 0,
-      }}
+    <Card
+      role="region"
+      aria-labelledby={id}
+      padding="lg"
+      minWidth="0"
+      style={emphasis ? { borderColor: 'var(--accent-a6)', background: 'var(--accent-a2)' } : undefined}
     >
-      <section aria-labelledby={id}>{children}</section>
-    </Flex>
+      <Flex direction="column" gap="4" height="100%">
+        {children}
+      </Flex>
+    </Card>
   );
 }
 
@@ -89,14 +88,14 @@ function CheckItem({ icon, muted, title, detail }: { icon: string; muted?: boole
     <Flex asChild gap="2" align="start">
       <li>
         <Box style={{ marginTop: 1 }}>
-          <Icon name={icon} color={muted ? 'var(--slate-11)' : 'var(--accent-11)'} />
+          <Icon name={icon} color={muted ? 'var(--text-secondary)' : 'var(--accent-11)'} />
         </Box>
         <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
-          <Text size="2" style={{ color: 'var(--slate-12)' }}>
+          <Text size="2" style={{ color: 'var(--text-primary)' }}>
             {title}
           </Text>
           {detail && (
-            <Text size="1" style={{ color: 'var(--slate-11)' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
               {detail}
             </Text>
           )}
@@ -109,7 +108,7 @@ function CheckItem({ icon, muted, title, detail }: { icon: string; muted?: boole
 function CurrentBadge() {
   const { t } = useTranslation();
   return (
-    <Badge size="1" variant="outline" color="gray" radius="full">
+    <Badge>
       {t(`${OVERVIEW}.plans.community.yourPlan`)}
     </Badge>
   );
@@ -121,15 +120,15 @@ function CommunityPlan({ current }: { current: boolean }) {
   return (
     <PlanCard id={id}>
       <Flex align="center" justify="between" gap="2" wrap="wrap">
-        <Heading as="h2" id={id} size="4" weight="bold" style={{ color: 'var(--slate-12)' }}>
+        <Heading as="h2" id={id} size="4" weight="medium" style={{ color: 'var(--text-primary)' }}>
           {t(`${OVERVIEW}.plans.community.name`)}
         </Heading>
         {current && <CurrentBadge />}
       </Flex>
-      <Text size="2" style={{ color: 'var(--slate-11)', marginTop: 'calc(-1 * var(--space-2))' }}>
+      <Text size="2" style={{ color: 'var(--text-secondary)', marginTop: 'calc(-1 * var(--space-2))' }}>
         {t(`${OVERVIEW}.plans.community.summary`)}
       </Text>
-      <Text size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
+      <Text size="1" weight="medium" style={{ color: 'var(--text-secondary)' }}>
         {t(`${OVERVIEW}.plans.community.lead`)}
       </Text>
       <CheckList>
@@ -139,7 +138,7 @@ function CommunityPlan({ current }: { current: boolean }) {
       </CheckList>
       {/* Where the other cards have their button: this plan is already yours, so there is nothing to press. */}
       {current && (
-        <Text size="2" weight="medium" style={{ color: 'var(--slate-11)', marginTop: 'auto' }}>
+        <Text size="2" weight="medium" style={{ color: 'var(--text-secondary)', marginTop: 'auto' }}>
           {t(`${OVERVIEW}.plans.community.current`)}
         </Text>
       )}
@@ -154,15 +153,15 @@ function ProPlan({ current }: { current: boolean }) {
   return (
     <PlanCard id={id}>
       <Flex align="center" justify="between" gap="2" wrap="wrap">
-        <Heading as="h2" id={id} size="4" weight="bold" style={{ color: 'var(--slate-12)' }}>
+        <Heading as="h2" id={id} size="4" weight="medium" style={{ color: 'var(--text-primary)' }}>
           {t(`${OVERVIEW}.plans.pro.name`)}
         </Heading>
         {current && <CurrentBadge />}
       </Flex>
-      <Text size="2" style={{ color: 'var(--slate-11)', marginTop: 'calc(-1 * var(--space-2))' }}>
+      <Text size="2" style={{ color: 'var(--text-secondary)', marginTop: 'calc(-1 * var(--space-2))' }}>
         {t(`${OVERVIEW}.plans.pro.summary`)}
       </Text>
-      <Text size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
+      <Text size="1" weight="medium" style={{ color: 'var(--text-secondary)' }}>
         {t(`${OVERVIEW}.plans.pro.lead`)}
       </Text>
       <CheckList>
@@ -178,7 +177,7 @@ function ProPlan({ current }: { current: boolean }) {
       <Flex align="center" gap="4" wrap="wrap" style={{ marginTop: 'auto', paddingTop: 'var(--space-1)' }}>
         {current ? (
           <>
-            <Text size="2" weight="medium" style={{ color: 'var(--slate-11)' }}>
+            <Text size="2" weight="medium" style={{ color: 'var(--text-secondary)' }}>
               {t(`${OVERVIEW}.plans.pro.current`)}
             </Text>
             <RadixLink asChild size="2" weight="medium">
@@ -188,7 +187,7 @@ function ProPlan({ current }: { current: boolean }) {
             </RadixLink>
           </>
         ) : (
-          <Button asChild size="2" variant="soft" className="touch-hit">
+          <Button intent="accent" asChild>
             <Link href={LICENSE_PAGE}>{t(`${OVERVIEW}.plans.pro.buy`)}</Link>
           </Button>
         )}
@@ -205,14 +204,14 @@ function EnterprisePlan() {
     <PlanCard id={id} emphasis>
       <Flex align="center" gap="2">
         <Icon name="workspace_premium" size={20} />
-        <Heading as="h2" id={id} size="4" weight="bold" style={{ color: 'var(--slate-12)' }}>
+        <Heading as="h2" id={id} size="4" weight="medium" style={{ color: 'var(--text-primary)' }}>
           {t(`${OVERVIEW}.plans.enterprise.name`)}
         </Heading>
       </Flex>
-      <Text size="2" style={{ color: 'var(--slate-11)', marginTop: 'calc(-1 * var(--space-2))' }}>
+      <Text size="2" style={{ color: 'var(--text-secondary)', marginTop: 'calc(-1 * var(--space-2))' }}>
         {t(`${OVERVIEW}.plans.enterprise.summary`)}
       </Text>
-      <Text size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
+      <Text size="1" weight="medium" style={{ color: 'var(--text-secondary)' }}>
         {t(`${OVERVIEW}.plans.enterprise.lead`)}
       </Text>
       <CheckList>
@@ -244,11 +243,11 @@ function CompareRow({ item, compact }: { item: EnterpriseOverviewItem; compact: 
         <Flex direction="column" gap="1">
           <Flex align="center" gap="2">
             <Icon name={item.icon} />
-            <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+            <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
               {name}
             </Text>
           </Flex>
-          <Text size="1" style={{ color: 'var(--slate-11)', fontWeight: 'normal' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)', fontWeight: 'normal' }}>
             {t(`${OVERVIEW}.items.${item.key}.description`)}
           </Text>
           {item.feature && (
@@ -281,12 +280,12 @@ function CompareRow({ item, compact }: { item: EnterpriseOverviewItem; compact: 
 function CommunityHas({ item }: { item: EnterpriseOverviewItem }) {
   const { t } = useTranslation();
   return item.inCommunity ? (
-    <Text size="2" style={{ color: 'var(--slate-11)' }}>
+    <Text size="2" style={{ color: 'var(--text-secondary)' }}>
       {t(`${OVERVIEW}.compare.communityHas.${item.key}`)}
     </Text>
   ) : (
     <>
-      <Text size="2" aria-hidden="true" style={{ color: 'var(--slate-11)' }}>
+      <Text size="2" aria-hidden="true" style={{ color: 'var(--text-secondary)' }}>
         —
       </Text>
       <span style={VISUALLY_HIDDEN}>{t(`${OVERVIEW}.compare.notIncluded`)}</span>
@@ -323,11 +322,11 @@ function PlanColumnHeader({
       style={{ width: compact ? undefined : '20%', background: emphasis ? 'var(--accent-a2)' : undefined }}
     >
       <Flex direction="column" gap="1">
-        <Text size="2" weight="bold" style={{ color: 'var(--slate-12)' }}>
+        <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
           {name}
         </Text>
         {!compact && (
-          <Text size="1" style={{ color: 'var(--slate-11)', fontWeight: 'normal' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)', fontWeight: 'normal' }}>
             {note}
           </Text>
         )}
@@ -343,7 +342,7 @@ function CompareEditions({ plan }: { plan: CurrentPlan | undefined }) {
   return (
     <Flex asChild direction="column" gap="3">
       <section aria-labelledby={`${COMPARE_ID}-title`} id={COMPARE_ID} style={{ scrollMarginTop: 'var(--space-4)' }}>
-        <Heading as="h2" id={`${COMPARE_ID}-title`} size="3" weight="medium" style={{ color: 'var(--slate-12)' }}>
+        <Heading as="h2" id={`${COMPARE_ID}-title`} size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
           {title}
         </Heading>
         <Table.Root variant="surface" size="2">
@@ -371,13 +370,9 @@ function CompareEditions({ plan }: { plan: CurrentPlan | undefined }) {
           </Table.Header>
           <Table.Body>
             {ENTERPRISE_OVERVIEW_GROUPS.flatMap((group) => [
-              <Table.Row key={group.key} style={{ background: 'var(--olive-2)' }}>
+              <Table.Row key={group.key} style={{ background: 'var(--surface-subtle)' }}>
                 <Table.ColumnHeaderCell colSpan={4} scope="colgroup">
-                  <Text
-                    size="1"
-                    weight="bold"
-                    style={{ color: 'var(--slate-11)' }}
-                  >
+                  <Text size="1" weight="medium" style={{ color: 'var(--text-secondary)' }}>
                     {t(`${OVERVIEW}.groups.${group.key}`)}
                   </Text>
                 </Table.ColumnHeaderCell>
@@ -399,32 +394,26 @@ function Questions() {
   return (
     <Flex asChild direction="column" gap="3">
       <section aria-labelledby={titleId}>
-        <Heading as="h2" id={titleId} size="3" weight="medium" style={{ color: 'var(--slate-12)' }}>
+        <Heading as="h2" id={titleId} size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
           {t(`${OVERVIEW}.faq.title`)}
         </Heading>
-        <Box
-          style={{
-            border: '1px solid var(--olive-4)',
-            borderRadius: 'var(--radius-4)',
-            background: 'var(--color-panel-solid)',
-          }}
-        >
+        <Card padding="none">
           {QUESTIONS.map((key, i) => (
             <details
               key={key}
               data-testid="enterprise-question"
-              style={{ borderTop: i === 0 ? undefined : '1px solid var(--olive-3)' }}
+              style={{ borderTop: i === 0 ? undefined : '1px solid var(--border-subtle)' }}
             >
               <summary
                 className="touch-hit"
-                style={{ cursor: 'pointer', padding: 'var(--space-3) var(--space-4)', color: 'var(--slate-12)' }}
+                style={{ cursor: 'pointer', padding: 'var(--space-3) var(--space-4)', color: 'var(--text-primary)' }}
               >
                 <Text size="2" weight="medium">
                   {t(`${OVERVIEW}.faq.${key}.question`)}
                 </Text>
               </summary>
               <Box style={{ padding: '0 var(--space-4) var(--space-3)' }}>
-                <Text size="2" style={{ color: 'var(--slate-11)' }}>
+                <Text size="2" style={{ color: 'var(--text-secondary)' }}>
                   {/* Answers name the page's own link and button, so they read the same in every language. */}
                   {t(`${OVERVIEW}.faq.${key}.answer`, {
                     label: t(`${OVERVIEW}.seePreview`),
@@ -435,7 +424,7 @@ function Questions() {
               </Box>
             </details>
           ))}
-        </Box>
+        </Card>
       </section>
     </Flex>
   );
@@ -457,20 +446,16 @@ export function EnterpriseOverviewPage() {
 
   return (
     <Box style={{ height: '100%', overflowY: 'auto' }}>
-      <SettingsPageContainer maxWidth={1080}>
-        <Flex direction="column" gap="2" mb="5" style={{ maxWidth: 640 }}>
-          {plan && (
-            <Badge size="1" variant="soft" radius="full" style={{ alignSelf: 'flex-start' }}>
-              {t(`${OVERVIEW}.currentEdition`, { plan: t(planLabelKey(plan)) })}
-            </Badge>
-          )}
-          <Heading as="h1" size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
-            {t(`${OVERVIEW}.title`)}
-          </Heading>
-          <Text size="2" style={{ color: 'var(--slate-11)' }}>
-            {t(`${OVERVIEW}.subtitle`)}
-          </Text>
-        </Flex>
+      <SettingsPageContainer>
+        <SettingsPageHeader
+          title={t(`${OVERVIEW}.title`)}
+          badge={
+            plan && (
+              <Badge tone="accent">{t(`${OVERVIEW}.currentEdition`, { plan: t(planLabelKey(plan)) })}</Badge>
+            )
+          }
+          subtitle={t(`${OVERVIEW}.subtitle`)}
+        />
 
         <Flex direction="column" gap="7">
           <Grid columns={{ initial: '1', md: '1fr 1fr 1.25fr' }} gap="4" align="stretch">

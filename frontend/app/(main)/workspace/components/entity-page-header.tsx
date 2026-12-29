@@ -1,9 +1,11 @@
 'use client';
 
 import React from 'react';
-import { Box, Flex, Heading, Text, Button, TextField, Tooltip } from '@radix-ui/themes';
+import { Box, Text, Tooltip } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useCanHover } from '@/lib/hooks/use-can-hover';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { SearchField } from '@/app/components/ui/search-field';
+import { SettingsPageHeader } from './settings-page-header';
 import { PAGE_PADDING_TOP, usePagePaddingTop } from './settings-page-container';
 
 export interface EntityPageHeaderProps {
@@ -31,16 +33,11 @@ export interface EntityPageHeaderProps {
   ctaDisabled?: boolean;
   /** Tooltip shown on hover — most useful to explain why the CTA is disabled */
   ctaTooltip?: string;
-  /** Space above the title (default 64px; below 1024px the shared narrow padding). Pass a smaller value when a back link already sits above the header. */
+  /** Space above the title (default 32px; below 1024px the shared narrow padding). Pass a smaller value when a back link already sits above the header. */
   paddingTop?: React.CSSProperties['paddingTop'];
 }
 
-/**
- * EntityPageHeader — shared header for Users, Groups, Teams pages.
- *
- * Renders title + subtitle on the left, search + CTA button on the right.
- * 40px left padding; top padding matches the other settings pages (PAGE_PADDING_TOP).
- */
+/** The page head of a table page (users, groups, teams): `SettingsPageHeader` with a search box, extra actions and the primary button. */
 export function EntityPageHeader({
   title,
   badge,
@@ -59,76 +56,42 @@ export function EntityPageHeader({
   const pagePaddingTop = usePagePaddingTop(PAGE_PADDING_TOP);
   const canHover = useCanHover();
   const ctaButton = onCtaClick === undefined ? null : (
-    <Button
-      size="2"
-      className="touch-hit"
-      onClick={onCtaClick}
-      disabled={ctaDisabled}
-      style={{ cursor: ctaDisabled ? 'not-allowed' : 'pointer' }}
-    >
-      {ctaIcon && <MaterialIcon name={ctaIcon} size={16} color="currentColor" />}
+    <Button onClick={onCtaClick} disabled={ctaDisabled} icon={ctaIcon}>
       {ctaLabel}
     </Button>
   );
 
   return (
-    <Flex
-      direction={{ initial: 'column', md: 'row' }}
-      justify="between"
-      align={{ initial: 'start', md: 'end' }}
-      wrap="wrap"
-      gap="3"
-      style={{
-        paddingTop: paddingTop ?? pagePaddingTop,
-        paddingBottom: 'var(--space-4)',
-      }}
-    >
-      {/* Left: Title + Subtitle */}
-      {/* The basis is a width: in the stacked layout it would become a 240px-tall title block. */}
-      <Flex direction="column" gap="2" flexGrow="1" flexBasis={{ initial: 'auto', md: '240px' }} minWidth="0">
-        <Flex align="center" gap="2" wrap="wrap">
-          <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
-            {title}
-          </Heading>
-          {badge}
-        </Flex>
-        <Text size="2" style={{ color: 'var(--slate-11)' }}>
-          {subtitle}
-        </Text>
-      </Flex>
-
-      {/* Right: Search + CTA */}
-      <Flex align="center" gap="3" wrap="wrap" width={{ initial: '100%', md: 'auto' }} style={{ maxWidth: '100%' }}>
-        {onSearchChange && (
-          <Box width={{ initial: '100%', sm: '224px' }}>
-            <TextField.Root
-              size="2"
-              placeholder={searchPlaceholder}
-              value={searchValue ?? ''}
-              onChange={(e) => onSearchChange(e.target.value)}
-            >
-              <TextField.Slot>
-                <MaterialIcon name="search" size={16} color="var(--slate-11)" />
-              </TextField.Slot>
-            </TextField.Root>
-          </Box>
-        )}
-
-        {additionalActions}
-
-        {ctaButton === null ? null : ctaTooltip ? (
-          <Tooltip content={ctaTooltip}>
-            <span style={{ display: 'inline-flex' }}>{ctaButton}</span>
-          </Tooltip>
-        ) : (
-          ctaButton
-        )}
-        {ctaTooltip && !canHover && (
-          <Text size="1" style={{ color: 'var(--slate-11)', width: '100%' }}>
-            {ctaTooltip}
-          </Text>
-        )}
-      </Flex>
-    </Flex>
+    <Box style={{ paddingTop: paddingTop ?? pagePaddingTop }}>
+      <SettingsPageHeader
+        title={title}
+        badge={badge}
+        subtitle={subtitle}
+        actions={
+          (onSearchChange || additionalActions || ctaButton) && (
+            <>
+              {onSearchChange && (
+                <Box width={{ initial: '100%', sm: '224px' }}>
+                  <SearchField placeholder={searchPlaceholder} value={searchValue ?? ''} onChange={onSearchChange} />
+                </Box>
+              )}
+              {additionalActions}
+              {ctaButton && ctaTooltip ? (
+                <Tooltip content={ctaTooltip}>
+                  <span style={{ display: 'inline-flex' }}>{ctaButton}</span>
+                </Tooltip>
+              ) : (
+                ctaButton
+              )}
+              {ctaTooltip && !canHover && (
+                <Text size="1" style={{ color: 'var(--text-secondary)', width: '100%' }}>
+                  {ctaTooltip}
+                </Text>
+              )}
+            </>
+          )
+        }
+      />
+    </Box>
   );
 }

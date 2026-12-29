@@ -1,7 +1,9 @@
 'use client';
 
-import { useState, type KeyboardEvent } from 'react';
-import { Flex, Box, Text, Badge } from '@radix-ui/themes';
+import { useState } from 'react';
+import { Flex, Box, Text } from '@radix-ui/themes';
+import { Card } from '@/app/components/ui/card';
+import { Badge } from '@/app/components/ui/badge';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { formatSize, formatDate } from '@/lib/utils/formatters';
 import { useTranslation } from 'react-i18next';
@@ -20,40 +22,19 @@ const ellipsis = { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'no
 
 function GridCard({ item, handlers }: { item: ArtifactListItem; handlers: ArtifactActionHandlers }) {
   const { t } = useTranslation();
-  const [isHovered, setIsHovered] = useState(false);
   const typeLabel = t(`artifacts.types.${item.artifactType}`, { defaultValue: item.artifactType });
 
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (event.target !== event.currentTarget) return;
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      handlers.onPreview(item);
-    }
-  };
-
   return (
-    <Flex
-      direction="column"
-      role="button"
-      tabIndex={0}
+    <Card
+      padding="none"
+      onPress={() => handlers.onPreview(item)}
       aria-label={item.name}
-      onClick={() => handlers.onPreview(item)}
-      onKeyDown={onKeyDown}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
       style={{
         position: 'relative',
-        border: `1px solid ${isHovered ? 'var(--olive-6)' : 'var(--olive-4)'}`,
-        borderRadius: 'var(--radius-3)',
-        background: 'var(--color-panel-solid)',
         overflow: 'hidden',
-        cursor: 'pointer',
-        boxShadow: isHovered ? 'var(--shadow-3)' : 'none',
-        transform: isHovered ? 'translateY(-1px)' : 'none',
-        transition: 'box-shadow 150ms ease, border-color 150ms ease, transform 150ms ease',
       }}
     >
-      <Box style={{ height: 132, background: 'var(--olive-2)', borderBottom: '1px solid var(--olive-3)' }}>
+      <Box style={{ height: 132, background: 'var(--surface-subtle)', borderBottom: '1px solid var(--border-subtle)' }}>
         <ArtifactThumbnail item={item} />
       </Box>
       <Box
@@ -65,8 +46,6 @@ function GridCard({ item, handlers }: { item: ArtifactListItem; handlers: Artifa
           background: 'var(--color-panel-solid)',
           borderRadius: 'var(--radius-2)',
           boxShadow: 'var(--shadow-1)',
-          // Ghost buttons cancel their padding with a negative margin; without this the chip hugs the icon.
-          padding: 'var(--space-1)',
           display: 'flex',
         }}
       >
@@ -74,27 +53,27 @@ function GridCard({ item, handlers }: { item: ArtifactListItem; handlers: Artifa
       </Box>
       <Flex direction="column" gap="1" style={{ padding: 'var(--space-3)', minWidth: 0 }}>
         <Flex align="center" gap="2" style={{ minWidth: 0 }}>
-          <Text size="2" weight="medium" style={{ ...ellipsis, color: 'var(--slate-12)' }} title={item.name}>
+          <Text size="2" weight="medium" style={{ ...ellipsis, color: 'var(--text-primary)' }} title={item.name}>
             {item.name}
           </Text>
           {item.version > 1 && (
-            <Badge size="1" color="gray" variant="soft" style={{ flexShrink: 0 }}>
+            <Badge style={{ flexShrink: 0 }}>
               v{item.version}
             </Badge>
           )}
           {item.sourceRemoved && (
-            <Badge size="1" color="gray" variant="soft" style={{ flexShrink: 0 }} title={t('artifacts.sourceRemoved.hint')}>
+            <Badge style={{ flexShrink: 0 }} title={t('artifacts.sourceRemoved.hint')}>
               {t('artifacts.sourceRemoved.label')}
             </Badge>
           )}
         </Flex>
-        <Text size="1" style={{ ...ellipsis, color: 'var(--slate-11)' }}>
+        <Text size="1" style={{ ...ellipsis, color: 'var(--text-secondary)' }}>
           {[typeLabel, formatSize(item.sizeInBytes ?? undefined), item.createdAt ? formatDate(item.createdAt) : null]
             .filter(Boolean)
             .join(' · ')}
         </Text>
         {item.conversationTitle && (
-          <Flex align="center" gap="1" style={{ minWidth: 0, color: 'var(--slate-11)' }}>
+          <Flex align="center" gap="1" style={{ minWidth: 0, color: 'var(--text-secondary)' }}>
             <MaterialIcon name="chat_bubble_outline" size={12} />
             <Text size="1" style={ellipsis} title={item.conversationTitle}>
               {item.conversationTitle}
@@ -102,14 +81,17 @@ function GridCard({ item, handlers }: { item: ArtifactListItem; handlers: Artifa
           </Flex>
         )}
       </Flex>
-    </Flex>
+    </Card>
   );
 }
 
 export function ArtifactsGridView({ items, pagination, onPageChange, ...handlers }: ArtifactsGridViewProps) {
+  // The cards follow one another in once; the next page, a sort or a refresh changes them in place.
+  const [firstItems] = useState(items);
   return (
     <Flex direction="column" style={{ flex: 1, minHeight: 0 }}>
       <Box
+        className={items === firstItems ? 'stagger' : undefined}
         style={{
           flex: 1,
           overflow: 'auto',

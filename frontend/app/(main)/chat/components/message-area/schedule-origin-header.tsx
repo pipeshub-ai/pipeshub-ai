@@ -19,9 +19,9 @@ export function ScheduleOriginHeader({ origin }: { origin: ScheduleOrigin }) {
       wrap="wrap"
       data-testid="schedule-origin-header"
       // Older messages land below it: the browser must not hold it in place of the row being read.
-      style={{ color: 'var(--slate-11)', minWidth: 0, overflowAnchor: 'none' }}
+      style={{ color: 'var(--text-secondary)', minWidth: 0, overflowAnchor: 'none' }}
     >
-      <MaterialIcon name="schedule" size={14} color="var(--slate-11)" />
+      <MaterialIcon name="schedule" size={14} color="var(--text-secondary)" />
       <Text size="2">
         {origin.scheduleName !== null ? t('chat.scheduleOrigin.startedBy') : `${t('chat.scheduleOrigin.startedByUnnamed')} ·`}
       </Text>

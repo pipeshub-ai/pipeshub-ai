@@ -21,11 +21,11 @@ export function TextareaField({ field, value, onChange }: TextareaFieldProps) {
         onChange={(e) => onChange(e.target.value)}
         style={{
           minHeight: field.minHeight ?? 80,
-          ...(field.monospace ? { fontFamily: 'monospace', fontSize: 12 } : {}),
+          ...(field.monospace ? { fontFamily: 'monospace', fontSize: 'var(--font-size-1)' } : {}),
         }}
       />
       {field.helperText && (
-        <Text size="1" style={{ color: 'var(--slate-11)' }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
           {field.helperText}
         </Text>
       )}

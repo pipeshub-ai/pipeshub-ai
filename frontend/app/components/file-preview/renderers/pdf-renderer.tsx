@@ -1,8 +1,9 @@
 'use client';
 
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { Box, Flex, Text } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Box } from '@radix-ui/themes';
+import { PreviewError } from '../preview-error';
+import { PreviewLoader } from '../preview-loader';
 import {
   PdfHighlighter,
   Highlight,
@@ -646,25 +647,7 @@ export function PDFRenderer({
 
   if (!fileUrl && !rangeSource) {
     return (
-      <Flex
-        align="center"
-        justify="center"
-        direction="column"
-        gap="3"
-        style={{
-          width: '100%',
-          height: '100%',
-          padding: 'var(--space-5)',
-        }}
-      >
-        <MaterialIcon name="description" size={48} color="var(--olive-11)" />
-        <Text size="2" color="gray" align="center">
-          PDF file URL not available
-        </Text>
-        <Text size="1" color="gray" align="center">
-          Unable to load preview for {fileName}
-        </Text>
-      </Flex>
+      <PreviewError icon="description" title="PDF file URL not available" description={`Unable to load preview for ${fileName}`} />
     );
   }
 
@@ -687,40 +670,10 @@ export function PDFRenderer({
           ? { rangeSource, ...RECORD_RANGE_LOADER_OPTIONS }
           : {})}
         beforeLoad={
-          <Flex
-            align="center"
-            justify="center"
-            style={{
-              width: '100%',
-              minHeight: '300px',
-              padding: 'var(--space-5)',
-            }}
-          >
-            <Text size="2" color="gray">
-              Loading PDF...
-            </Text>
-          </Flex>
+          <PreviewLoader label="Loading PDF…" />
         }
         errorMessage={
-          <Flex
-            align="center"
-            justify="center"
-            direction="column"
-            gap="3"
-            style={{
-              width: '100%',
-              height: '100%',
-              padding: 'var(--space-5)',
-            }}
-          >
-            <MaterialIcon name="error_outline" size={48} color="var(--olive-11)" />
-            <Text size="2" color="gray" align="center">
-              Failed to load PDF file
-            </Text>
-            <Text size="1" color="gray" align="center">
-              Unable to load preview for {fileName}
-            </Text>
-          </Flex>
+          <PreviewError title="Failed to load PDF file" description={`Unable to load preview for ${fileName}`} />
         }
       >
         {(pdfDocument, rangeHandle) => (

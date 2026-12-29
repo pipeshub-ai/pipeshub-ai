@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { Box, Button, Checkbox, Flex, Link, Text, TextArea, TextField } from '@radix-ui/themes';
+import { Box, Checkbox, Flex, Link, Text, TextArea, TextField } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { redactText, safeText } from '../../approval-preview';
@@ -15,14 +16,13 @@ import {
   type EditField,
 } from '../../approval-edits';
 
-const TARGET: React.CSSProperties = { minHeight: 44 };
 /** Where a key or password is kept instead of being typed into a call (WP-39's refusal says the same). */
 export const CREDENTIALS_PAGE = '/workspace/actions/';
 
 const BOX: React.CSSProperties = {
   padding: 'var(--space-2)',
   borderRadius: 'var(--radius-2)',
-  backgroundColor: 'var(--olive-3)',
+  backgroundColor: 'var(--fill-muted)',
 };
 const CHANGED: React.CSSProperties = { boxShadow: '0 0 0 1px var(--accent-9)', borderRadius: 'var(--radius-2)' };
 
@@ -201,14 +201,14 @@ export function ApprovalEditForm({
       {secret ? <SecretInEditNotice /> : null}
       <Flex gap="2" justify="end" wrap="wrap" direction={isMobile ? 'column-reverse' : 'row'}>
         {changed.length > 0 ? (
-          <Button variant="ghost" disabled={sending} onClick={() => setDraft(initial)} style={TARGET} data-testid="approval-edit-undo">
+          <Button intent="link" disabled={sending} onClick={() => setDraft(initial)} data-testid="approval-edit-undo">
             {t('approvalCard.edit.undo')}
           </Button>
         ) : null}
-        <Button variant="soft" color="gray" disabled={sending} onClick={onCancel} style={TARGET} data-testid="approval-edit-cancel">
+        <Button intent="secondary" disabled={sending} onClick={onCancel} data-testid="approval-edit-cancel">
           {t('approvalCard.edit.cancel')}
         </Button>
-        <Button disabled={!ready} onClick={approve} style={TARGET} data-testid="approval-edit-approve">
+        <Button disabled={!ready} onClick={approve} data-testid="approval-edit-approve">
           {sending ? t('approvalCard.sending') : t('approvalCard.edit.approve')}
         </Button>
       </Flex>
@@ -221,9 +221,9 @@ export function ApprovalEditForm({
 
 const LINE: React.CSSProperties = {
   fontFamily: 'var(--code-font-family, ui-monospace, SFMono-Regular, Menlo, monospace)',
-  fontSize: 12,
+  fontSize: 'var(--font-size-1)',
   padding: '2px 6px',
-  borderRadius: 4,
+  borderRadius: 'var(--radius-1)',
   whiteSpace: 'pre-wrap',
   overflowWrap: 'anywhere',
 };
@@ -264,8 +264,8 @@ export function EditedReceipt({
         </Flex>
       ) : null}
       <Button
-        variant="ghost"
-        size="1"
+        intent="link"
+        size="sm"
         onClick={() => setAll((v) => !v)}
         aria-expanded={all}
         data-testid="approval-edited-all"

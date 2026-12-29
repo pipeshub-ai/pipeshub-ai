@@ -53,11 +53,11 @@ export function LastRunSummary({ summary }: { summary: LastSyncSummary | null | 
   if (lines.length === 0) return null;
   return (
     <Flex direction="column" gap="1">
-      <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
+      <Text size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
         {t('workspace.connectors.overview.lastRun.title')}
       </Text>
       {lines.map((line) => (
-        <Text key={line.key} size="2" style={{ color: 'var(--gray-11)' }}>
+        <Text key={line.key} size="2" style={{ color: 'var(--text-secondary)' }}>
           {lastRunText(line, t)}
         </Text>
       ))}

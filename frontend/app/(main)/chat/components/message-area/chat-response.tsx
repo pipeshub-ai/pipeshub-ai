@@ -10,7 +10,8 @@ import React, {
   useLayoutEffect,
   useContext,
 } from 'react';
-import { Box, Button, Callout, Flex, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { SelectedCollections } from '../selected-collections';
 import { AppliedFilters } from '../applied-filters';
 import { hasComposerApplied, withTurnComposerFilters } from '../../stores/composer-filters-store';
@@ -137,7 +138,6 @@ import {
   sourceConnectors,
 } from '../answer-panel/sources-button';
 import type { SentCommand } from '../../commands';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import type { CutShortReason } from '@/lib/contracts/harness/generated/core/enums';
 import { budgetScopeOf, cutShortOf } from '../../cut-short';
 import type { BudgetScope } from '../../types';
@@ -193,8 +193,8 @@ const EMPTY_CITATION_MAPS: CitationMaps = emptyCitationMaps();
 // The card every chat draws the run's work in. No bottom padding: the activity inside ends with its own bottom
 // margin. A step of light above the page, as wide as the answer column; it sets the work apart, so no rule follows it.
 const ACTIVITY_CARD_STYLE: React.CSSProperties = {
-  border: '1px solid var(--olive-5)',
-  background: 'var(--olive-2)',
+  border: '1px solid var(--border-strong)',
+  background: 'var(--surface-subtle)',
   borderRadius: 'var(--radius-3)',
   padding: 'var(--space-3) var(--space-3) 0',
   marginBottom: 'var(--space-5)',
@@ -1506,7 +1506,7 @@ export const ChatResponse = React.memo(function ChatResponse({
               <Box
                 className="agent-activity-enter"
                 style={{
-                  borderTop: '1px solid var(--slate-4)',
+                  borderTop: '1px solid var(--border-default)',
                   marginTop: 'var(--space-1)',
                   marginBottom: 'var(--space-3)',
                 }}
@@ -2024,7 +2024,7 @@ export const ChatResponse = React.memo(function ChatResponse({
           wrap="wrap"
           style={{
             padding: 'var(--space-3)',
-            border: '1px solid var(--slate-5)',
+            border: '1px solid var(--border-strong)',
             borderRadius: 'var(--radius-2)',
             backgroundColor: 'var(--slate-a2)',
           }}
@@ -2034,12 +2034,12 @@ export const ChatResponse = React.memo(function ChatResponse({
           </Text>
           {answerHidden.reason === 'access_check_unavailable'
             ? !columnMode && (
-                <Button size="1" variant="soft" color="gray" onClick={retryAccess}>
+                <Button intent="secondary" size="sm" onClick={retryAccess}>
                   {t('action.tryAgain')}
                 </Button>
               )
             : offersAskAgain && (
-                <Button size="1" variant="soft" disabled={askAgainWaits} onClick={askAgain}>
+                <Button intent="accent" size="sm" disabled={askAgainWaits} onClick={askAgain}>
                   {t('chat.answerHidden.askAgain')}
                 </Button>
               )}

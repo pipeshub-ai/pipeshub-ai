@@ -2,7 +2,7 @@ import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render } from '@testing-library/react';
 
-import { pagePaddingX } from '@/app/components/ui/responsive';
+import { PAGE_INSET } from '@/app/components/ui/responsive';
 
 // Phone ≤768, drawer layout ≤1023: a tablet is the drawer layout without being a phone.
 const width = vi.hoisted(() => ({ phone: false, drawer: false }));
@@ -22,9 +22,9 @@ afterEach(() => {
   at('desktop');
 });
 
-const container = (maxWidth?: number) => {
+const container = () => {
   const { getByTestId } = render(
-    <SettingsPageContainer maxWidth={maxWidth}>
+    <SettingsPageContainer>
       <span data-testid="child" />
     </SettingsPageContainer>,
   );
@@ -46,15 +46,11 @@ const header = (paddingTop?: string) =>
   ).getByText('Users').closest('div[style*="padding-top"]') as HTMLElement;
 
 describe('SettingsPageContainer', () => {
-  it('fills the content area with 100px desktop sides and no cap', () => {
+  it('fills the content area and takes the shared page inset', () => {
     const el = container();
-    expect(el.style.paddingInline).toBe(pagePaddingX(100));
+    expect(el.style.paddingInline).toBe(PAGE_INSET);
     expect(el.style.maxWidth).toBe('');
     expect(el.style.paddingTop).toBe('32px');
-  });
-
-  it('accepts a max width', () => {
-    expect(container(1280).style.maxWidth).toBe('1280px');
   });
 
   // Below 1024px the Open sidebar row (40px) sits above the page; the title must not drop by it.
@@ -82,10 +78,10 @@ describe('EntityPageHeader', () => {
 
 describe('EntityPageHeader title block', () => {
   // A px basis on the element itself applies as a height once the header stacks, leaving a gap above the search.
-  it('takes its 240px basis only in the side-by-side layout', () => {
-    const block = header().firstElementChild as HTMLElement;
+  it('takes its basis only in the side-by-side layout', () => {
+    const block = header().firstElementChild?.firstElementChild as HTMLElement;
     expect(block.style.flex).toBe('');
     expect(block.style.getPropertyValue('--flex-basis')).toBe('auto');
-    expect(block.style.getPropertyValue('--flex-basis-md')).toBe('240px');
+    expect(block.style.getPropertyValue('--flex-basis-sm')).toBe('320px');
   });
 });

@@ -1,7 +1,10 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Button, Dialog, Flex, Text } from '@radix-ui/themes';
+import { Flex } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Button } from '@/app/components/ui/button';
+import { Notice } from '@/app/components/ui/notice';
 import { useTranslation } from 'react-i18next';
 import { AIModelsApi } from '../api';
 import { resolveConnectionSecretError } from '../resolve-model-config-save-error';
@@ -43,31 +46,38 @@ export function RotateCredentialsDialog({ model, onClose, onSaved }: RotateCrede
   };
 
   return (
-    <Dialog.Root open={Boolean(model)} onOpenChange={(open) => { if (!open) close(); }}>
-      <Dialog.Content style={{ maxWidth: 420 }}>
-        <Dialog.Title>{t('workspace.aiModels.rotateCredentialsTitle')}</Dialog.Title>
-        <Flex direction="column" gap="3">
-          <Text size="2" style={{ color: 'var(--gray-11)' }}>
-            {t('workspace.aiModels.rotateCredentialsHint')}
-          </Text>
-          <SecretTextField
-            value={apiKey}
-            placeholder={t('workspace.aiModels.rotateCredentialsPlaceholder')}
-            onChange={(event) => setApiKey(event.target.value)}
-          />
-          {error ? (
-            <Text size="2" style={{ color: 'var(--red-11)' }}>{error}</Text>
-          ) : null}
-          <Flex justify="end" gap="2">
-            <Button type="button" variant="outline" color="gray" onClick={close}>
-              {t('workspace.aiModels.cancel')}
-            </Button>
-            <Button type="button" disabled={!apiKey.trim() || saving} onClick={() => void save()}>
-              {t('workspace.aiModels.rotateCredentialsSave')}
-            </Button>
-          </Flex>
-        </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
+    <AppDialog
+      open={Boolean(model)}
+      onOpenChange={(open) => {
+        if (!open) close();
+      }}
+      title={t('workspace.aiModels.rotateCredentialsTitle')}
+      description={t('workspace.aiModels.rotateCredentialsHint')}
+      busy={saving}
+      footer={
+        <>
+          <Button intent="secondary" type="button" disabled={saving} onClick={close}>
+            {t('workspace.aiModels.cancel')}
+          </Button>
+          <Button type="button" disabled={!apiKey.trim()} loading={saving} onClick={() => void save()}>
+            {t('workspace.aiModels.rotateCredentialsSave')}
+          </Button>
+        </>
+      }
+    >
+      <Flex direction="column" gap="3">
+        <SecretTextField
+          value={apiKey}
+          aria-label={t('workspace.aiModels.rotateCredentialsPlaceholder')}
+          placeholder={t('workspace.aiModels.rotateCredentialsPlaceholder')}
+          onChange={(event) => setApiKey(event.target.value)}
+        />
+        {error && (
+          <Notice tone="danger" role="alert">
+            {error}
+          </Notice>
+        )}
+      </Flex>
+    </AppDialog>
   );
 }

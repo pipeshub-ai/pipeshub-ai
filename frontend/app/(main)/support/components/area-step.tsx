@@ -1,12 +1,16 @@
 'use client';
 
-import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { RadioGroup } from 'radix-ui';
-import { Box, Dialog, Flex, Grid, Text } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Box, Flex, Grid, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { IconTile } from '@/app/components/ui/icon-tile';
+import { Notice } from '@/app/components/ui/notice';
 import { SUPPORT_AREA_META } from '../areas';
 import { SUPPORT_AREA_KEYS, type SupportAreaKey } from '../types';
+
+/** The line that describes the dialog while it shows this step. */
+export const AREA_HINT_ID = 'support-area-hint';
 
 export function AreaStep({
   selected,
@@ -20,37 +24,24 @@ export function AreaStep({
   onSelect: (area: SupportAreaKey) => void;
 }) {
   const { t } = useTranslation();
-  const [hovered, setHovered] = useState<SupportAreaKey | null>(null);
 
   return (
-    <Flex direction="column" gap="4" px="5">
+    <Flex direction="column" gap="4">
       <Flex direction="column" gap="1">
-        <Text as="div" size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+        <Text as="div" size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
           {t('support.areaStep.title')}
         </Text>
-        <Dialog.Description size="2" style={{ color: 'var(--slate-11)', lineHeight: '20px' }}>
+        <Text as="p" id={AREA_HINT_ID} size="2" style={{ margin: 0, color: 'var(--text-secondary)' }}>
           {t('support.areaStep.subtitle')}
-        </Dialog.Description>
+        </Text>
       </Flex>
       {suggested && suggestionTime && (
-        <Flex
-          gap="2"
-          align="start"
-          style={{
-            padding: 'var(--space-2) var(--space-3)',
-            borderRadius: 'var(--radius-3)',
-            background: 'var(--blue-a3)',
-            color: 'var(--blue-11)',
-          }}
-        >
-          <MaterialIcon name="info" size={16} />
-          <Text size="1">
-            {t('support.areaStep.suggestion', {
-              area: t(`support.areas.${suggested}.label`),
-              time: suggestionTime,
-            })}
-          </Text>
-        </Flex>
+        <Notice tone="info">
+          {t('support.areaStep.suggestion', {
+            area: t(`support.areas.${suggested}.label`),
+            time: suggestionTime,
+          })}
+        </Notice>
       )}
       <RadioGroup.Root
         value={selected ?? ''}
@@ -66,80 +57,38 @@ export function AreaStep({
         >
           {SUPPORT_AREA_KEYS.map((key) => {
             const isSelected = selected === key;
-            const isHovered = hovered === key;
             return (
               <RadioGroup.Item
                 key={key}
                 value={key}
-                onMouseEnter={() => setHovered(key)}
-                onMouseLeave={() => setHovered(null)}
+                className="card interactive"
+                data-padding="sm"
+                data-surface="raised"
+                data-selected={isSelected || undefined}
                 style={{
                   position: 'relative',
                   display: 'flex',
                   alignItems: 'flex-start',
                   gap: 'var(--space-3)',
                   width: '100%',
-                  boxSizing: 'border-box',
-                  padding: 'var(--space-3)',
                   font: 'inherit',
                   textAlign: 'left',
-                  cursor: 'pointer',
-                  borderRadius: 'var(--radius-4)',
-                  border: `1px solid ${
-                    isSelected ? 'var(--accent-8)' : isHovered ? 'var(--gray-a7)' : 'var(--gray-a5)'
-                  }`,
-                  background: isSelected
-                    ? 'var(--accent-a2)'
-                    : isHovered
-                      ? 'var(--gray-a2)'
-                      : 'var(--color-panel-solid)',
-                  boxShadow: isSelected ? '0 0 0 1px var(--accent-8)' : 'none',
-                  transition: 'border-color 0.15s, background 0.15s, box-shadow 0.15s',
                 }}
               >
-                <Flex
-                  aria-hidden="true"
-                  align="center"
-                  justify="center"
-                  flexShrink="0"
-                  style={{
-                    width: 36,
-                    height: 36,
-                    borderRadius: 'var(--radius-3)',
-                    background: 'var(--accent-a3)',
-                    color: 'var(--accent-11)',
-                  }}
-                >
-                  <MaterialIcon name={SUPPORT_AREA_META[key].icon} size={20} />
-                </Flex>
+                <IconTile icon={SUPPORT_AREA_META[key].icon} tone="accent" />
                 <Box style={{ flex: 1, minWidth: 0 }}>
-                  <Text as="div" size="2" weight="medium" style={{ color: 'var(--slate-12)', lineHeight: '18px' }}>
+                  <Text as="div" size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
                     {t(`support.areas.${key}.label`)}
                   </Text>
-                  <Text as="div" size="1" style={{ color: 'var(--slate-11)', lineHeight: '16px', marginTop: 2 }}>
+                  <Text as="div" size="1" style={{ color: 'var(--text-secondary)' }}>
                     {t(`support.areas.${key}.hint`)}
                   </Text>
                 </Box>
                 {suggested === key && (
                   // Sits on the card's top edge so it never squeezes the label.
-                  <Text
-                    size="1"
-                    weight="medium"
-                    style={{
-                      position: 'absolute',
-                      top: -9,
-                      right: 12,
-                      padding: '0 6px',
-                      lineHeight: '16px',
-                      borderRadius: 'var(--radius-2)',
-                      border: '1px solid var(--blue-6)',
-                      background: 'var(--blue-3)',
-                      color: 'var(--blue-11)',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
+                  <Badge tone="info" style={{ position: 'absolute', top: -9, right: 12, backgroundColor: 'var(--blue-3)' }}>
                     {t('support.areaStep.suggested')}
-                  </Text>
+                  </Badge>
                 )}
               </RadioGroup.Item>
             );

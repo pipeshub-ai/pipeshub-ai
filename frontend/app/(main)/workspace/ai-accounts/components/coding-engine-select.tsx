@@ -8,19 +8,6 @@ import { OFF_FOR_ORG } from '../engine-setup';
 import type { CodingEngineOption } from '../types';
 import { EngineSetupNote } from './engine-setup-note';
 
-const selectStyle: React.CSSProperties = {
-  backgroundColor: 'var(--gray-2)',
-  color: 'var(--gray-12)',
-  border: '1px solid var(--gray-5)',
-  borderRadius: 'var(--radius-2)',
-  padding: '0 8px',
-  height: '36px',
-  fontSize: '14px',
-  width: '100%',
-  maxWidth: 420,
-  outline: 'none',
-};
-
 export interface CodingEngineChoice {
   value: string;
   label: string;
@@ -82,7 +69,7 @@ export function CodingEngineSelect({
   const id = useId();
   const memberPending = setup === 'pending' && audience === 'member';
   const labelText = (
-    <Text as="label" htmlFor={id} size="2" weight={inline ? 'medium' : 'bold'}>
+    <Text as="label" htmlFor={id} size="2" weight="medium">
       {label}
     </Text>
   );
@@ -93,7 +80,7 @@ export function CodingEngineSelect({
       aria-describedby={`${id}-helper${error ? ` ${id}-error` : ''}`}
       disabled={disabled}
       onChange={(event) => onChange(event.target.value)}
-      style={selectStyle}
+      style={{ width: '100%', maxWidth: 420 }}
     >
       <CodingEngineOptions value={value} leading={leading} engines={engines} trailing={trailing} notSetUp={memberPending} />
     </select>

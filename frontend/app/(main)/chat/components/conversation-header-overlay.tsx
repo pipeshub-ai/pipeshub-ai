@@ -35,7 +35,7 @@ export function ConversationHeaderOverlay({ shareGroup, panelToggle, backgroundA
         // 8px from the right edge, the same as the 24px buttons' 8px from the top of the 40px bar.
         right: 8,
         height: isMobile ? CHAT_TOP_BAR_PHONE_HEIGHT : CHAT_TOP_BAR_HEIGHT,
-        zIndex: 20,
+        zIndex: 'var(--z-float)',
       }}
     >
       {temporaryToggle}

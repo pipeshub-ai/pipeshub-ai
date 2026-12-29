@@ -1,7 +1,10 @@
 'use client';
 
 import React, { useCallback, useEffect, useId, useMemo, useState } from 'react';
-import { Box, Dialog, Flex, IconButton, Spinner, Text, VisuallyHidden } from '@radix-ui/themes';
+import { Box, Dialog, Flex, Spinner, Text, VisuallyHidden } from '@radix-ui/themes';
+import { Fold } from '@/app/components/ui/fold';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { IconSwap } from '@/app/components/ui/icon-swap';
 import { useTranslation } from 'react-i18next';
 import DOMPurify from 'dompurify';
 import type { MermaidConfig } from 'mermaid';
@@ -633,7 +636,8 @@ function downloadPng(blob: Blob, filename = 'diagram.png') {
 function ToolbarSep() {
   return (
     <Box
-      style={{ width: '1px', height: '14px', backgroundColor: 'var(--slate-6)', flexShrink: 0 }}
+      display={{ initial: 'none', sm: 'block' }}
+      style={{ width: '1px', height: '14px', backgroundColor: 'var(--border-default)', flexShrink: 0 }}
     />
   );
 }
@@ -642,6 +646,25 @@ function ToolbarSep() {
 
 /** null = idle, true = success, false = failure */
 type CopyFeedback = boolean | null;
+
+/** Copies the diagram or its source: a tick when it worked, red (with a toast that says why) when it did not. */
+function CopyFeedbackButton({
+  label,
+  icon,
+  feedback,
+  onClick,
+}: {
+  label: string;
+  icon: string;
+  feedback: CopyFeedback;
+  onClick: () => void;
+}) {
+  return (
+    <IconButton intent={feedback === false ? 'dangerGhost' : 'quiet'} aria-label={label} tooltip onClick={onClick}>
+      <IconSwap from={icon} to="check" swapped={feedback === true} />
+    </IconButton>
+  );
+}
 
 interface MermaidDiagramProps {
   chart: string;
@@ -819,21 +842,7 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
 
   // ── Copy image button (shared between inline toolbar and fullscreen header) ──
   const copyImageBtn = svgContent ? (
-    <IconButton className="touch-hit"
-      key="copy-img"
-      size="1"
-      variant="ghost"
-      color={copyFeedback === true ? 'green' : copyFeedback === false ? 'red' : 'gray'}
-      title={t('chat.copyDiagramImage')}
-      aria-label={t('chat.copyDiagramImage')}
-      style={{ cursor: 'pointer' }}
-      onClick={handleCopyImage}
-    >
-      <MaterialIcon
-        name={copyFeedback === true ? 'check' : copyFeedback === false ? 'close' : 'content_copy'}
-        size={ICON_SIZES.SECONDARY}
-      />
-    </IconButton>
+    <CopyFeedbackButton label={t('chat.copyDiagramImage')} icon="content_copy" feedback={copyFeedback} onClick={handleCopyImage} />
   ) : null;
 
   // ── Copy source (error banner, inline toolbar and full view) ─────────────────
@@ -852,20 +861,7 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
   }, [chart, t]);
 
   const copySourceBtn = svgContent ? (
-    <IconButton className="touch-hit"
-      size="1"
-      variant="ghost"
-      color={errorCopyFeedback === true ? 'green' : errorCopyFeedback === false ? 'red' : 'gray'}
-      title={t('chat.copyDiagramSource')}
-      aria-label={t('chat.copyDiagramSource')}
-      style={{ cursor: 'pointer' }}
-      onClick={handleCopySource}
-    >
-      <MaterialIcon
-        name={errorCopyFeedback === true ? 'check' : errorCopyFeedback === false ? 'close' : 'code'}
-        size={ICON_SIZES.SECONDARY}
-      />
-    </IconButton>
+    <CopyFeedbackButton label={t('chat.copyDiagramSource')} icon="code" feedback={errorCopyFeedback} onClick={handleCopySource} />
   ) : null;
 
   // ── Error UI ─────────────────────────────────────────────────────────────────
@@ -874,7 +870,7 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
       <Box
         style={{
           marginBottom: 'var(--space-3)',
-          border: '1px solid var(--slate-5)',
+          border: '1px solid var(--border-strong)',
           borderRadius: 'var(--radius-2)',
           overflow: 'hidden',
         }}
@@ -887,59 +883,47 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
           style={{
             padding: 'var(--space-2) var(--space-3)',
             backgroundColor: 'var(--amber-2)',
-            borderBottom: showErrorSource ? '1px solid var(--slate-5)' : undefined,
+            borderBottom: showErrorSource ? '1px solid var(--border-strong)' : undefined,
           }}
         >
           <MaterialIcon name="warning_amber" size={ICON_SIZES.SECONDARY} style={{ color: 'var(--amber-11)', flexShrink: 0 }} />
-          <Text size="1" style={{ color: 'var(--slate-11)', flex: 1 }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)', flex: 1 }}>
             {t('chat.diagramRenderFailed')}
           </Text>
 
           {/* Toggle source view */}
-          <IconButton className="touch-hit"
-            size="1"
-            variant="ghost"
-            color={showErrorSource ? 'amber' : 'gray'}
-            title={showErrorSource ? t('chat.hideDiagramSource') : t('chat.showDiagramSource')}
-            style={{ cursor: 'pointer' }}
+          <IconButton
+            icon="code"
+            aria-label={showErrorSource ? t('chat.hideDiagramSource') : t('chat.showDiagramSource')} tooltip
             onClick={() => setShowErrorSource((v) => !v)}
-          >
-            <MaterialIcon name="code" size={ICON_SIZES.SECONDARY} />
-          </IconButton>
+           />
 
           {/* Copy source — only in error banner */}
-          <IconButton className="touch-hit"
-            size="1"
-            variant="ghost"
-            color={errorCopyFeedback === true ? 'green' : errorCopyFeedback === false ? 'red' : 'gray'}
-            title={t('chat.copyDiagramSource')}
-            style={{ cursor: 'pointer' }}
+          <CopyFeedbackButton
+            label={t('chat.copyDiagramSource')}
+            icon="content_copy"
+            feedback={errorCopyFeedback}
             onClick={handleCopySource}
-          >
-            <MaterialIcon
-              name={errorCopyFeedback === true ? 'check' : errorCopyFeedback === false ? 'close' : 'content_copy'}
-              size={ICON_SIZES.SECONDARY}
-            />
-          </IconButton>
+          />
         </Flex>
 
         {/* Collapsible source view */}
-        {showErrorSource && (
+        <Fold open={showErrorSource}>
           <pre
             className="no-scrollbar"
             style={{
               margin: 0,
               padding: 'var(--space-3)',
-              backgroundColor: 'var(--slate-2)',
+              backgroundColor: 'var(--surface-subtle)',
               overflowX: 'auto',
               fontSize: 'var(--font-size-1)',
               lineHeight: 1.6,
-              color: 'var(--slate-11)',
+              color: 'var(--text-secondary)',
             }}
           >
             {chart}
           </pre>
-        )}
+        </Fold>
       </Box>
     );
   }
@@ -964,16 +948,12 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
           {copySourceBtn}
           {copyImageBtn}
           <ToolbarSep />
-          <IconButton className="touch-hit"
-            size="1"
-            variant="ghost"
-            color="gray"
-            title={t('chat.expandDiagram')}
-            style={{ cursor: 'pointer', color: 'var(--slate-11)' }}
+          <IconButton
+            icon="open_in_full"
+            aria-label={t('chat.expandDiagram')} tooltip
+            style={{ color: 'var(--text-secondary)' }}
             onClick={() => setOpen(true)}
-          >
-            <MaterialIcon name="open_in_full" size={ICON_SIZES.SECONDARY} />
-          </IconButton>
+           />
         </Flex>
       )}
 
@@ -981,7 +961,7 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
       <Box
         className="no-scrollbar"
         style={{
-          backgroundColor: 'var(--slate-2)',
+          backgroundColor: 'var(--surface-subtle)',
           borderRadius: 'var(--radius-2)',
           padding: 'var(--space-3)',
           // Cap height so tall diagrams don't dominate the message list;
@@ -999,7 +979,7 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
         ) : (
           <Flex align="center" gap="2">
             <Spinner size="2" />
-            <Text size="1" style={{ color: 'var(--slate-11)' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
               {t('chat.renderingDiagram')}
             </Text>
           </Flex>
@@ -1009,14 +989,10 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
       {/* ── Fullscreen dialog ────────────────────────────────────────── */}
       <Dialog.Root open={open} onOpenChange={setOpen}>
         <Dialog.Content
-          style={{
-            // Solid, not the shared dialog frost: a viewer needs its content fully readable
-            backgroundColor: 'var(--color-panel-solid)',
-            maxWidth: '92vw', width: '92vw',
-            maxHeight: '88vh', height: '88vh',
-            padding: 0, overflow: 'hidden',
-            display: 'flex', flexDirection: 'column',
-          }}
+          className="app-dialog"
+          // The panel itself: focus on the first tool would open its tooltip.
+          onOpenAutoFocus={(event) => { event.preventDefault(); (event.currentTarget as HTMLElement).focus(); }}
+          style={{ maxWidth: '92vw', width: '92vw', maxHeight: '88vh', height: '88vh', backgroundColor: 'var(--color-panel-solid)' }}
         >
           <VisuallyHidden>
             <Dialog.Title>{t('chat.fullDiagramView')}</Dialog.Title>
@@ -1025,68 +1001,63 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
           {/* ── Header ────────────────────────────────────────────── */}
           <Flex
             align="center"
-            justify="between"
+            justify="end"
             style={{
               padding: 'var(--space-3) var(--space-4)',
-              borderBottom: '1px solid var(--slate-6)',
+              borderBottom: '1px solid var(--border-subtle)',
               flexShrink: 0,
             }}
           >
-            <Text
-              size="2"
-              weight="medium"
-              style={{ color: 'var(--slate-11)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}
-            >
-              {t('chat.fullDiagramView')}
-            </Text>
+            {/* A phone has room for the buttons only, so the title and the zoom level go. */}
+            <Box display={{ initial: 'none', sm: 'block' }} mr="auto">
+              <Text as="div" size="2" weight="medium" style={{ color: 'var(--text-secondary)' }}>
+                {t('chat.fullDiagramView')}
+              </Text>
+            </Box>
 
             <Flex className="touch-row" align="center" gap="1">
               {/* Zoom controls */}
-              <IconButton className="touch-hit"
-                size="1" variant="ghost" color="gray"
-                title={t('chat.zoomOut')}
+              <IconButton
+                icon="remove"
+                aria-label={t('chat.zoomOut')}
+                tooltip
                 disabled={zoom <= MIN_ZOOM}
-                style={{ cursor: zoom <= MIN_ZOOM ? 'default' : 'pointer' }}
                 onClick={zoomOut}
-              >
-                <MaterialIcon name="remove" size={ICON_SIZES.SECONDARY} />
-              </IconButton>
+               />
 
-              <Text
-                size="1"
-                title={t('chat.resetZoom')}
-                {...pressable(zoomReset)}
-                style={{
-                  color: 'var(--slate-11)',
-                  minWidth: '42px',
-                  textAlign: 'center',
-                  fontVariantNumeric: 'tabular-nums',
-                  cursor: 'pointer',
-                  userSelect: 'none',
-                }}
-              >
-                {zoom}%
-              </Text>
+              <Box display={{ initial: 'none', sm: 'block' }}>
+                <Text
+                  as="div"
+                  size="1"
+                  title={t('chat.resetZoom')}
+                  {...pressable(zoomReset)}
+                  style={{
+                    color: 'var(--text-secondary)',
+                    minWidth: '42px',
+                    textAlign: 'center',
+                    fontVariantNumeric: 'tabular-nums',
+                    cursor: 'pointer',
+                    userSelect: 'none',
+                  }}
+                >
+                  {zoom}%
+                </Text>
+              </Box>
 
-              <IconButton className="touch-hit"
-                size="1" variant="ghost" color="gray"
-                title={t('chat.zoomIn')}
+              <IconButton
+                icon="add"
+                aria-label={t('chat.zoomIn')}
+                tooltip
                 disabled={zoom >= MAX_ZOOM}
-                style={{ cursor: zoom >= MAX_ZOOM ? 'default' : 'pointer' }}
                 onClick={zoomIn}
-              >
-                <MaterialIcon name="add" size={ICON_SIZES.SECONDARY} />
-              </IconButton>
+               />
 
-              <IconButton className="touch-hit"
-                size="1" variant="ghost" color="gray"
-                title={t('chat.fitDiagram', 'Fit to screen')}
+              <IconButton
+                icon="fit_screen"
+                tooltip
                 aria-label={t('chat.fitDiagram', 'Fit to screen')}
-                style={{ cursor: 'pointer' }}
                 onClick={zoomFit}
-              >
-                <MaterialIcon name="fit_screen" size={ICON_SIZES.SECONDARY} />
-              </IconButton>
+               />
 
               <ToolbarSep />
 
@@ -1097,9 +1068,7 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
 
               {/* Close */}
               <Dialog.Close>
-                <IconButton aria-label={t('common.close')} className="touch-hit" size="1" variant="ghost" color="gray" style={{ cursor: 'pointer' }}>
-                  <MaterialIcon name="close" size={ICON_SIZES.SECONDARY} />
-                </IconButton>
+                <IconButton icon="close" aria-label={t('common.close')} />
               </Dialog.Close>
             </Flex>
           </Flex>
@@ -1124,7 +1093,7 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
               flex: 1, minHeight: 0,
               overflow: 'auto',
               padding: 'var(--space-5)',
-              backgroundColor: 'var(--slate-2)',
+              backgroundColor: 'var(--surface-subtle)',
             }}
           >
             <div style={fullscreenSvgWrapperStyle}>

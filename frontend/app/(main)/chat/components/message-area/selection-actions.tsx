@@ -1,9 +1,11 @@
 'use client';
 
 import React, { forwardRef, useState } from 'react';
-import { Button, Flex, Separator, Text } from '@radix-ui/themes';
+import { Flex, Separator } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { IconSwap } from '@/app/components/ui/icon-swap';
+import { useCopyText } from '@/lib/hooks/use-copy-text';
 
 interface SelectionActionsProps extends Omit<React.ComponentPropsWithoutRef<'div'>, 'color'> {
   /** The words selected: what Copy copies. */
@@ -22,7 +24,9 @@ export const SelectionActions = forwardRef<HTMLDivElement, SelectionActionsProps
 ) {
   const { t } = useTranslation();
   // Other words selected next have not been copied.
-  const [copied, setCopied] = useState<string | null>(null);
+  const [copiedText, setCopiedText] = useState<string | null>(null);
+  const { copied, copy } = useCopyText();
+  const showCopied = copied && copiedText === text;
   return (
     <Flex
       {...rest}
@@ -42,20 +46,31 @@ export const SelectionActions = forwardRef<HTMLDivElement, SelectionActionsProps
         ...style,
       }}
     >
-      {onReply && <Action icon="reply" label={t('chat.selectionActions.reply')} onClick={onReply} />}
+      {onReply && (
+        <Button intent="quiet" size="sm" type="button" icon="reply" onClick={onReply}>
+          {t('chat.selectionActions.reply')}
+        </Button>
+      )}
       {onReply && onAsk && <Divider />}
-      {onAsk && <Action icon="auto_awesome" label={t('chat.selectionActions.ask')} onClick={onAsk} />}
+      {onAsk && (
+        <Button intent="quiet" size="sm" type="button" icon="auto_awesome" onClick={onAsk}>
+          {t('chat.selectionActions.ask')}
+        </Button>
+      )}
       {(onReply || onAsk) && <Divider />}
-      <Action
-        icon={copied === text ? 'check' : 'content_copy'}
-        label={copied === text ? t('chat.selectionActions.copied') : t('chat.copy')}
+      <Button
+        intent="quiet"
+        size="sm"
+        type="button"
         onClick={() => {
-          void navigator.clipboard
-            ?.writeText(text)
-            .then(() => setCopied(text))
-            .catch(() => {});
+          void copy(text).then((ok) => {
+            if (ok) setCopiedText(text);
+          });
         }}
-      />
+      >
+        <IconSwap from="content_copy" to="check" swapped={showCopied} />
+        {showCopied ? t('chat.selectionActions.copied') : t('chat.copy')}
+      </Button>
     </Flex>
   );
 });
@@ -68,37 +83,5 @@ function Divider() {
       size="1"
       style={{ marginInline: 'calc(var(--space-1) / 2)', backgroundColor: 'var(--fill-active)' }}
     />
-  );
-}
-
-/**
- * One action: a ghost button 26 px tall in regular weight, so the bar is 34 px; tinted on hover, and on a phone a
- * hidden 44 px target around it (globals.css).
- */
-function Action({ icon, label, onClick }: { icon: string; label: string; onClick: () => void }) {
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      color="gray"
-      size="1"
-      onClick={onClick}
-      className="ghost-box selection-action"
-      style={{
-        gap: 'var(--space-1)',
-        height: 'calc(var(--space-5) + var(--space-1) / 2)',
-        paddingBlock: 0,
-        paddingInline: 'var(--space-2)',
-        borderRadius: 'var(--radius-2)',
-        cursor: 'pointer',
-      }}
-    >
-      <span aria-hidden="true" style={{ display: 'inline-flex' }}>
-        <MaterialIcon name={icon} size={13} color="var(--text-secondary)" />
-      </span>
-      <Text size="1" weight="regular" style={{ color: 'var(--text-primary)' }}>
-        {label}
-      </Text>
-    </Button>
   );
 }

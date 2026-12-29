@@ -1,10 +1,10 @@
 'use client';
 
-import { Avatar, Badge, Box, Button, Flex, Grid, Switch, Text } from '@radix-ui/themes';
-import type { ComponentProps } from 'react';
+import { Avatar, Box, Flex, Grid, Switch, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
+import type { Tone } from '@/app/components/ui/design-config';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-
-type BadgeColor = ComponentProps<typeof Badge>['color'];
 
 /**
  * One cell of a glimpse table: plain text, grey text, a person or group with an avatar, grey
@@ -15,7 +15,7 @@ export type GlimpseCell =
   | { muted: string }
   | { person: string }
   | { tags: string[] }
-  | { pill: string; color: BadgeColor }
+  | { pill: string; tone: Tone }
   | { primary: string; secondary: string };
 
 /**
@@ -38,8 +38,8 @@ export interface Glimpse {
 }
 
 const PANEL = {
-  border: '1px solid var(--gray-a5)',
-  borderRadius: 'var(--radius-3)',
+  border: '1px solid var(--border-default)',
+  borderRadius: 'var(--radius-4)',
   backgroundColor: 'var(--color-panel-solid)',
 } as const;
 
@@ -54,7 +54,7 @@ function initials(name: string) {
 function Cell({ cell }: { cell: GlimpseCell }) {
   if (typeof cell === 'string') {
     return (
-      <Text size="2" truncate style={{ color: 'var(--slate-12)' }}>
+      <Text size="2" truncate style={{ color: 'var(--text-primary)' }}>
         {cell}
       </Text>
     );
@@ -62,10 +62,10 @@ function Cell({ cell }: { cell: GlimpseCell }) {
   if ('primary' in cell) {
     return (
       <Flex direction="column" style={{ minWidth: 0 }}>
-        <Text size="2" weight="medium" truncate style={{ color: 'var(--slate-12)' }}>
+        <Text size="2" weight="medium" truncate style={{ color: 'var(--text-primary)' }}>
           {cell.primary}
         </Text>
-        <Text size="1" truncate style={{ color: 'var(--gray-11)' }}>
+        <Text size="1" truncate style={{ color: 'var(--text-secondary)' }}>
           {cell.secondary}
         </Text>
       </Flex>
@@ -73,7 +73,7 @@ function Cell({ cell }: { cell: GlimpseCell }) {
   }
   if ('muted' in cell) {
     return (
-      <Text size="2" truncate style={{ color: 'var(--slate-11)' }}>
+      <Text size="2" truncate style={{ color: 'var(--text-secondary)' }}>
         {cell.muted}
       </Text>
     );
@@ -83,7 +83,7 @@ function Cell({ cell }: { cell: GlimpseCell }) {
     return (
       <Flex align="center" gap="3" style={{ minWidth: 0 }}>
         <Avatar size="2" radius="small" variant="soft" fallback={initials(cell.person)} />
-        <Text size="2" weight="medium" truncate style={{ color: 'var(--slate-12)' }}>
+        <Text size="2" weight="medium" truncate style={{ color: 'var(--text-primary)' }}>
           {cell.person}
         </Text>
       </Flex>
@@ -93,7 +93,7 @@ function Cell({ cell }: { cell: GlimpseCell }) {
     return (
       <Flex gap="1" style={{ minWidth: 0, overflow: 'hidden' }}>
         {cell.tags.map((tag) => (
-          <Badge key={tag} size="1" variant="soft" color="gray" style={{ flexShrink: 0 }}>
+          <Badge key={tag} style={{ flexShrink: 0 }}>
             {tag}
           </Badge>
         ))}
@@ -102,9 +102,7 @@ function Cell({ cell }: { cell: GlimpseCell }) {
   }
   return (
     <Box>
-      <Badge size="1" variant="soft" color={cell.color}>
-        {cell.pill}
-      </Badge>
+      <Badge tone={cell.tone}>{cell.pill}</Badge>
     </Box>
   );
 }
@@ -138,13 +136,12 @@ export function EnterpriseGlimpse({ glimpse, height }: { glimpse: Glimpse; heigh
               gap="2"
               style={{ ...PANEL, height: 32, width: 260, maxWidth: '60%', padding: '0 var(--space-2)' }}
             >
-              <MaterialIcon name="search" size={16} color="var(--gray-11)" />
-              <Text size="2" truncate style={{ color: 'var(--gray-11)' }}>
+              <MaterialIcon name="search" size={16} color="var(--text-secondary)" />
+              <Text size="2" truncate style={{ color: 'var(--text-secondary)' }}>
                 {toolbar.search}
               </Text>
             </Flex>
-            <Button size="2">
-              <MaterialIcon name={toolbar.icon} size={16} color="currentColor" />
+            <Button icon={toolbar.icon}>
               {toolbar.button}
             </Button>
           </Flex>
@@ -160,7 +157,7 @@ export function EnterpriseGlimpse({ glimpse, height }: { glimpse: Glimpse; heigh
                   weight={i === 0 ? 'medium' : 'regular'}
                   style={{
                     paddingBottom: 'var(--space-2)',
-                    color: i === 0 ? 'var(--slate-12)' : 'var(--slate-11)',
+                    color: i === 0 ? 'var(--text-primary)' : 'var(--text-secondary)',
                     boxShadow: i === 0 ? 'inset 0 -2px 0 var(--accent-9)' : undefined,
                   }}
                 >
@@ -170,14 +167,11 @@ export function EnterpriseGlimpse({ glimpse, height }: { glimpse: Glimpse; heigh
             </Flex>
             {tabs.buttons && (
               <Flex gap="2" style={{ paddingBottom: 'var(--space-2)' }}>
-                {tabs.buttons.map((label, i, all) => {
-                  const primary = i === all.length - 1;
-                  return (
-                    <Button key={label} size="1" variant={primary ? 'solid' : 'soft'} color={primary ? undefined : 'gray'}>
-                      {label}
-                    </Button>
-                  );
-                })}
+                {tabs.buttons.map((label, i, all) => (
+                  <Button key={label} size="sm" intent={i === all.length - 1 ? 'primary' : 'secondary'}>
+                    {label}
+                  </Button>
+                ))}
               </Flex>
             )}
           </Flex>
@@ -186,9 +180,8 @@ export function EnterpriseGlimpse({ glimpse, height }: { glimpse: Glimpse; heigh
         {filters && (
           <Flex gap="2" wrap="wrap">
             {filters.chips.map((chip) => (
-              <Button key={chip} size="1" variant="outline" color="gray">
+              <Button intent="secondary" size="sm" iconEnd="expand_more" key={chip}>
                 {chip}
-                <MaterialIcon name="expand_more" size={14} color="currentColor" />
               </Button>
             ))}
             {filters.fields?.map((placeholder) => (
@@ -196,7 +189,7 @@ export function EnterpriseGlimpse({ glimpse, height }: { glimpse: Glimpse; heigh
                 key={placeholder}
                 style={{ ...PANEL, height: 24, width: 120, padding: '0 var(--space-2)', display: 'flex', alignItems: 'center' }}
               >
-                <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                   {placeholder}
                 </Text>
               </Box>
@@ -208,10 +201,10 @@ export function EnterpriseGlimpse({ glimpse, height }: { glimpse: Glimpse; heigh
           <Grid columns="repeat(auto-fit, minmax(150px, 1fr))" gap="3">
             {stats.map((stat) => (
               <Flex key={stat.label} direction="column" gap="1" style={{ ...PANEL, padding: 'var(--space-3)' }}>
-                <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                   {stat.label}
                 </Text>
-                <Text size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
+                <Text size="5" weight="medium" style={{ color: 'var(--text-primary)' }}>
                   {stat.value}
                 </Text>
                 {stat.delta && (
@@ -237,11 +230,11 @@ export function EnterpriseGlimpse({ glimpse, height }: { glimpse: Glimpse; heigh
 
         {field && (
           <Flex direction="column" gap="1">
-            <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+            <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
               {field.label}
             </Text>
             <Flex align="center" justify="between" gap="3" style={{ ...PANEL, padding: 'var(--space-2) var(--space-3)' }}>
-              <Text size="2" truncate style={{ color: 'var(--slate-11)', fontFamily: 'var(--code-font-family)' }}>
+              <Text size="2" truncate style={{ color: 'var(--text-secondary)', fontFamily: 'var(--code-font-family)' }}>
                 {field.value}
               </Text>
               <Box style={{ width: 56, height: 24, flexShrink: 0, borderRadius: 'var(--radius-2)', backgroundColor: 'var(--gray-a4)' }} />
@@ -255,10 +248,10 @@ export function EnterpriseGlimpse({ glimpse, height }: { glimpse: Glimpse; heigh
               columns={gridColumns}
               gap="4"
               align="center"
-              style={{ padding: 'var(--space-2) var(--space-3)', backgroundColor: 'var(--gray-a2)' }}
+              style={{ padding: 'var(--space-2) var(--space-3)', backgroundColor: 'var(--surface-subtle)' }}
             >
               {table.columns.map((column) => (
-                <Text key={column} size="1" truncate style={{ color: 'var(--slate-11)' }}>
+                <Text key={column} size="1" truncate style={{ color: 'var(--text-secondary)' }}>
                   {column}
                 </Text>
               ))}
@@ -269,7 +262,7 @@ export function EnterpriseGlimpse({ glimpse, height }: { glimpse: Glimpse; heigh
                 columns={gridColumns}
                 gap="4"
                 align="center"
-                style={{ padding: 'var(--space-2) var(--space-3)', borderTop: '1px solid var(--gray-a4)' }}
+                style={{ padding: 'var(--space-2) var(--space-3)', borderTop: '1px solid var(--border-subtle)' }}
               >
                 {row.map((cell, c) => (
                   <Cell key={c} cell={cell} />
@@ -287,9 +280,9 @@ export function EnterpriseGlimpse({ glimpse, height }: { glimpse: Glimpse; heigh
                 align="center"
                 justify="between"
                 gap="4"
-                style={{ padding: 'var(--space-3)', borderTop: i === 0 ? undefined : '1px solid var(--gray-a4)' }}
+                style={{ padding: 'var(--space-3)', borderTop: i === 0 ? undefined : '1px solid var(--border-subtle)' }}
               >
-                <Text size="2" style={{ color: 'var(--slate-12)' }}>
+                <Text size="2" style={{ color: 'var(--text-primary)' }}>
                   {setting.label}
                 </Text>
                 <Switch size="1" checked={setting.on} />

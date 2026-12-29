@@ -3,7 +3,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Handle, Position, useReactFlow, useStore, useNodeConnections } from '@xyflow/react';
-import { Box, Flex, Text, IconButton, Dialog, Button, TextArea, Badge, Switch } from '@radix-ui/themes';
+import { Box, Flex, Text, TextArea, Switch } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { IconTile } from '@/app/components/ui/icon-tile';
+import { Notice } from '@/app/components/ui/notice';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
+import { Badge } from '@/app/components/ui/badge';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
 import { ConnectorIcon } from '@/app/components/ui';
@@ -193,7 +199,7 @@ function ConnectionChip({
     padding: '4px 10px',
     borderRadius: 'var(--radius-full)',
     border: isMore ? '1px dashed var(--gray-8)' : '1px solid var(--gray-7)',
-    background: isMore ? 'var(--gray-a3)' : 'var(--gray-a4)',
+    background: isMore ? 'var(--fill-ghost-hover)' : 'var(--gray-a4)',
     boxShadow: isMore ? 'none' : 'inset 0 1px 0 var(--gray-a2)',
     cursor: onClick ? 'pointer' : undefined,
     font: 'inherit',
@@ -244,7 +250,7 @@ function ConnectionChip({
     return (
       <button
         type="button"
-        className="agent-core-connection-chip"
+        className="agent-core-connection-chip hover-fill"
         title={label}
         aria-label={label}
         onClick={onClick}
@@ -462,30 +468,13 @@ export function AgentCoreNode({
           }}
         >
           <Flex align="center" gap="2" style={{ minWidth: 0 }}>
-            <Box
-              style={{
-                width: 40,
-                height: 40,
-                borderRadius: 'var(--radius-2)',
-                background: 'var(--gray-a2)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                border: '1px solid var(--gray-6)',
-                flexShrink: 0,
-                boxShadow: 'inset 0 1px 0 var(--gray-a3)',
-              }}
-            >
-              <MaterialIcon name="auto_awesome" size={22} color="var(--agent-flow-text)" />
-            </Box>
+            <IconTile icon="auto_awesome" size="lg" />
             <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
               <Flex align="center" gap="2" wrap="wrap">
-                <Text weight="bold" style={{ color: 'var(--agent-flow-text)', lineHeight: '22px', fontSize: 15 }}>
+                <Text size="3" weight="medium" style={{ color: 'var(--agent-flow-text)', lineHeight: '22px' }}>
                   {t('agentBuilder.coreNodeTitle')}
                 </Text>
-                <Badge size="1" variant="soft" color="gray" highContrast>
-                  {t('agentBuilder.coreNodeBadge')}
-                </Badge>
+                <Badge>{t('agentBuilder.coreNodeBadge')}</Badge>
               </Flex>
               <Text size="1" style={{ color: 'var(--agent-flow-text-muted)', lineHeight: '16px' }}>
                 {t('agentBuilder.coreNodeSubtitle')}
@@ -493,9 +482,7 @@ export function AgentCoreNode({
             </Flex>
           </Flex>
           {!readOnly ? (
-            <IconButton size="2" variant="soft" color="gray" onClick={openPrompts} aria-label={t('agentBuilder.editPrompts')}>
-              <MaterialIcon name="edit" size={18} color="var(--agent-flow-text)" />
-            </IconButton>
+            <IconButton intent="secondary" size="md" icon="edit" onClick={openPrompts} aria-label={t('agentBuilder.editPrompts')} />
           ) : null}
         </Flex>
 
@@ -728,108 +715,69 @@ export function AgentCoreNode({
       </Box>
       </div>
 
-      <Dialog.Root open={promptOpen} onOpenChange={setPromptOpen}>
-        <Dialog.Content
-          style={{
-            maxWidth: 860,
-            width: '95vw',
-            maxHeight: '90vh',
-            display: 'flex',
-            flexDirection: 'column',
-            padding: 0,
-            overflow: 'hidden',
-          }}
-        >
-          {/* Fixed header */}
-          <Box px="5" pt="5" pb="3" style={{ flexShrink: 0, borderBottom: '1px solid var(--gray-4)' }}>
-            <Dialog.Title mb="1">{t('agentBuilder.agentConfigTitle')}</Dialog.Title>
-            <Text size="2" color="gray" style={{ display: 'block' }}>
-              {t('agentBuilder.agentConfigSubtitle')}
-            </Text>
-          </Box>
-
-          {/* Scrollable body */}
-          <Box
-            px="5"
-            py="4"
-            style={{ overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: 16 }}
-          >
-            <PromptSection
-              title={t('agentBuilder.systemPromptLabel')}
-              value={systemPrompt}
-              onChange={setSystemPrompt}
-              minRows={3}
-              maxRows={14}
-              lineCountLabel={(n) => t('agentBuilder.lineCount', { count: n })}
-              showAllLabel={(n) => t('agentBuilder.showAll', { count: n })}
-              showLessLabel={t('agentBuilder.showLess')}
-            />
-            {drafted ? (
-              <Text size="1" color="amber" role="status" data-testid="init-draft-note">
-                {t('agentBuilder.initDraftNote')}
-              </Text>
-            ) : null}
-            <PromptSection
-              title={t('agentBuilder.instructionsLabel')}
-              value={instructions}
-              onChange={setInstructions}
-              minRows={3}
-              maxRows={12}
-              lineCountLabel={(n) => t('agentBuilder.lineCount', { count: n })}
-              showAllLabel={(n) => t('agentBuilder.showAll', { count: n })}
-              showLessLabel={t('agentBuilder.showLess')}
-            />
-            <PromptSection
-              title={t('agentBuilder.startingMessageLabel')}
-              value={startMessage}
-              onChange={setStartMessage}
-              minRows={2}
-              maxRows={8}
-              lineCountLabel={(n) => t('agentBuilder.lineCount', { count: n })}
-              showAllLabel={(n) => t('agentBuilder.showAll', { count: n })}
-              showLessLabel={t('agentBuilder.showLess')}
-            />
-            {hasReasoningModel ? (
-              <DefaultReasoningEffortSelector
-                value={defaultReasoningEffort}
-                onSelect={setDefaultReasoningEffort}
-              />
-            ) : null}
-            <Flex align="start" justify="between" gap="3">
-              <Box style={{ minWidth: 0 }}>
-                <Text size="2" weight="bold">
-                  {t('agentBuilder.sendUserContextLabel')}
-                </Text>
-                <Text size="1" color="gray" as="p" mt="1">
-                  {t('agentBuilder.sendUserContextHint')}
-                </Text>
-              </Box>
-              <Switch
-                checked={sendUserContext}
-                onCheckedChange={setSendUserContext}
-                disabled={readOnly}
-                aria-label={t('agentBuilder.sendUserContextLabel')}
-              />
-            </Flex>
-          </Box>
-
-          {/* Fixed footer */}
-          <Flex
-            gap="2"
-            justify="end"
-            px="5"
-            py="3"
-            style={{ borderTop: '1px solid var(--gray-4)', flexShrink: 0 }}
-          >
-            <Dialog.Close>
-              <Button variant="outline" color="gray">
-                {t('action.cancel')}
-              </Button>
-            </Dialog.Close>
+      <AppDialog
+        open={promptOpen}
+        onOpenChange={setPromptOpen}
+        width="xl"
+        title={t('agentBuilder.agentConfigTitle')}
+        description={t('agentBuilder.agentConfigSubtitle')}
+        footer={
+          <>
+            <Button intent="secondary" onClick={() => setPromptOpen(false)}>
+              {t('action.cancel')}
+            </Button>
             <Button onClick={savePrompts}>{t('action.save')}</Button>
+          </>
+        }
+      >
+        <Flex direction="column" gap="5">
+          <PromptSection
+            title={t('agentBuilder.systemPromptLabel')}
+            value={systemPrompt}
+            onChange={setSystemPrompt}
+            minRows={3}
+            maxRows={14}
+          />
+          {drafted ? (
+            <Notice tone="warning" role="status" data-testid="init-draft-note">
+              {t('agentBuilder.initDraftNote')}
+            </Notice>
+          ) : null}
+          <PromptSection
+            title={t('agentBuilder.instructionsLabel')}
+            value={instructions}
+            onChange={setInstructions}
+            minRows={3}
+            maxRows={12}
+          />
+          <PromptSection
+            title={t('agentBuilder.startingMessageLabel')}
+            value={startMessage}
+            onChange={setStartMessage}
+            minRows={2}
+            maxRows={8}
+          />
+          {hasReasoningModel ? (
+            <DefaultReasoningEffortSelector value={defaultReasoningEffort} onSelect={setDefaultReasoningEffort} />
+          ) : null}
+          <Flex align="start" justify="between" gap="3">
+            <Box style={{ minWidth: 0 }}>
+              <Text as="p" size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
+                {t('agentBuilder.sendUserContextLabel')}
+              </Text>
+              <Text size="1" as="p" mt="1" style={{ color: 'var(--text-secondary)' }}>
+                {t('agentBuilder.sendUserContextHint')}
+              </Text>
+            </Box>
+            <Switch
+              checked={sendUserContext}
+              onCheckedChange={setSendUserContext}
+              disabled={readOnly}
+              aria-label={t('agentBuilder.sendUserContextLabel')}
+            />
           </Flex>
-        </Dialog.Content>
-      </Dialog.Root>
+        </Flex>
+      </AppDialog>
     </>
   );
 }
@@ -838,21 +786,16 @@ function PromptSection({
   title,
   value,
   onChange,
-  minRows = 3,
-  maxRows = 12,
-  lineCountLabel,
-  showAllLabel,
-  showLessLabel,
+  minRows,
+  maxRows,
 }: {
   title: string;
   value: string;
   onChange: (v: string) => void;
-  minRows?: number;
-  maxRows?: number;
-  lineCountLabel?: (count: number) => string;
-  showAllLabel?: (count: number) => string;
-  showLessLabel?: string;
+  minRows: number;
+  maxRows: number;
 }) {
+  const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const lineCount = value ? value.split('\n').length : 0;
@@ -872,46 +815,32 @@ function PromptSection({
   return (
     <Box style={{ flexShrink: 0 }}>
       <Flex align="center" gap="2" mb="1">
-        <Text size="2" weight="bold">
+        <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
           {title}
         </Text>
-        {lineCountLabel && lineCount > 0 && (
-          <Badge size="1" variant="soft" color="gray">
-            {lineCountLabel(lineCount)}
-          </Badge>
-        )}
+        {lineCount > 0 && <Badge>{t('agentBuilder.lineCount', { count: lineCount })}</Badge>}
       </Flex>
       <TextArea
         ref={textareaRef}
+        aria-label={title}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         rows={rows}
         resize="vertical"
-        style={{ width: '100%', fontSize: 14, lineHeight: 1.6 }}
+        style={{ width: '100%', fontSize: 'var(--font-size-2)', lineHeight: 1.6 }}
       />
-      {isOverflowing && showAllLabel && showLessLabel && (
-        <button
+      {isOverflowing && (
+        <Button
+          intent="link"
+          size="sm"
           type="button"
+          icon={expanded ? 'expand_less' : 'expand_more'}
           aria-expanded={expanded}
-          aria-label={expanded ? showLessLabel : showAllLabel(lineCount)}
           onClick={() => setExpanded((v) => !v)}
-          style={{
-            marginTop: 6,
-            background: 'none',
-            border: 'none',
-            padding: 0,
-            cursor: 'pointer',
-            color: 'var(--accent-11)',
-            fontSize: 12,
-            fontWeight: 500,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 4,
-          }}
+          style={{ marginTop: 'var(--space-2)' }}
         >
-          <MaterialIcon name={expanded ? 'expand_less' : 'expand_more'} size={14} />
-          {expanded ? showLessLabel : showAllLabel(lineCount)}
-        </button>
+          {expanded ? t('agentBuilder.showLess') : t('agentBuilder.showAll', { count: lineCount })}
+        </Button>
       )}
     </Box>
   );
@@ -930,7 +859,7 @@ function DefaultReasoningEffortSelector({
   return (
     <Box style={{ flexShrink: 0 }}>
       <Flex align="center" gap="2" mb="1">
-        <Text size="2" weight="bold">
+        <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
           {t('agentBuilder.defaultReasoningEffortLabel')}
         </Text>
       </Flex>
@@ -946,7 +875,7 @@ function DefaultReasoningEffortSelector({
           label: t(option.labelKey, option.defaultLabel),
         }))}
       />
-      <Text size="1" style={{ color: 'var(--agent-flow-text-muted)', display: 'block', marginTop: 4 }}>
+      <Text size="1" as="p" mt="1" style={{ color: 'var(--text-secondary)' }}>
         {t('agentBuilder.defaultReasoningEffortHint')}
       </Text>
     </Box>

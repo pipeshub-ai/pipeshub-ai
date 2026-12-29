@@ -82,7 +82,8 @@ describe('foundation tokens', () => {
 
   it('paints the selected segment as the sliding indicator, without !important', () => {
     expect(css).not.toContain('--segment-on');
-    expect(block('.radix-themes .rt-SegmentedControlRoot {')).toContain('background-color: var(--fill-ghost-hover);');
+    // `background`, not `background-color`: Radix paints a gradient over the colour.
+    expect(block('.radix-themes .rt-SegmentedControlRoot {')).toContain('background: var(--fill-ghost-hover);');
     const indicator = block('.radix-themes .rt-SegmentedControlIndicator::before {');
     // The page's own colour with a hairline, in both modes.
     expect(indicator).toContain('background-color: var(--color-background);');

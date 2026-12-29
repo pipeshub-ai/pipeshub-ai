@@ -19,7 +19,7 @@ const picked = vi.hoisted(() => ({ imageFileToLogo: vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (k: string) => k }), initReactI18next: { type: '3rdParty', init: () => undefined } }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false }));
-vi.mock('@/lib/store/toast-store', () => ({ toast }));
+vi.mock('@/lib/store/toast-store', () => ({ useToastStore: () => vi.fn(), toast }));
 vi.mock('@/lib/api', () => ({
   apiClient: { get: vi.fn(), post: vi.fn(async () => ({ data: [] })) },
   isProcessedError: () => false,

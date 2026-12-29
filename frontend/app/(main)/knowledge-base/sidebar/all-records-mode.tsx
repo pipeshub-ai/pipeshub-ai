@@ -1,8 +1,9 @@
 'use client';
 
 import React from 'react';
-import { Flex, Box, Text, Button } from '@radix-ui/themes';
-import { SECTION_PADDING_BOTTOM, SECTION_CONTENT_MARGIN_TOP, EMPTY_STATE_PADDING_X, EMPTY_STATE_PADDING_Y, FEATURED_ITEM_MARGIN_BOTTOM, ELEMENT_BORDER, SIDEBAR_COLLECTION_LIMIT } from '@/app/components/sidebar';
+import { Flex, Box, Text } from '@radix-ui/themes';
+import { pressable } from '@/app/components/ui/pressable';
+import { SECTION_PADDING_BOTTOM, SECTION_CONTENT_MARGIN_TOP, EMPTY_STATE_PADDING_X, EMPTY_STATE_PADDING_Y, FEATURED_ITEM_MARGIN_BOTTOM, ELEMENT_BORDER, ELEMENT_HEIGHT, SIDEBAR_COLLECTION_LIMIT } from '@/app/components/sidebar';
 import { useTranslation } from 'react-i18next';
 import { Fold } from '@/app/components/ui/fold';
 import { KBSectionHeader } from './section-header';
@@ -10,7 +11,8 @@ import { AppSection, appSectionKey } from './section';
 import { SidebarLoadMoreButton } from './sidebar-load-more-button';
 import { isKbCollectionsHubApp } from '../utils/all-records-transformer';
 import { findNodeInCategorized } from '../utils/find-node';
-import { ConnectorItemComponent } from './section-element';
+import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
+import { TreeLeaf } from './section-element';
 import { useSyncingConnectorIds } from './use-syncing-connector-ids';
 import type {
   Connector,
@@ -123,29 +125,25 @@ export function AllRecordsMode({
   return (
     <>
       {/* "All" item */}
-      <Button
-        variant="soft"
-        size="2"
-        color={isAllSelected ? undefined : 'gray'}
-        onClick={onSelectAll}
+      <Flex
+        align="center"
+        className="sidebar-row-hoverable"
+        {...pressable(onSelectAll)}
+        aria-current={isAllSelected || undefined}
         style={{
-          width: '100%',
-          justifyContent: 'flex-start',
+          height: ELEMENT_HEIGHT,
+          padding: '0 var(--space-3)',
           marginBottom: `${FEATURED_ITEM_MARGIN_BOTTOM}px`,
+          borderRadius: 'var(--radius-2)',
           border: ELEMENT_BORDER,
-          backgroundColor: isAllSelected ? 'var(--olive-3)' : 'transparent',
+          backgroundColor: isAllSelected ? 'var(--fill-muted)' : undefined,
+          cursor: 'pointer',
         }}
       >
-        <Text
-          size="2"
-          style={{
-            color: 'var(--slate-11)',
-            fontWeight: 500,
-          }}
-        >
+        <Text size="2" weight="medium" style={{ color: isAllSelected ? 'var(--accent-11)' : 'var(--text-secondary)' }}>
           {t('nav.all')}
         </Text>
-      </Button>
+      </Flex>
 
       {/* App sections — KB app (Collections) appears first due to sorting in page.tsx */}
       {appNodes.map((app) => {
@@ -251,16 +249,17 @@ export function AllRecordsMode({
             <Flex direction="column" gap="0" style={{ marginTop: `${SECTION_CONTENT_MARGIN_TOP}px` }}>
               {connector.items.length > 0 ? (
                 connector.items.map((item) => (
-                  <ConnectorItemComponent
+                  <TreeLeaf
                     key={item.id}
-                    item={item}
-                    connectorType={connector.type}
+                    icon={<ConnectorIcon type={connector.type} size={16} color="var(--text-secondary)" />}
+                    name={item.name}
+                    showRootLine
                     isSelected={isConnectorItemSelected(connector.type, item.id)}
                     onSelect={() => onSelectConnectorItem(connector.type, item)}
                   />
                 ))
               ) : (
-                <Text size="1" style={{ color: 'var(--slate-11)', padding: `${EMPTY_STATE_PADDING_Y}px ${EMPTY_STATE_PADDING_X}px` }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)', padding: `${EMPTY_STATE_PADDING_Y}px ${EMPTY_STATE_PADDING_X}px` }}>
                   {t('message.noItems')}
                 </Text>
               )}

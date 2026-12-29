@@ -1,7 +1,8 @@
 'use client';
 
 import type { CSSProperties, MouseEvent } from 'react';
-import { Box, Flex, IconButton, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -34,20 +35,6 @@ const CELL: CSSProperties = {
   minWidth: 0,
 };
 const CLIP: CSSProperties = { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%' };
-/** The name as a button that looks like the text it holds: the row draws the hover, the class the focus ring. */
-const NAME_BUTTON: CSSProperties = {
-  display: 'flex',
-  minWidth: 0,
-  padding: 0,
-  margin: 0,
-  border: 'none',
-  borderRadius: 'var(--radius-2)',
-  background: 'none',
-  color: 'inherit',
-  font: 'inherit',
-  textAlign: 'left',
-  cursor: 'pointer',
-};
 
 interface AgentIndexRowProps {
   agent: AgentListRecord;
@@ -87,7 +74,7 @@ export function AgentIndexRow({ agent, owner, onDeleted }: AgentIndexRowProps) {
     <>
       <Box
         data-testid="agent-index-row"
-        className="sidebar-row-hoverable"
+        className="hover-row"
         onClick={handleClick}
         style={{
           display: 'grid',
@@ -95,7 +82,6 @@ export function AgentIndexRow({ agent, owner, onDeleted }: AgentIndexRowProps) {
           alignItems: 'center',
           padding: 'var(--space-3) var(--space-2)',
           borderBottom: '1px solid var(--border-subtle)',
-          cursor: 'pointer',
         }}
       >
         {/* The agent glyph before the name, as an artifact's file glyph leads its row: 20px, 12px before
@@ -105,7 +91,7 @@ export function AgentIndexRow({ agent, owner, onDeleted }: AgentIndexRowProps) {
             <MaterialIcon name="smart_toy" size={20} color="var(--text-tertiary)" />
           </span>
           {/* The name opens the agent: the row's control for the keyboard and screen readers. */}
-          <button type="button" className="focus-ring-inset" onClick={open} style={NAME_BUTTON}>
+          <button type="button" className="title-link" onClick={open} style={{ minWidth: 0 }}>
             {/* Two lines tall with or without a description, so every row is the same height. */}
             <Flex
               direction="column"
@@ -151,16 +137,7 @@ export function AgentIndexRow({ agent, owner, onDeleted }: AgentIndexRowProps) {
             actions={actions}
             modal
             trigger={
-              <IconButton
-                size="1"
-                variant="ghost"
-                color="gray"
-                className="ghost-box touch-hit"
-                aria-label={t('agents.index.rowActions', { name })}
-                style={{ borderRadius: 'var(--radius-2)' }}
-              >
-                <MaterialIcon name="more_horiz" size={16} color="var(--text-secondary)" />
-              </IconButton>
+              <IconButton icon="more_horiz" aria-label={t('agents.index.rowActions', { name })} />
             }
           />
         </Box>

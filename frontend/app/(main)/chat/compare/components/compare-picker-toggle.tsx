@@ -67,7 +67,7 @@ export function CompareToggle({
       }}
     >
       <Flex align="center" justify="between" gap="3">
-        <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }} id="compare-toggle-label">
+        <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }} id="compare-toggle-label">
           {t('chat.compare.toggle')}
         </Text>
         <Switch
@@ -80,12 +80,12 @@ export function CompareToggle({
       </Flex>
       {enabled && (
         <>
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {picked.length < MAX_COMPARE_MODELS
               ? t('chat.compare.pickTwo', { max: MAX_COMPARE_MODELS })
               : t('chat.compare.pickedHint')}
           </Text>
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {t('chat.compare.costNote')}
           </Text>
         </>

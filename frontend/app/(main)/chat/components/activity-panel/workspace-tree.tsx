@@ -47,9 +47,9 @@ export function WorkspaceTree({ run }: { run: DurableAgentRunHandle }) {
           aria-expanded={open}
           aria-controls={contentId}
           onClick={() => setState(open ? { status: 'closed' } : { status: 'loading' })}
-          style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', width: '100%', minHeight: 32, background: 'none', border: 0, padding: 0, cursor: 'pointer', color: 'var(--slate-12)', font: 'inherit' }}
+          style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', width: '100%', minHeight: 32, background: 'none', border: 0, padding: 0, cursor: 'pointer', color: 'var(--text-primary)', font: 'inherit' }}
         >
-          <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={16} color="var(--slate-11)" />
+          <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={16} color="var(--text-secondary)" />
           <Text size="2" weight="medium">{t('activityPanel.section.workspace')}</Text>
         </button>
       </h3>

@@ -2,13 +2,18 @@
 
 import { useTranslation } from 'react-i18next';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
-import { sidePanelFrame, touchTarget } from '@/app/components/ui/responsive';
+import { sidePanelFrame } from '@/app/components/ui/responsive';
 import React, { useState, useRef, useCallback, useEffect, useLayoutEffect } from 'react';
-import { Flex, Box, Text, Button, IconButton, Dialog, VisuallyHidden } from '@radix-ui/themes';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { Box, Dialog, Flex, Separator, Text, VisuallyHidden } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
+import { Card } from '@/app/components/ui/card';
+import { Fold } from '@/app/components/ui/fold';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { FileIcon } from '@/app/components/ui/file-icon';
 import { useUploadLimits } from '@/lib/hooks/use-upload-limits';
+import { TreeChevron } from '../../sidebar/section-element/tree-chevron';
 import { folderLevelsInPath, uploadPathOf } from '../../utils/folder-depth';
 
 // iOS browsers expose `webkitdirectory` but cannot pick folders, so the folder
@@ -117,15 +122,14 @@ export async function readDroppedItems(drop: DataTransfer): Promise<UploadFileIt
 interface DropZoneProps {
   type: 'file' | 'folder';
   onDrop: (items: UploadFileItem[]) => void;
-  isEmpty: boolean;
   /**
-   * Compact green "+ New" trigger for headers once items are already selected.
+   * A small add button for the section's header once items are already selected.
    * Hides the large dashed drop area so lists can use the vertical space.
    */
   compact?: boolean;
 }
 
-function DropZone({ type, onDrop, isEmpty, compact = false }: DropZoneProps) {
+function DropZone({ type, onDrop, compact = false }: DropZoneProps) {
   const { t } = useTranslation();
   const [isDragOver, setIsDragOver] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -240,37 +244,25 @@ function DropZone({ type, onDrop, isEmpty, compact = false }: DropZoneProps) {
     return (
       <>
         {hiddenInput}
-        <Button
-          variant="solid"
-          size="1"
+        <IconButton
+          intent="secondary"
+          icon="add"
+          tooltip
           onClick={handleClick}
           aria-label={type === 'file' ? t('kb.upload.addFiles') : t('kb.upload.addFolder')}
           data-testid={`upload-add-${type}-compact`}
-          style={{
-            whiteSpace: 'nowrap',
-            flexShrink: 0,
-            padding: '0 var(--space-2)',
-          }}
-        >
-          <MaterialIcon name="add" size={16} />
-        </Button>
+        />
       </>
     );
   }
 
   return (
-     <Flex
-        style={{
-          padding: 'var(--space-3)',
-          borderRadius: 'var(--radius-1)',
-          background: 'var(--olive-2)',
-          border: '1px solid var(--olive-3)',
-          backdropFilter: 'var(--frost-filter)',
-          flex: 1,
-          height: '100%',
-        }}
-    >
-    <Box
+    <Flex
+      direction="column"
+      align="center"
+      justify="center"
+      gap="1"
+      className="hover-fill"
       role="button"
       tabIndex={0}
       aria-label={type === 'file' ? t('kb.upload.addFiles') : t('kb.upload.addFolder')}
@@ -286,38 +278,24 @@ function DropZone({ type, onDrop, isEmpty, compact = false }: DropZoneProps) {
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
       style={{
-        border: `1px dashed ${isDragOver ? 'var(--accent-9)' : 'var(--slate-9)'}`,
-        borderRadius: 'var(--radius-4)',
-        background: isDragOver ? 'var(--accent-a2)' : 'rgba(255, 255, 255, 0.00)',
-        padding: isEmpty ? 'var(--space-8)' : 'var(--space-4)',
-        cursor: 'pointer',
-        transition: 'background-color 150ms ease, border-color 150ms ease',
-        height: '100%',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
         flex: 1,
+        minHeight: 0,
+        padding: 'var(--space-4)',
+        border: `1px dashed ${isDragOver ? 'var(--accent-9)' : 'var(--slate-7)'}`,
+        borderRadius: 'var(--radius-3)',
+        background: isDragOver ? 'var(--accent-a2)' : undefined,
+        cursor: 'pointer',
+        transition: 'background-color var(--motion-micro) var(--motion-ease), border-color var(--motion-micro) var(--motion-ease)',
       }}
     >
       {hiddenInput}
-      <Flex direction="column" align="center" gap="1">
-        <MaterialIcon
-          name="add"
-          size={24}
-          color={isDragOver ? 'var(--accent-11)' : 'var(--slate-11)'}
-        />
-        {isEmpty && (
-          <>
-            <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-              {t('action.upload')}
-            </Text>
-            <Text size="1" weight="light" style={{ color: 'var(--slate-12)' }}>
-              {type === 'file' ? t('kb.upload.addFiles') : t('kb.upload.addFolder')}
-            </Text>
-          </>
-        )}
-      </Flex>
-    </Box>
+      <MaterialIcon name="add" size={24} color={isDragOver ? 'var(--accent-11)' : 'var(--text-secondary)'} />
+      <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
+        {t('action.upload')}
+      </Text>
+      <Text size="1" align="center" style={{ color: 'var(--text-secondary)' }}>
+        {type === 'file' ? t('kb.upload.addFiles') : t('kb.upload.addFolder')}
+      </Text>
     </Flex>
   );
 }
@@ -401,7 +379,7 @@ function ScrollableList({ children }: ScrollableListProps) {
           overflow: 'auto',
         }}
       >
-        <Box style={{ minWidth: '100%', width: 'max-content' }}>{children}</Box>
+        {children}
       </Box>
       {showBottomFade && (
         <>
@@ -421,25 +399,14 @@ function ScrollableList({ children }: ScrollableListProps) {
             justify="center"
             style={{
               position: 'absolute',
-              bottom: '6px',
+              bottom: 'var(--space-2)',
               left: 0,
               right: 0,
               pointerEvents: 'none',
               zIndex: 2,
             }}
           >
-            <Text
-              size="1"
-              style={{
-                color: 'var(--slate-11)',
-                backgroundColor: 'var(--olive-4)',
-                padding: '2px 8px',
-                borderRadius: '999px',
-                border: '1px solid var(--olive-5)',
-              }}
-            >
-              {t('kb.upload.moreBelow')}
-            </Text>
+            <Badge style={{ background: 'var(--surface-raised)', boxShadow: 'var(--shadow-1)' }}>{t('kb.upload.moreBelow')}</Badge>
           </Flex>
         </>
       )}
@@ -454,74 +421,30 @@ interface UploadedItemProps {
 
 function UploadedItem({ item, onRemove }: UploadedItemProps) {
   const { t } = useTranslation();
-  const [isHovered, setIsHovered] = useState(false);
 
   return (
-    <Flex
-      align="center"
-      justify="between"
+    <Card
+      padding="sm"
       data-testid="upload-selected-file-row"
       data-name={item.name}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      style={{
-        padding: 'var(--space-2) var(--space-3)',
-        background: 'var(--olive-3)',
-        borderRadius: 'var(--radius-2)',
-        border: '1px solid var(--olive-4)',
-        minWidth: '100%',
-        width: 'max-content',
-      }}
+      style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}
     >
-      <Flex align="center" gap="2" style={{ minWidth: 0, flex: 1 }}>
-        <Box
-          style={{
-            width: '28px',
-            height: '28px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            backgroundColor: item.type === 'folder' ? 'var(--accent-a3)' : 'var(--slate-4)',
-            borderRadius: 'var(--radius-1)',
-            flexShrink: 0,
-          }}
-        >
-          {item.type === 'folder' ? (
-            <MaterialIcon name="folder" size={16} color="var(--accent-11)" />
-          ) : (
-            <FileIcon filename={item.name} size={16} />
-          )}
-        </Box>
-        <Flex direction="column" gap="0" style={{ minWidth: 0, flex: 1 }}>
-          <Text
-            size="2"
-            style={{
-              color: 'var(--slate-12)',
-              whiteSpace: 'nowrap',
-            }}
-            title={item.name}
-          >
-            {item.name}
-          </Text>
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
-            {item.type === 'folder'
-              ? `${item.filesWithPaths?.length ?? 0} files`
-              : formatBytes(item.size)}
-          </Text>
-        </Flex>
+      <FileIcon filename={item.name} size={20} />
+      <Flex direction="column" style={{ minWidth: 0, flex: 1 }}>
+        <Text size="2" truncate title={item.name} style={{ color: 'var(--text-primary)' }}>
+          {item.name}
+        </Text>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
+          {formatBytes(item.size)}
+        </Text>
       </Flex>
       <IconButton
-        variant="ghost"
-        color="gray"
-        size="1"
+        icon="close"
         onClick={() => onRemove(item.id)}
         data-testid="upload-selected-file-remove"
         aria-label={t('kb.upload.removeNamed', { name: item.name })}
-        style={{ opacity: isHovered ? 1 : 0.5 }}
-      >
-        <MaterialIcon name="close" size={16} color="var(--slate-11)" />
-      </IconButton>
-    </Flex>
+      />
+    </Card>
   );
 }
 
@@ -601,102 +524,64 @@ interface FolderTreeRowProps {
 
 function FolderTreeRow({ node, depth, onRemovePath }: FolderTreeRowProps) {
   const { t } = useTranslation();
-  const [isHovered, setIsHovered] = useState(false);
   const [isExpanded, setIsExpanded] = useState(true);
   const isFolder = node.kind === 'folder';
-  const hasChildren = node.children.length > 0;
 
   return (
     <>
       <Flex
         align="center"
-        justify="between"
+        gap="2"
+        className="hover-fill"
         data-testid="upload-folder-tree-row"
         data-kind={node.kind}
         data-path={node.path}
         data-name={node.name}
-        onMouseEnter={() => setIsHovered(true)}
-        onMouseLeave={() => setIsHovered(false)}
         style={{
-          padding: 'var(--space-1) var(--space-2)',
-          paddingLeft: `calc(var(--space-2) + ${depth * 16}px)`,
-          borderRadius: 'var(--radius-1)',
-          background: isHovered ? 'var(--olive-4)' : 'transparent',
-          gap: 'var(--space-1)',
-          minWidth: '100%',
-          width: 'max-content',
+          padding: '0 var(--space-1)',
+          paddingLeft: depth * 16,
+          borderRadius: 'var(--radius-2)',
         }}
       >
-        <Flex align="center" gap="1" style={{ minWidth: 0, flex: 1 }}>
-          {isFolder ? (
-            <IconButton
-              variant="ghost"
-              color="gray"
-              size="1"
-              disabled={!hasChildren}
-              onClick={() => hasChildren && setIsExpanded((v) => !v)}
-              style={{
-                width: 20,
-                height: 20,
-                opacity: hasChildren ? 1 : 0,
-                pointerEvents: hasChildren ? 'auto' : 'none',
-                flexShrink: 0,
-              }}
-              aria-label={isExpanded ? t('kb.upload.collapseFolder') : t('kb.upload.expandFolder')}
-            >
-              <MaterialIcon
-                name={isExpanded ? 'expand_more' : 'chevron_right'}
-                size={16}
-                color="var(--slate-11)"
-              />
-            </IconButton>
-          ) : (
-            <Box style={{ width: 20, flexShrink: 0 }} />
-          )}
-          {isFolder ? (
-            <MaterialIcon name="folder" size={16} color="var(--accent-11)" style={{ flexShrink: 0 }} />
-          ) : (
-            <Box style={{ flexShrink: 0, display: 'inline-flex' }}>
-              <FileIcon filename={node.name} size={16} />
-            </Box>
-          )}
-          <Text
-            size="2"
-            style={{
-              color: 'var(--slate-12)',
-              whiteSpace: 'nowrap',
-            }}
-            title={node.name}
-          >
-            {node.name}
+        <TreeChevron
+          name={node.name}
+          label={isExpanded ? t('kb.upload.collapseFolder') : t('kb.upload.expandFolder')}
+          open={isExpanded}
+          onToggle={node.children.length > 0 ? () => setIsExpanded((v) => !v) : undefined}
+        />
+        {isFolder ? (
+          <MaterialIcon name="folder" size={16} color="var(--accent-11)" style={{ flexShrink: 0 }} />
+        ) : (
+          <FileIcon filename={node.name} size={16} />
+        )}
+        <Text size="2" truncate title={node.name} style={{ color: 'var(--text-primary)' }}>
+          {node.name}
+        </Text>
+        {!isFolder && node.size != null && (
+          <Text size="1" style={{ color: 'var(--text-secondary)', flexShrink: 0 }}>
+            {formatBytes(node.size)}
           </Text>
-          {!isFolder && node.size != null && (
-            <Text size="1" style={{ color: 'var(--slate-11)', flexShrink: 0 }}>
-              {formatBytes(node.size)}
-            </Text>
-          )}
-        </Flex>
+        )}
         <IconButton
-          variant="ghost"
-          color="gray"
-          size="1"
+          icon="close"
           onClick={() => onRemovePath(node.path)}
           data-testid="upload-folder-tree-remove"
-          style={{ opacity: isHovered ? 1 : 0.45, flexShrink: 0 }}
           aria-label={t('kb.upload.removeNamed', { name: node.name })}
-        >
-          <MaterialIcon name="close" size={16} color="var(--slate-11)" />
-        </IconButton>
+          style={{ marginLeft: 'auto', flexShrink: 0 }}
+        />
       </Flex>
-      {isFolder && isExpanded &&
-        node.children.map((child) => (
-          <FolderTreeRow
-            key={`${child.kind}:${child.path}`}
-            node={child}
-            depth={depth + 1}
-            onRemovePath={onRemovePath}
-          />
-        ))}
+      {isFolder && (
+        <Fold open={isExpanded}>
+          {node.children.map((child) => (
+            <FolderTreeRow
+              key={`${child.kind}:${child.path}`}
+              node={child}
+              depth={depth + 1}
+              onRemovePath={onRemovePath}
+            />
+          ))}
+        </Fold>
+      )}
     </>
   );
 }
@@ -712,29 +597,10 @@ function UploadedFolderItem({ item, onRemoveFolder, onRemovePath }: UploadedFold
   const fileCount = item.filesWithPaths?.length ?? 0;
 
   return (
-    <Box
-      data-testid="upload-folder-tree"
-      data-folder-name={item.name}
-      style={{
-        background: 'var(--olive-3)',
-        borderRadius: 'var(--radius-2)',
-        border: '1px solid var(--olive-4)',
-        padding: 'var(--space-1) 0',
-        minWidth: '100%',
-        width: 'max-content',
-      }}
-    >
-      <Flex
-        align="center"
-        justify="between"
-        style={{
-          padding: 'var(--space-1) var(--space-3) var(--space-1) var(--space-2)',
-        }}
-      >
-        <Text size="1" style={{ color: 'var(--slate-11)', paddingLeft: 'var(--space-2)' }}>
-          {fileCount} {fileCount === 1 ? 'file' : 'files'} · {formatBytes(item.size)}
-        </Text>
-      </Flex>
+    <Card padding="sm" data-testid="upload-folder-tree" data-folder-name={item.name}>
+      <Text as="div" size="1" mb="1" style={{ color: 'var(--text-secondary)' }}>
+        {fileCount} {fileCount === 1 ? 'file' : 'files'} · {formatBytes(item.size)}
+      </Text>
       <FolderTreeRow
         node={tree}
         depth={0}
@@ -746,7 +612,39 @@ function UploadedFolderItem({ item, onRemoveFolder, onRemovePath }: UploadedFold
           }
         }}
       />
-    </Box>
+    </Card>
+  );
+}
+
+interface UploadSectionProps {
+  title: string;
+  hint: string;
+  /** How much is picked, with the way to pick more; left out while nothing is. */
+  picked?: { label: string; add: React.ReactNode };
+  children: React.ReactNode;
+}
+
+function UploadSection({ title, hint, picked, children }: UploadSectionProps) {
+  return (
+    <Flex direction="column" gap="3" style={{ minHeight: 0, minWidth: 0 }}>
+      <Flex align="start" justify="between" gap="3" flexShrink="0">
+        <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
+          <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
+            {title}
+          </Text>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
+            {hint}
+          </Text>
+        </Flex>
+        {picked && (
+          <Flex align="center" gap="2" flexShrink="0">
+            <Badge>{picked.label}</Badge>
+            {picked.add}
+          </Flex>
+        )}
+      </Flex>
+      {children}
+    </Flex>
   );
 }
 
@@ -888,10 +786,10 @@ export function UploadDataSidebar({
           padding: 0,
           margin: 0,
           background: 'var(--frost-bg)',
-          border: '1px solid var(--olive-3)',
-          borderRadius: isMobile ? 0 : 'var(--radius-2)',
+          border: '1px solid var(--border-subtle)',
+          borderRadius: isMobile ? 0 : 'var(--radius-5)',
           backdropFilter: 'var(--frost-filter)',
-          boxShadow: ' 0 20px 48px 0 rgba(0, 0, 0, 0.25)',
+          boxShadow: '0 20px 48px 0 rgba(0, 0, 0, 0.25)',
           overflow: 'hidden',
           display: 'flex',
           flexDirection: 'column',
@@ -906,41 +804,33 @@ export function UploadDataSidebar({
         <Flex
           align="center"
           justify="between"
+          gap="2"
           style={{
-            padding: 'var(--space-2) var(--space-2) var(--space-2) var(--space-4)',
-            borderBottom: '1px solid var(--olive-3)',
-            minWidth: 0,
-            overflow: 'hidden',
+            padding: 'var(--space-2) var(--space-3) var(--space-2) var(--space-4)',
+            borderBottom: '1px solid var(--border-subtle)',
             flexShrink: 0,
           }}
         >
-          <Flex align="center" gap="2">
-            <MaterialIcon name="file_upload" size={24} color="var(--slate-12)" />
-            <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+          <Flex align="center" gap="2" style={{ minWidth: 0 }}>
+            <MaterialIcon name="file_upload" size={24} color="var(--text-primary)" />
+            <Text size="3" weight="medium" truncate style={{ color: 'var(--text-primary)' }}>
               {t('kb.upload.title')}
             </Text>
           </Flex>
-          <Flex align="center" gap="3">
+          <Flex align="center" gap="2" flexShrink="0">
             <Button
-              variant="surface"
-              color="gray"
-              size="2"
+              intent="quiet"
+              icon="open_in_new"
               onClick={() => window.open('https://docs.pipeshub.com', '_blank')}
             >
-              <MaterialIcon name="open_in_new" size={14} color="var(--slate-11)" />
               {t('kb.upload.documentation')}
             </Button>
             <IconButton
+              size="md"
               aria-label={t('common.close')}
-              variant="ghost"
-              // Radix ghost buttons pull out by their padding; keep the header's own inset
-              style={{ margin: 0 }}
-              color="gray"
-              size="2"
+              icon="close"
               onClick={() => handleOpenChange(false)}
-            >
-              <MaterialIcon name="close" size={16} color="var(--slate-11)" />
-            </IconButton>
+            />
           </Flex>
         </Flex>
 
@@ -949,164 +839,88 @@ export function UploadDataSidebar({
           style={{
             flex: 1,
             display: 'grid',
-            gridTemplateRows: '1fr auto 1fr',
-            gap: '16px',
-            overflow: 'hidden',
-            minWidth: 0,
-            width: '100%',
+            gridTemplateRows: supportsFolderPicker ? 'minmax(0, 1fr) auto minmax(0, 1fr)' : 'minmax(0, 1fr)',
+            gap: 'var(--space-4)',
+            minHeight: 0,
             padding: 'var(--space-4)',
           }}
         >
-          {/* Upload Files Section */}
-          <Flex
-            direction="column"
-            gap="3"
-            style={{
-              height: '100%',
-              minHeight: 0,
-              minWidth: 0,
-              overflow: 'hidden',
-              padding: 'var(--space-4)',
-              border: '1px solid var(--olive-3)',
-              borderRadius: 'var(--radius-2)',
-              backgroundColor: 'var(--olive-2)',
-            }}
+          <UploadSection
+            title={t('kb.upload.filesTitle')}
+            hint={t('kb.upload.filesHint', { maxMb: maxFileSizeMB })}
+            picked={
+              fileItems.length > 0
+                ? {
+                    label: t('kb.upload.fileCount', { count: fileItems.length }),
+                    add: <DropZone type="file" onDrop={handleAddFiles} compact />,
+                  }
+                : undefined
+            }
           >
-            <Flex align="start" justify="between" gap="2">
-              <Flex direction="column" gap="1">
-                <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-                  {t('kb.upload.filesTitle')}
-                </Text>
-                <Text size="1" style={{ color: 'var(--slate-11)' }}>
-                  {t('kb.upload.filesHint', { maxMb: maxFileSizeMB })}
-                </Text>
-              </Flex>
-              {fileItems.length > 0 && (
-                <Flex align="center" gap="2" style={{ flexShrink: 0 }}>
-                  <DropZone type="file" onDrop={handleAddFiles} isEmpty={false} compact />
-                  <Text
-                    size="1"
-                    weight="medium"
-                    style={{
-                      color: 'var(--slate-12)',
-                      backgroundColor: 'var(--olive-4)',
-                      padding: '2px 8px',
-                      borderRadius: '999px',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {t('kb.upload.fileCount', { count: fileItems.length })}
-                  </Text>
-                </Flex>
-              )}
-            </Flex>
-            <Box style={{ height: '1px', background: 'var(--olive-3)' }} />
-
-            {fileItems.length > 0 && (
+            {fileItems.length > 0 ? (
               <ScrollableList>
-                <Flex direction="column" gap="2" align="start" style={{ paddingBottom: '4px', minWidth: '100%' }}>
+                <Flex direction="column" gap="2">
                   {fileItems.map((item) => (
                     <UploadedItem key={item.id} item={item} onRemove={handleRemoveFile} />
                   ))}
                 </Flex>
               </ScrollableList>
+            ) : (
+              <DropZone type="file" onDrop={handleAddFiles} />
             )}
-
-            {fileItems.length === 0 && (
-              <Box style={{ flex: 1 }}>
-                <DropZone type="file" onDrop={handleAddFiles} isEmpty />
-              </Box>
-            )}
-          </Flex>
+          </UploadSection>
 
           {supportsFolderPicker && (
             <>
-          <Flex align="center" gap="3">
-            <Box style={{ flex: 1, height: '1px', backgroundColor: 'var(--slate-6)' }} />
-            <Text size="1" style={{ color: 'var(--slate-11)' }}>
-              {t('kb.upload.or')}
-            </Text>
-            <Box style={{ flex: 1, height: '1px', backgroundColor: 'var(--slate-6)' }} />
-          </Flex>
-
-          {/* Upload Folders Section */}
-          <Flex
-            direction="column"
-            gap="3"
-            style={{
-              height: '100%',
-              minHeight: 0,
-              minWidth: 0,
-              overflow: 'hidden',
-              padding: 'var(--space-4)',
-              border: '1px solid var(--olive-3)',
-              borderRadius: 'var(--radius-2)',
-              backgroundColor: 'var(--olive-2)',
-            }}
-          >
-            <Flex align="start" justify="between" gap="2">
-              <Flex direction="column" gap="1">
-                <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-                  {t('kb.upload.foldersTitle')}
+              <Flex align="center" gap="3">
+                <Separator style={{ flex: 1 }} />
+                <Text size="1" style={{ color: 'var(--text-secondary)' }}>
+                  {t('kb.upload.or')}
                 </Text>
-                <Text size="1" style={{ color: 'var(--slate-11)' }}>
-                  {t('kb.upload.foldersHint', { maxMb: maxFileSizeMB })}
-                </Text>
+                <Separator style={{ flex: 1 }} />
               </Flex>
-              {folderItems.length > 0 && (
-                <Flex align="center" gap="2" style={{ flexShrink: 0 }}>
-                  <DropZone type="folder" onDrop={handleAddFolders} isEmpty={false} compact />
-                  <Text
-                    size="1"
-                    weight="medium"
-                    style={{
-                      color: 'var(--slate-12)',
-                      backgroundColor: 'var(--olive-4)',
-                      padding: '2px 8px',
-                      borderRadius: '999px',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {t('kb.upload.folderCount', { count: folderItems.length })}
+
+              <UploadSection
+                title={t('kb.upload.foldersTitle')}
+                hint={t('kb.upload.foldersHint', { maxMb: maxFileSizeMB })}
+                picked={
+                  folderItems.length > 0
+                    ? {
+                        label: t('kb.upload.folderCount', { count: folderItems.length }),
+                        add: <DropZone type="folder" onDrop={handleAddFolders} compact />,
+                      }
+                    : undefined
+                }
+              >
+                {folderItems.length > 0 && (
+                  <ScrollableList>
+                    <Flex direction="column" gap="2">
+                      {folderItems.map((item) => (
+                        <UploadedFolderItem
+                          key={item.id}
+                          item={item}
+                          onRemoveFolder={handleRemoveFolder}
+                          onRemovePath={handleRemoveFolderPath}
+                        />
+                      ))}
+                    </Flex>
+                  </ScrollableList>
+                )}
+
+                {exceedsFolderDepth && (
+                  <Text size="1" color="red" data-testid="upload-depth-warning">
+                    {t('kb.upload.depthWarning', { count: remainingFolderLevels, max: maxFolderDepth })}
                   </Text>
-                </Flex>
-              )}
-            </Flex>
-            <Box style={{ height: '1px', background: 'var(--olive-3)' }} />
+                )}
 
-            {folderItems.length > 0 && (
-              <ScrollableList>
-                <Flex direction="column" gap="2" align="start" style={{ paddingBottom: '4px', minWidth: '100%' }}>
-                  {folderItems.map((item) => (
-                    <UploadedFolderItem
-                      key={item.id}
-                      item={item}
-                      onRemoveFolder={handleRemoveFolder}
-                      onRemovePath={handleRemoveFolderPath}
-                    />
-                  ))}
-                </Flex>
-              </ScrollableList>
-            )}
+                {folderItems.length === 0 && foldersAllowed && <DropZone type="folder" onDrop={handleAddFolders} />}
 
-            {exceedsFolderDepth && (
-              <Text size="1" color="red" data-testid="upload-depth-warning">
-                {t('kb.upload.depthWarning', { count: remainingFolderLevels, max: maxFolderDepth })}
-              </Text>
-            )}
-
-            {folderItems.length === 0 && foldersAllowed && (
-              <Box style={{ flex: 1 }}>
-                <DropZone type="folder" onDrop={handleAddFolders} isEmpty />
-              </Box>
-            )}
-
-            {folderItems.length === 0 && !foldersAllowed && (
-              <Text size="1" style={{ color: 'var(--slate-11)' }} data-testid="upload-folder-limit-reached">
-                {t('kb.upload.folderLimitReached', { max: maxFolderDepth })}
-              </Text>
-            )}
-          </Flex>
+                {folderItems.length === 0 && !foldersAllowed && (
+                  <Text size="1" style={{ color: 'var(--text-secondary)' }} data-testid="upload-folder-limit-reached">
+                    {t('kb.upload.folderLimitReached', { max: maxFolderDepth })}
+                  </Text>
+                )}
+              </UploadSection>
             </>
           )}
         </Box>
@@ -1119,36 +933,28 @@ export function UploadDataSidebar({
         <Flex
           align="center"
           justify="end"
-          gap="3"
+          gap="2"
           style={{
             padding: 'var(--space-3) var(--space-4)',
-            borderTop: '1px solid var(--olive-3)',
-            backgroundColor: 'var(--effects-translucent)',
-            minWidth: 0,
-            overflow: 'hidden',
+            borderTop: '1px solid var(--border-subtle)',
             flexShrink: 0,
           }}
         >
           <Button
-            variant="outline"
-            color="gray"
-            size={isMobile ? '3' : '2'}
+            intent="secondary"
             data-testid="upload-sidebar-cancel"
             onClick={() => handleOpenChange(false)}
           >
             {t('action.cancel')}
           </Button>
-          <LoadingButton
-            variant="solid"
-            size={isMobile ? '3' : '2'}
-            style={touchTarget(isMobile)}
+          <Button
             data-testid="upload-sidebar-save"
             onClick={handleSave}
             disabled={!hasItems || exceedsFolderDepth}
             loading={isSaving}
           >
             {t('action.upload')}
-          </LoadingButton>
+          </Button>
         </Flex>
       </Dialog.Content>
     </Dialog.Root>

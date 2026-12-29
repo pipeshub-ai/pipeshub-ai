@@ -4,17 +4,20 @@ import React, { useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import useSWR from 'swr';
 import { useTranslation } from 'react-i18next';
-import { Badge, Box, Button, Callout, Flex, Heading, Text } from '@radix-ui/themes';
+import { Box, Flex, Heading, Text } from '@radix-ui/themes';
 import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
 import {
   MOBILE_PAGE_PADDING_TOP,
   PAGE_PADDING_TOP,
+  SettingsPageContainer,
 } from '@/app/(main)/workspace/components/settings-page-container';
 import { EmptyState } from '@/app/components/ui/empty-state';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
-import { LoadingButton } from '@/app/components/ui/loading-button';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { pagePaddingX } from '@/app/components/ui/responsive';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
+import { Card } from '@/app/components/ui/card';
+import { Notice } from '@/app/components/ui/notice';
+import { PAGE_INSET } from '@/app/components/ui/responsive';
 import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { useSessionGeneration } from '@/lib/hooks/use-session-generation';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
@@ -46,7 +49,7 @@ function StateBadge({ source }: { source: Connector }) {
   const state =
     source.status === CONNECTOR_INSTANCE_STATUS.DELETING ? 'removing' : source.isActive === false ? 'paused' : 'active';
   return (
-    <Badge color={state === 'active' ? 'green' : state === 'paused' ? 'amber' : 'gray'} variant="soft">
+    <Badge tone={state === 'active' ? 'success' : state === 'paused' ? 'warning' : 'neutral'}>
       {t(`workspace.customSources.state.${state}`)}
     </Badge>
   );
@@ -88,9 +91,9 @@ function Screens({ enabled, switchKnown }: { enabled: boolean; switchKnown: bool
   if (!enabled && !sources?.length && !error) {
     // Whether there is a page at all depends on a switch that could not be read: say so, not a blank page.
     return !switchKnown && sources ? (
-      <Box style={{ width: '100%', paddingTop: PAGE_PADDING_TOP, paddingInline: pagePaddingX(100) }}>
+      <SettingsPageContainer>
         <ReadFailed error={undefined} onRetry={() => void useFeatureFlagsStore.getState().fetchFlags()} />
-      </Box>
+      </SettingsPageContainer>
     ) : null;
   }
 
@@ -104,12 +107,11 @@ function Screens({ enabled, switchKnown }: { enabled: boolean; switchKnown: bool
         overflowY: 'auto',
         paddingTop: isNarrow ? MOBILE_PAGE_PADDING_TOP : PAGE_PADDING_TOP,
         paddingBottom: 'var(--space-9)',
-        paddingInline: pagePaddingX(100),
+        paddingInline: PAGE_INSET,
       }}
     >
       <Flex>
-        <Button variant="ghost" color="gray" onClick={() => router.push(back)}>
-          <MaterialIcon name="arrow_back" size={16} />
+        <Button intent="quiet" icon="arrow_back" onClick={() => router.push(back)}>
           {t(sourceId ? 'workspace.customSources.title' : 'workspace.sidebar.nav.connectors')}
         </Button>
       </Flex>
@@ -125,7 +127,7 @@ function Screens({ enabled, switchKnown }: { enabled: boolean; switchKnown: bool
               <Heading size="5" weight="medium">
                 {t('workspace.customSources.title')}
               </Heading>
-              <Text size="2" style={{ color: 'var(--gray-11)' }}>
+              <Text size="2" style={{ color: 'var(--text-secondary)' }}>
                 {t('workspace.customSources.subtitle')}
               </Text>
             </Flex>
@@ -139,19 +141,14 @@ function Screens({ enabled, switchKnown }: { enabled: boolean; switchKnown: bool
           ) : (
             <Flex direction="column" gap="2">
               {sources.map((item) => (
-                <Button
-                  key={item._key}
-                  variant="soft"
-                  color="gray"
-                  size="3"
-                  style={{ justifyContent: 'space-between', gap: 'var(--space-3)', height: 'auto', paddingBlock: 'var(--space-3)' }}
-                  onClick={() => router.push(customSourceHref(item._key))}
-                >
-                  <Text size="2" style={{ minWidth: 0, overflowWrap: 'anywhere', textAlign: 'start' }}>
-                    {item.name}
-                  </Text>
-                  <StateBadge source={item} />
-                </Button>
+                <Card key={item._key} padding="sm" onPress={() => router.push(customSourceHref(item._key))}>
+                  <Flex justify="between" align="center" gap="3">
+                    <Text size="2" weight="medium" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+                      {item.name}
+                    </Text>
+                    <StateBadge source={item} />
+                  </Flex>
+                </Card>
               ))}
             </Flex>
           )}
@@ -246,11 +243,11 @@ function SourceDetail({
         {deleting ? null : (
           <Flex gap="2">
             {paused && !enabled ? null : (
-              <LoadingButton variant="soft" color="gray" loading={busy && !removing} disabled={busy} onClick={() => void setPaused(!paused)}>
+              <Button intent="secondary" loading={busy && !removing} disabled={busy} onClick={() => void setPaused(!paused)}>
                 {t(paused ? 'workspace.customSources.resume' : 'workspace.customSources.pause')}
-              </LoadingButton>
+              </Button>
             )}
-            <Button variant="soft" color="red" disabled={busy} onClick={() => setRemoving(true)}>
+            <Button intent="dangerQuiet" disabled={busy} onClick={() => setRemoving(true)}>
               {t('workspace.customSources.remove')}
             </Button>
           </Flex>
@@ -258,7 +255,7 @@ function SourceDetail({
       </Flex>
 
       {deleting ? (
-        <Text size="2" role="status" style={{ color: 'var(--gray-11)' }}>
+        <Text size="2" role="status" style={{ color: 'var(--text-secondary)' }}>
           {t('workspace.customSources.removingNote')}
         </Text>
       ) : (
@@ -266,16 +263,14 @@ function SourceDetail({
           {/* Closed stays closed with the Labs switch off, so it is said then too, and before the other notes. */}
           <ReopenSection sourceId={sourceId} />
           {!enabled ? (
-            <Callout.Root color="gray" size="1">
-              <Callout.Text>{t('workspace.customSources.offNote')}</Callout.Text>
-            </Callout.Root>
+            <Notice tone="neutral" icon={null}>
+              {t('workspace.customSources.offNote')}
+            </Notice>
           ) : paused ? (
-            <Callout.Root color="amber" size="1">
+            <Notice tone="warning" icon={null}>
               {/* A closed source is not readable, and an unread answer must not promise that it is. */}
-              <Callout.Text>
-                {t(reopen?.needed === false ? 'workspace.customSources.pausedNote' : 'workspace.customSources.pausedClosedNote')}
-              </Callout.Text>
-            </Callout.Root>
+              {t(reopen?.needed === false ? 'workspace.customSources.pausedNote' : 'workspace.customSources.pausedClosedNote')}
+            </Notice>
           ) : null}
           <SourceStatus sourceId={sourceId} />
           {/* Off, the server still lists and revokes: an admin must be able to stop a leaked secret. */}

@@ -2,9 +2,10 @@
 
 import { useState } from 'react';
 import useSWR from 'swr';
-import { Box, Button, Callout, Flex } from '@radix-ui/themes';
+import { Box } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Notice } from '@/app/components/ui/notice';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ToolsetsApi } from '@/app/(main)/toolsets/api';
 import { toastApiFailure } from '@/lib/api';
 import { revalidateSwrKey } from '@/lib/api/swr-cache';
@@ -41,24 +42,22 @@ export function AgentToolConfirmationBanner({ agentKey, isAdmin }: { agentKey: s
   };
 
   return (
-    <Box px="4" py="3" style={{ flexShrink: 0, borderBottom: '1px solid var(--olive-3)', background: 'var(--olive-1)' }}>
-      <Callout.Root color="amber" variant="surface" size="1">
-        <Callout.Icon>
-          <MaterialIcon name="group" size={18} />
-        </Callout.Icon>
-        <Flex align="start" justify="between" gap="3" wrap="wrap">
-          <Callout.Text style={{ flex: 1, minWidth: 0 }}>
-            {isAdmin === true
-              ? t('agentBuilder.agentToolsConfirmWaitingAdmin')
-              : t('agentBuilder.agentToolsConfirmWaitingMember')}
-          </Callout.Text>
-          {isAdmin === true ? (
-            <Button size="1" variant="soft" color="amber" loading={saving} onClick={() => void confirm()}>
+    <Box px="4" py="3" style={{ flexShrink: 0, borderBottom: '1px solid var(--border-subtle)', background: 'var(--surface-raised)' }}>
+      <Notice
+        tone="warning"
+        icon="group"
+        action={
+          isAdmin === true ? (
+            <Button intent="secondary" size="sm" loading={saving} onClick={() => void confirm()}>
               {t('agentBuilder.agentToolsConfirmButton')}
             </Button>
-          ) : null}
-        </Flex>
-      </Callout.Root>
+          ) : null
+        }
+      >
+        {isAdmin === true
+          ? t('agentBuilder.agentToolsConfirmWaitingAdmin')
+          : t('agentBuilder.agentToolsConfirmWaitingMember')}
+      </Notice>
     </Box>
   );
 }

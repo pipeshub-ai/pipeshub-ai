@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { KnowledgeTreeRoot } from '@/chat/components/chat-panel/expansion-panels/connectors-collections/knowledge-tree';
 import { ChatApi, type KnowledgeBaseForChat } from '@/chat/api';
@@ -9,6 +10,7 @@ import { useChatStore } from '@/chat/store';
 import type { AppliedFilterNode, AppliedFilters, ChatKnowledgeFilters } from '@/chat/types';
 import type { ProjectKnowledgeScope } from '@/chat/project-types';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
+import { Notice } from '@/app/components/ui/notice';
 
 const COLLECTIONS_PAGE_LIMIT = 100;
 
@@ -46,6 +48,7 @@ export function CollectionsCard({ knowledgeScope, appliedFilters, canEdit, onCha
   const [collections, setCollections] = useState<CollectionRow[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -90,7 +93,7 @@ export function CollectionsCard({ knowledgeScope, appliedFilters, canEdit, onCha
     return () => {
       cancelled = true;
     };
-  }, [t]);
+  }, [t, reloadKey]);
 
   const metaCache = useChatStore((s) => s.collectionMetaCache);
   const catalogById = useMemo(() => new Map(collections.map((c) => [c.id, c])), [collections]);
@@ -203,16 +206,24 @@ export function CollectionsCard({ knowledgeScope, appliedFilters, canEdit, onCha
   if (isLoading) return <ListSkeleton variant="menu-row" count={3} />;
   if (loadError) {
     return (
-      <Text size="2" style={{ color: 'var(--red-11)' }}>
+      <Notice
+        tone="danger"
+        role="alert"
+        action={
+          <Button intent="secondary" size="sm" onClick={() => setReloadKey((key) => key + 1)}>
+            {t('common.retry')}
+          </Button>
+        }
+      >
         {t('chat.projects.workspace.failedToLoadCollections', {
           defaultValue: 'Failed to load collections',
         })}
-      </Text>
+      </Notice>
     );
   }
   if (collections.length === 0 && savedNodes.length === 0) {
     return (
-      <Text size="2" style={{ color: 'var(--slate-11)' }}>
+      <Text size="2" style={{ color: 'var(--text-secondary)' }}>
         {t('chat.projects.workspace.noCollectionsAvailable', {
           defaultValue: 'No collections to add yet.',
         })}
@@ -222,7 +233,7 @@ export function CollectionsCard({ knowledgeScope, appliedFilters, canEdit, onCha
 
   return (
     <Flex direction="column" gap="1">
-      <Text size="1" style={{ color: 'var(--slate-11)', marginBottom: 'var(--space-1)' }}>
+      <Text size="1" style={{ color: 'var(--text-secondary)', marginBottom: 'var(--space-1)' }}>
         {t('chat.projects.workspace.collectionsSubtitle', {
           defaultValue: 'Chats in this project search the selected collections and uploaded project files.',
         })}
@@ -230,6 +241,7 @@ export function CollectionsCard({ knowledgeScope, appliedFilters, canEdit, onCha
       <Flex
         direction="column"
         gap="1"
+        className="enter-fade"
         style={{
           minHeight: 160,
           maxHeight: 360,

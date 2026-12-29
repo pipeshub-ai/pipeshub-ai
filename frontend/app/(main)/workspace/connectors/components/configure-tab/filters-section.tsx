@@ -1,24 +1,18 @@
 'use client';
 
 import React, { useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
-import {
-  Flex,
-  Text,
-  Select,
-  Button,
-  Box,
-  Badge,
-  DropdownMenu,
-  Switch,
-  IconButton,
-  Checkbox,
-  Popover,
-  TextField,
-} from '@radix-ui/themes';
+import { Flex, Text, Select, Box, DropdownMenu, Switch, Checkbox, Popover, TextField } from '@radix-ui/themes';
+import { SearchField } from '@/app/components/ui/search-field';
+import { IconTile } from '@/app/components/ui/icon-tile';
+import { Fold } from '@/app/components/ui/fold';
+import { Card } from '@/app/components/ui/card';
+import { Button } from '@/app/components/ui/button';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Badge } from '@/app/components/ui/badge';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Spinner } from '@/app/components/ui/spinner';
 import { HelpTooltip } from '@/app/components/ui/help-tooltip';
-import { FormField } from '@/app/(main)/workspace/components/form-field';
+import { FormField, LabeledTextField } from '@/app/(main)/workspace/components/form-field';
 import { FilterDropdown } from '@/app/components/ui/filter-dropdown';
 import { DateRangePicker } from '@/app/components/ui/date-range-picker';
 import type { DateFilterType } from '@/app/components/ui/date-range-picker';
@@ -36,7 +30,7 @@ import {
 } from '../../utils/folder-path-rules';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { WorkspaceRightPanelBodyPortalContext } from '@/app/(main)/workspace/components/workspace-right-panel';
+import { WORKSPACE_DRAWER_POPPER_Z_INDEX, WorkspaceRightPanelBodyPortalContext } from '@/app/(main)/workspace/components/workspace-right-panel';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 type FilterSection = 'sync' | 'indexing';
@@ -51,17 +45,6 @@ const MAX_OPTIONS_IN_MEMORY = 5000;
 const EMPTY_PAGE_HOPS = 50;
 /** Saved values one label lookup sends (the connector service refuses more). */
 const MAX_LABEL_LOOKUP = 100;
-
-const inputLike: React.CSSProperties = {
-  height: 32,
-  width: '100%',
-  padding: '6px 8px',
-  borderRadius: 'var(--radius-2)',
-  border: '1px solid var(--gray-a5)',
-  fontSize: 14,
-  boxSizing: 'border-box',
-  backgroundColor: 'var(--color-surface)',
-};
 
 /** `datetime-local` expects `YYYY-MM-DDTHH:mm` in local time (legacy time-utils + MUI parity). */
 function epochMsToDatetimeLocal(ms: number): string {
@@ -790,7 +773,7 @@ function ConnectorFilterMultiSelect({
         triggerLayout="simple"
         summaryBelowTrigger
         portalContainer={portalContainer}
-        popoverContentStyle={{ minWidth: 280, maxWidth: 400, zIndex: 10001 }}
+        popoverContentStyle={{ minWidth: 280, maxWidth: 400, zIndex: WORKSPACE_DRAWER_POPPER_Z_INDEX }}
       />
     );
   }
@@ -814,7 +797,7 @@ function ConnectorFilterMultiSelect({
       isLoadingOptions={dyn.initialLoading}
       onPopoverOpenChange={handlePopoverOpen}
       portalContainer={portalContainer}
-      popoverContentStyle={{ minWidth: 280, maxWidth: 420, zIndex: 10001 }}
+      popoverContentStyle={{ minWidth: 280, maxWidth: 420, zIndex: WORKSPACE_DRAWER_POPPER_Z_INDEX }}
     />
   );
 }
@@ -918,19 +901,14 @@ function ConnectorFilterSelect({
     <Popover.Root open={open} onOpenChange={handleOpenChange}>
       <Popover.Trigger>
         <Button
+          intent="secondary"
           type="button"
-          variant="outline"
-          color="gray"
-          size="2"
           title={selectedLabel ?? undefined}
           style={{
             width: '100%',
             minHeight: 32,
             justifyContent: 'space-between',
-            gap: 8,
-            cursor: 'pointer',
             fontWeight: 400,
-            borderRadius: 'var(--radius-2)',
           }}
         >
           <Text
@@ -942,27 +920,26 @@ function ConnectorFilterSelect({
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
-              color: selectedLabel ? 'var(--gray-12)' : 'var(--gray-11)',
+              color: selectedLabel ? 'var(--text-primary)' : 'var(--text-secondary)',
             }}
           >
             {selectedLabel ?? t('workspace.connectors.filters.selectFieldPlaceholder', { field: field.displayName })}
           </Text>
-          <MaterialIcon name="expand_more" size={16} color="var(--gray-11)" style={{ flexShrink: 0 }} />
+          <MaterialIcon name="expand_more" size={16} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
         </Button>
       </Popover.Trigger>
       <Popover.Content
         side="bottom"
         align="start"
         sideOffset={4}
-        style={{ padding: 0, minWidth: 280, maxWidth: 420, zIndex: 10001 }}
+        style={{ padding: 0, minWidth: 280, maxWidth: 420, zIndex: WORKSPACE_DRAWER_POPPER_Z_INDEX }}
         container={portalContainer ?? undefined}
       >
         <Box style={{ padding: 8 }}>
-          <TextField.Root
-            size="2"
+          <SearchField
             placeholder={t('workspace.connectors.filters.searchOptions')}
             value={query}
-            onChange={(e) => handleQueryChange(e.target.value)}
+            onChange={handleQueryChange}
             autoFocus
           />
         </Box>
@@ -977,19 +954,19 @@ function ConnectorFilterSelect({
           ) : visibleOptions.length === 0 && dyn.hasMore ? (
             // An empty list does not scroll, so the scroll handler can never ask for the pages still to come.
             <Flex direction="column" align="center" gap="2" style={{ padding: '8px 12px' }}>
-              <Text size="2" style={{ color: 'var(--slate-11)' }}>
+              <Text size="2" style={{ color: 'var(--text-secondary)' }}>
                 {t('filterDropdown.nothingYet')}
               </Text>
               {dyn.loadingMore ? (
                 <Spinner size={12} />
               ) : (
-                <Button size="1" variant="soft" className="touch-hit" onClick={dyn.loadMore}>
+                <Button intent="secondary" size="sm" type="button" onClick={dyn.loadMore}>
                   {t('filterDropdown.loadMore')}
                 </Button>
               )}
             </Flex>
           ) : visibleOptions.length === 0 ? (
-            <Text size="2" style={{ color: 'var(--slate-11)', display: 'block', padding: '8px 12px' }}>
+            <Text size="2" style={{ color: 'var(--text-secondary)', display: 'block', padding: '8px 12px' }}>
               {dyn.emptyMessage ?? t('workspace.connectors.filters.noResults')}
             </Text>
           ) : (
@@ -1001,17 +978,12 @@ function ConnectorFilterSelect({
                   role="option"
                   aria-selected={isSelected}
                   onClick={() => pick(opt)}
-                  onMouseEnter={(e) => {
-                    if (!isSelected) e.currentTarget.style.backgroundColor = 'var(--gray-3)';
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.backgroundColor = isSelected ? 'var(--accent-3)' : 'transparent';
-                  }}
+                  className="hover-fill"
                   style={{
                     padding: '8px 12px',
                     cursor: 'pointer',
                     borderRadius: 'var(--radius-1)',
-                    backgroundColor: isSelected ? 'var(--accent-3)' : 'transparent',
+                    backgroundColor: isSelected ? 'var(--row-selected)' : 'transparent',
                   }}
                 >
                   <Flex align="center" gap="2">
@@ -1024,7 +996,7 @@ function ConnectorFilterSelect({
                     <Text
                       size="2"
                       style={{
-                        color: isSelected ? 'var(--accent-11)' : 'var(--gray-12)',
+                        color: isSelected ? 'var(--accent-11)' : 'var(--text-primary)',
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
                         whiteSpace: 'nowrap',
@@ -1040,14 +1012,14 @@ function ConnectorFilterSelect({
           {dyn.loadingMore ? (
             <Flex align="center" justify="center" gap="2" style={{ padding: 8 }}>
               <Spinner size={12} />
-              <Text size="1" style={{ color: 'var(--slate-11)' }}>
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                 {t('workspace.connectors.filters.loadingMore')}
               </Text>
             </Flex>
           ) : !dyn.initialLoading && visibleOptions.length > 0 && dyn.hasMore ? (
             // Always offered while more remain: a list too short to scroll never fires the scroll handler.
             <Flex justify="center" style={{ padding: 8 }}>
-              <Button size="1" variant="soft" className="touch-hit" onClick={dyn.loadMore}>
+              <Button intent="secondary" size="sm" type="button" onClick={dyn.loadMore}>
                 {t('filterDropdown.loadMore')}
               </Button>
             </Flex>
@@ -1075,7 +1047,7 @@ const FOLDER_PATHS_FIELD = 'folder_paths';
 function FolderPatternHelp({ field }: { field: FilterSchemaField }) {
   const { t } = useTranslation();
   if (field.name !== FOLDER_PATHS_FIELD || !field.folderWildcards) return null;
-  const muted = { color: 'var(--gray-11)', lineHeight: 1.55 };
+  const muted = { color: 'var(--text-secondary)', lineHeight: 1.55 };
   return (
     <Flex direction="column" gap="1" data-testid="folder-pattern-help">
       <Text size="1" style={muted}>
@@ -1168,7 +1140,7 @@ function ConnectorFilterTagInput({
         error={error}
       />
       {fileTypeHint && !error ? (
-        <Text size="1" style={{ color: 'var(--gray-11)' }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
           {t('workspace.connectors.filters.folderPaths.notFiles')}
         </Text>
       ) : null}
@@ -1213,59 +1185,40 @@ function ManualIndexingSection({
 
   return (
     <Box
-      className={readOnly ? undefined : 'filter-card-hover'}
+      className={readOnly ? 'card' : 'card filter-card-hover'}
+      data-padding="md"
+      data-surface="subtle"
       onClick={readOnly ? undefined : () => setChecked(!checked)}
       style={{
         cursor: readOnly ? undefined : 'pointer',
-        padding: 16,
-        backgroundColor: 'var(--olive-2)',
-        borderRadius: 'var(--radius-2)',
-        border: '1px solid var(--olive-3)',
       }}
     >
       <Flex align="start" justify="between" gap="4" wrap="wrap">
         <Flex direction="column" gap="2" style={{ flex: 1, minWidth: 0 }}>
           <Flex align="center" gap="2" wrap="wrap">
-            <Box
-              style={{
-                padding: 6,
-                borderRadius: 'var(--radius-2)',
-                background: 'var(--green-3)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                flexShrink: 0,
-              }}
-            >
-              <MaterialIcon name="tune" size={16} color="var(--green-11)" />
-            </Box>
+            <IconTile icon="tune" />
             <Flex align="center" gap="1" wrap="wrap" style={{ minWidth: 0 }}>
-              <Text id={`${toggleId}-label`} size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
+              <Text id={`${toggleId}-label`} size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
                 {field.displayName}
               </Text>
               <HelpTooltip content={t('workspace.connectors.filters.manualIndexingTooltip')}>
                 <IconButton
                   type="button"
-                  size="1"
-                  variant="ghost"
-                  color="gray"
                   aria-label={t('workspace.connectors.filters.manualIndexingInfo')}
                   onClick={(e) => e.stopPropagation()}
-                  style={{ cursor: 'help', flexShrink: 0, marginLeft: 'var(--space-1)' }}
-                >
-                  <MaterialIcon name="info" size={16} color="var(--gray-11)" />
-                </IconButton>
+                  icon="info"
+                  style={{ cursor: 'help' }}
+                />
               </HelpTooltip>
             </Flex>
           </Flex>
           {field.description ? (
-            <Text id={`${toggleId}-help`} size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
+            <Text id={`${toggleId}-help`} size="1" style={{ color: 'var(--text-secondary)', lineHeight: 1.55 }}>
               {field.description}
             </Text>
           ) : null}
         </Flex>
         <Switch
-          color="jade"
           size="2"
           aria-labelledby={`${toggleId}-label`}
           aria-describedby={field.description ? `${toggleId}-help` : undefined}
@@ -1418,10 +1371,10 @@ export function FiltersSection({ readOnly = false }: { readOnly?: boolean }) {
       <Flex direction="column" gap="5">
         {/* Indented to line up with the text inside the cards below */}
         <Flex direction="column" gap="1" style={{ padding: '0 17px' }}>
-          <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
+          <Text size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
             {t('workspace.connectors.filters.title')}
           </Text>
-          <Text size="1" style={{ color: 'var(--gray-11)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {t('workspace.connectors.filters.description')}
           </Text>
         </Flex>
@@ -1599,14 +1552,7 @@ function FilterCategoryBlock({
   }, [activeFieldNames, fields, section, values, t, lookedUpLabels]);
 
   const block = (
-    <Box
-      style={{
-        border: '1px solid var(--olive-3)',
-        borderRadius: 'var(--radius-2)',
-        padding: 16,
-        backgroundColor: 'var(--olive-2)',
-      }}
-    >
+    <Card surface="subtle">
       <Flex
         align="center"
         justify="between"
@@ -1617,7 +1563,7 @@ function FilterCategoryBlock({
           cursor: 'pointer',
           padding: '6px 8px',
           margin: expanded ? '-6px -8px 8px' : '-6px -8px -6px',
-          transition: 'margin 200ms ease, background-color 150ms ease',
+          transition: 'margin var(--motion-control) var(--motion-ease), background-color var(--motion-micro) var(--motion-ease)',
         }}
       >
         <Flex
@@ -1638,15 +1584,15 @@ function FilterCategoryBlock({
           <MaterialIcon
             name="expand_more"
             size={20}
-            color="var(--gray-11)"
-            style={{ flexShrink: 0, marginTop: 1, transition: 'transform 200ms ease', transform: expanded ? 'none' : 'rotate(-90deg)' }}
+            color="var(--text-secondary)"
+            style={{ flexShrink: 0, marginTop: 1, transition: 'transform var(--motion-control) var(--motion-ease)', transform: expanded ? 'none' : 'rotate(-90deg)' }}
           />
           <Flex direction="column" gap="1" style={{ flex: 1, minWidth: 0 }}>
-          <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
+          <Text size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
             {title}
           </Text>
           {description ? (
-            <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)', lineHeight: 1.55 }}>
               {description}
             </Text>
           ) : null}
@@ -1656,15 +1602,14 @@ function FilterCategoryBlock({
           <span onClick={(e) => e.stopPropagation()} style={{ display: 'inline-flex' }}>
           <DropdownMenu.Root>
             <DropdownMenu.Trigger>
-              <Button type="button" size="1" variant="soft" color="green" style={{ cursor: 'pointer' }}>
-                <MaterialIcon name="add" size={14} color="var(--green-11)" />
+              <Button intent="secondary" size="sm" icon="add" type="button">
                 {t('workspace.connectors.filters.add')}
               </Button>
             </DropdownMenu.Trigger>
             <DropdownMenu.Content
               size="1"
               variant="soft"
-              style={{ zIndex: 10001, minWidth: 220 }}
+              style={{ zIndex: WORKSPACE_DRAWER_POPPER_Z_INDEX, minWidth: 220 }}
               container={panelBodyPortal ?? undefined}
             >
               {availableToAdd.map((f) => (
@@ -1678,8 +1623,7 @@ function FilterCategoryBlock({
         ) : null}
       </Flex>
 
-      <div id={bodyId} style={{ display: 'grid', gridTemplateRows: expanded ? '1fr' : '0fr', transition: 'grid-template-rows 220ms ease' }}>
-      <div style={{ overflow: expanded ? 'visible' : 'hidden', minHeight: 0, visibility: expanded ? 'visible' : 'hidden', transition: expanded ? 'none' : 'visibility 0s 220ms' }}>
+      <Fold id={bodyId} open={expanded} keepMounted>
       {showConfiguredPreview ? (
         configuredPreviewItems.length > 0 ? (
           <Flex direction="column" gap="3" style={{ marginBottom: 14 }}>
@@ -1689,18 +1633,15 @@ function FilterCategoryBlock({
                   <Text
                     size="1"
                     weight="medium"
-                    style={{ color: 'var(--gray-11)', display: 'block', marginBottom: 8, lineHeight: 1.4 }}
+                    style={{ color: 'var(--text-secondary)', display: 'block', marginBottom: 8, lineHeight: 1.4 }}
                   >
                     {item.fieldLabel} · {item.operatorLabel}
                   </Text>
                   <Flex wrap="wrap" gap="2" align="start">
                     {item.valueLabels.map((text, idx) => (
                       <Badge
+                        tone="success"
                         key={`${item.name}-${idx}`}
-                        size="1"
-                        color="green"
-                        variant="soft"
-                        radius="full"
                         title={text}
                         style={{
                           whiteSpace: 'normal',
@@ -1719,11 +1660,8 @@ function FilterCategoryBlock({
                 </Box>
               ) : (
                 <Badge
+                  tone="success"
                   key={item.name}
-                  size="1"
-                  color="green"
-                  variant="soft"
-                  radius="full"
                   title={item.chipLine}
                   style={{
                     width: 'fit-content',
@@ -1761,10 +1699,6 @@ function FilterCategoryBlock({
           {unsetFallbackFields.map((field) => (
             <Flex key={field.name} direction="column" gap="1">
               <Badge
-                size="1"
-                color="gray"
-                variant="soft"
-                radius="full"
                 style={{
                   width: 'fit-content',
                   maxWidth: '100%',
@@ -1782,7 +1716,7 @@ function FilterCategoryBlock({
                 })}
               </Badge>
               {field.description ? (
-                <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)', lineHeight: 1.55 }}>
                   {field.description}
                 </Text>
               ) : null}
@@ -1807,7 +1741,7 @@ function FilterCategoryBlock({
               gap: 'var(--space-4)',
               opacity: rowsDisabled ? 0.5 : 1,
               pointerEvents: rowsDisabled ? 'none' : undefined,
-              transition: 'opacity 150ms ease',
+              transition: 'opacity var(--motion-micro) var(--motion-ease)',
             }}
           >
             {activeFieldNames.map((name) => {
@@ -1830,9 +1764,8 @@ function FilterCategoryBlock({
           </fieldset>
         )}
       </Flex>
-      </div>
-      </div>
-    </Box>
+      </Fold>
+    </Card>
   );
 
   return <LookedUpLabelsContext.Provider value={reportLookedUpLabels}>{block}</LookedUpLabelsContext.Provider>;
@@ -1902,33 +1835,23 @@ function FilterFieldRow({
     });
   };
 
-  const cardShell: React.CSSProperties = {
-    padding: 14,
-    borderRadius: 'var(--radius-2)',
-    border: '1px solid var(--olive-3)',
-    backgroundColor: 'var(--color-surface)',
-    width: '100%',
-    boxSizing: 'border-box',
-  };
-
   if (selectField) {
     return (
-      <Box style={cardShell}>
+      <Card padding="sm">
         <Flex direction="column" gap="3">
           <Flex align="center" justify="between" gap="2" wrap="wrap">
-            <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+            <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
               {field.displayName}
               {field.required && <Text color="red" size="2"> *</Text>}
             </Text>
             {allowClear ? (
-              <Button type="button" size="1" variant="ghost" color="gray" onClick={onClear} style={{ cursor: 'pointer' }}>
-                <MaterialIcon name="close" size={14} color="var(--gray-11)" />
+              <Button intent="quiet" size="sm" icon="close" type="button" onClick={onClear}>
                 {t('common.clear')}
               </Button>
             ) : null}
           </Flex>
           {field.description ? (
-            <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)', lineHeight: 1.55 }}>
               {field.description}
             </Text>
           ) : null}
@@ -1944,7 +1867,7 @@ function FilterFieldRow({
             optionExcludeContextGroupPaths={projectOptionsScope?.exclude}
           />
         </Flex>
-      </Box>
+      </Card>
     );
   }
 
@@ -1952,8 +1875,10 @@ function FilterFieldRow({
     const checked = row.value === true || row.value === 'true';
     return (
       <Box
-        className="filter-card-hover"
-        style={{ ...cardShell, cursor: 'pointer' }}
+        className="card filter-card-hover"
+        data-padding="sm"
+        data-surface="raised"
+        style={{ cursor: 'pointer' }}
         onClick={() =>
           commit({ ...row, operator: defaultFilterOperator(field), value: !checked })
         }
@@ -1974,11 +1899,11 @@ function FilterFieldRow({
             style={{ flexShrink: 0, cursor: 'pointer', marginTop: 2 }}
           />
           <Flex direction="column" gap="1" style={{ flex: 1, minWidth: 0 }}>
-            <Text id={`${toggleId}-label`} size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+            <Text id={`${toggleId}-label`} size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
               {field.displayName}
             </Text>
             {field.description ? (
-              <Text id={`${toggleId}-help`} size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
+              <Text id={`${toggleId}-help`} size="1" style={{ color: 'var(--text-secondary)', lineHeight: 1.55 }}>
                 {field.description}
               </Text>
             ) : null}
@@ -1989,21 +1914,20 @@ function FilterFieldRow({
   }
 
   return (
-    <Box style={cardShell}>
+    <Card padding="sm">
       <Flex direction="column" gap="3">
         <Flex align="center" justify="between" gap="2" wrap="wrap">
-          <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+          <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
             {field.displayName}
           </Text>
           {allowClear ? (
-            <Button type="button" size="1" variant="ghost" color="gray" onClick={onClear} style={{ cursor: 'pointer' }}>
-              <MaterialIcon name="close" size={14} color="var(--gray-11)" />
+            <Button intent="quiet" size="sm" icon="close" type="button" onClick={onClear}>
               {t('common.clear')}
             </Button>
           ) : null}
         </Flex>
         {field.description ? (
-          <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)', lineHeight: 1.55 }}>
             {field.description}
           </Text>
         ) : null}
@@ -2030,7 +1954,7 @@ function FilterFieldRow({
               gap: 8,
             }}
           >
-            <Text size="1" weight="medium" style={{ color: 'var(--gray-11)' }}>
+            <Text size="1" weight="medium" style={{ color: 'var(--text-secondary)' }}>
               {t('workspace.connectors.filters.operator')}
             </Text>
             {operators.length > 0 ? (
@@ -2051,7 +1975,7 @@ function FilterFieldRow({
                 <Select.Trigger placeholder={t('workspace.connectors.filters.chooseOperator')} style={{ width: '100%', height: 32 }} />
                 <Select.Content
                   position="popper"
-                  style={{ zIndex: 10000 }}
+                  style={{ zIndex: WORKSPACE_DRAWER_POPPER_Z_INDEX }}
                   container={panelBodyPortal ?? undefined}
                 >
                   {operators.map((op) => (
@@ -2062,12 +1986,10 @@ function FilterFieldRow({
                 </Select.Content>
               </Select.Root>
             ) : (
-              <input
-                type="text"
+              <TextField.Root
                 value={row.operator}
                 onChange={(e) => commit({ ...row, operator: e.target.value })}
                 placeholder={t('workspace.connectors.filters.operator')}
-                style={inputLike}
               />
             )}
           </Box>
@@ -2082,7 +2004,7 @@ function FilterFieldRow({
               gap: 8,
             }}
           >
-            <Text size="1" weight="medium" style={{ color: 'var(--gray-11)' }}>
+            <Text size="1" weight="medium" style={{ color: 'var(--text-secondary)' }}>
               {listLike
                 ? field.displayName
                 : field.filterType === 'datetime'
@@ -2118,7 +2040,7 @@ function FilterFieldRow({
           </Box>
         </Box>
       </Flex>
-    </Box>
+    </Card>
   );
 }
 
@@ -2142,7 +2064,7 @@ function FilterValueEditor({
     const checked = value === true || value === 'true';
     return (
       <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-        <input type="checkbox" checked={checked} onChange={(e) => onValueChange(e.target.checked)} />
+        <Checkbox checked={checked} onCheckedChange={(v) => onValueChange(v === true)} />
         <Text size="2">{t('common.yes')}</Text>
       </label>
     );
@@ -2151,23 +2073,19 @@ function FilterValueEditor({
   if (ft === 'number') {
     return (
       <FormField label={t('workspace.connectors.filters.value')}>
-        {(control) => (
-          <input
-            {...control}
-            type="number"
-            value={value === undefined || value === null || value === '' ? '' : String(value)}
-            onChange={(e) => {
-              const raw = e.target.value;
-              if (raw === '') {
-                onValueChange(null);
-                return;
-              }
-              const n = parseFloat(raw);
-              onValueChange(Number.isNaN(n) ? null : n);
-            }}
-            style={inputLike}
-          />
-        )}
+        <LabeledTextField
+          type="number"
+          value={value === undefined || value === null || value === '' ? '' : String(value)}
+          onChange={(e) => {
+            const raw = e.target.value;
+            if (raw === '') {
+              onValueChange(null);
+              return;
+            }
+            const n = parseFloat(raw);
+            onValueChange(Number.isNaN(n) ? null : n);
+          }}
+        />
       </FormField>
     );
   }
@@ -2229,15 +2147,10 @@ function FilterValueEditor({
 
   return (
     <FormField label={t('workspace.connectors.filters.value')}>
-      {(control) => (
-        <input
-          {...control}
-          type="text"
-          value={value === undefined || value === null ? '' : String(value)}
-          onChange={(e) => onValueChange(e.target.value)}
-          style={inputLike}
-        />
-      )}
+      <LabeledTextField
+        value={value === undefined || value === null ? '' : String(value)}
+        onChange={(e) => onValueChange(e.target.value)}
+      />
     </FormField>
   );
 }

@@ -2,14 +2,15 @@
 
 import React, { useRef, useState } from 'react';
 import { Box, Flex } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Notice } from '@/app/components/ui/notice';
 import { useTranslation } from 'react-i18next';
-import { LoadingButton } from '@/app/components/ui/loading-button';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { validatePassword } from '@/lib/utils/validators';
 import type { JwtUser } from '@/lib/utils/auth-helpers';
 import AuthTitleSection from '../components/auth-title-section';
 import UserBadge from '../components/user-badge';
-import { PasswordField, ErrorBanner } from './form-components';
+import { PasswordField } from './form-components';
 import { AuthApi } from '../api';
 import { toast } from '@/lib/store/toast-store';
 import { apiErrorStatus } from '@/lib/api/caught-api-error';
@@ -46,10 +47,7 @@ export interface ChangePasswordProps {
 /**
  * ChangePassword — reset-password form.
  *
- * Composes: AuthTitleSection("Change Password") + UserBadge +
- * two PasswordField instances + ErrorBanner + Save button.
- *
- * Matches Figma node 5005-5571.
+ * AuthTitleSection, UserBadge and two PasswordFields.
  */
 export default function ChangePassword({
   token,
@@ -126,7 +124,7 @@ export default function ChangePassword({
   };
 
   return (
-    <Box style={{ width: '100%', maxWidth: '440px', position: 'relative' }}>
+    <Box style={{ width: '100%', position: 'relative' }}>
       {/* ── User badge (top-right) ─────────────────────────────── */}
       {user && (user.email || user.name) && (
         <Box
@@ -175,7 +173,7 @@ export default function ChangePassword({
             label={t('resetPassword.form.newPasswordLabel')}
             placeholder={t('resetPassword.form.newPasswordPlaceholder')}
             error={newPwError}
-            hint={newPwError ? undefined : t('validation.password.rules')}
+            hint={t('validation.password.rules')}
             autoComplete="new-password"
             autoFocus
             disabled={disabled}
@@ -202,18 +200,18 @@ export default function ChangePassword({
             id="confirm-password"
           />
 
-          {serverError && <ErrorBanner message={serverError} />}
+          {serverError && <Notice tone="danger" role="alert">{serverError}</Notice>}
 
-          <LoadingButton
+          <Button
+            size="lg"
             type="submit"
-            size="3"
             disabled={disabled || !newPassword || !confirmPassword}
             loading={loading}
             loadingLabel={t('action.saving')}
-            style={{ width: '100%', fontWeight: 500 }}
+            style={{ width: '100%' }}
           >
             {t('action.save')}
-          </LoadingButton>
+          </Button>
         </Flex>
       </form>
     </Box>

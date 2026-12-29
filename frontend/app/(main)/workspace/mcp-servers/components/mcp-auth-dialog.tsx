@@ -2,10 +2,11 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Dialog, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Button } from '@/app/components/ui/button';
 import { toast } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
-import { LoadingButton } from '@/app/components/ui/loading-button';
 import { FormField } from '../../components';
 import { McpServersApi } from '../api';
 import {
@@ -86,99 +87,86 @@ export function McpAuthDialog({ instance, template, open, onOpenChange, onAuthen
   };
 
   return (
-    <Dialog.Root open={open} onOpenChange={(v) => !isSaving && onOpenChange(v)}>
-      <Dialog.Content
-        style={{
-          maxWidth: '30rem',
-          padding: 'var(--space-5)',
-          borderRadius: 'var(--radius-5)',
-          border: '1px solid var(--olive-a3)',
-        }}
-      >
-        <Dialog.Title style={{ color: 'var(--slate-12)' }}>
-          {t('workspace.mcpServers.authDialog.title', { name: instance.name })}
-        </Dialog.Title>
-        <Dialog.Description size="2" style={{ color: 'var(--slate-11)', marginTop: 4 }}>
-          {t('workspace.mcpServers.authDialog.description')}
-        </Dialog.Description>
-
-        <Flex direction="column" gap="4" mt="4">
-          {isHeaderMode ? (
-            <FormField
-              label={t('workspace.mcpServers.form.headerValue', { headerName: instance.headerName || 'Authorization' })}
-              required
-            >
-              <SecretTextField
-                size="2"
-                value={headerValue}
-                onChange={(e) => setHeaderValue(e.target.value)}
-                autoFocus
-              />
-            </FormField>
-          ) : multiEnv ? (
-            envKeys.map((envKey, index) => {
-              const isRequired = requiredEnv.includes(envKey);
-              return (
-                <FormField
-                  key={envKey}
-                  label={envKey}
-                  required={isRequired}
-                  optional={!isRequired}
-                >
-                  <SecretTextField
-                    size="2"
-                    masked={isSecretFieldName(envKey)}
-                    value={envValues[envKey] ?? ''}
-                    onChange={(e) => setEnvValues((prev) => ({ ...prev, [envKey]: e.target.value }))}
-                    autoFocus={index === 0}
-                  />
-                </FormField>
-              );
-            })
-          ) : (
-            <FormField label={authHint?.label || t('workspace.mcpServers.form.apiToken')} required>
-              <SecretTextField
-                size="2"
-                value={apiToken}
-                onChange={(e) => setApiToken(e.target.value)}
-                placeholder={authHint?.placeholder ?? undefined}
-                autoFocus
-              />
-              {authHint?.helpText && (
-                <Text size="1" style={{ color: 'var(--gray-11)' }}>
-                  {authHint.helpText}
-                </Text>
-              )}
-            </FormField>
-          )}
-          {documentationUrl && (
-            <Text size="1">
-              <a href={documentationUrl} target="_blank" rel="noreferrer" style={{ color: 'var(--accent-11)' }}>
-                {t('workspace.mcpServers.authDialog.docsLink')}
-              </a>
-            </Text>
-          )}
-        </Flex>
-
-        <Flex justify="end" gap="2" mt="5">
-          <Dialog.Close>
-            <Button type="button" variant="outline" color="gray" size="2" disabled={isSaving}>
-              {t('common.cancel')}
-            </Button>
-          </Dialog.Close>
-          <LoadingButton
+    <AppDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      busy={isSaving}
+      title={t('workspace.mcpServers.authDialog.title', { name: instance.name })}
+      description={t('workspace.mcpServers.authDialog.description')}
+      footer={
+        <>
+          <Button intent="secondary" type="button" disabled={isSaving} onClick={() => onOpenChange(false)}>
+            {t('common.cancel')}
+          </Button>
+          <Button
             type="button"
-            variant="solid"
-            size="2"
             disabled={!isValid}
             loading={isSaving}
             loadingLabel={t('common.saving')}
             onClick={() => void handleSubmit()}
           >
             {t('common.save')}
-          </LoadingButton>
-        </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
+          </Button>
+        </>
+      }
+    >
+      <Flex direction="column" gap="4">
+        {isHeaderMode ? (
+          <FormField
+            label={t('workspace.mcpServers.form.headerValue', { headerName: instance.headerName || 'Authorization' })}
+            required
+          >
+            <SecretTextField
+              size="2"
+              value={headerValue}
+              onChange={(e) => setHeaderValue(e.target.value)}
+              autoFocus
+            />
+          </FormField>
+        ) : multiEnv ? (
+          envKeys.map((envKey, index) => {
+            const isRequired = requiredEnv.includes(envKey);
+            return (
+              <FormField
+                key={envKey}
+                label={envKey}
+                required={isRequired}
+                optional={!isRequired}
+              >
+                <SecretTextField
+                  size="2"
+                  masked={isSecretFieldName(envKey)}
+                  value={envValues[envKey] ?? ''}
+                  onChange={(e) => setEnvValues((prev) => ({ ...prev, [envKey]: e.target.value }))}
+                  autoFocus={index === 0}
+                />
+              </FormField>
+            );
+          })
+        ) : (
+          <FormField label={authHint?.label || t('workspace.mcpServers.form.apiToken')} required>
+            <SecretTextField
+              size="2"
+              value={apiToken}
+              onChange={(e) => setApiToken(e.target.value)}
+              placeholder={authHint?.placeholder ?? undefined}
+              autoFocus
+            />
+            {authHint?.helpText && (
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
+                {authHint.helpText}
+              </Text>
+            )}
+          </FormField>
+        )}
+        {documentationUrl && (
+          <Text size="1">
+            <a href={documentationUrl} target="_blank" rel="noreferrer" style={{ color: 'var(--accent-11)' }}>
+              {t('workspace.mcpServers.authDialog.docsLink')}
+            </a>
+          </Text>
+        )}
+      </Flex>
+    </AppDialog>
   );
 }

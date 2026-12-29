@@ -3,8 +3,8 @@
 import { useTranslation } from 'react-i18next';
 
 import { useRef, useCallback, useEffect, useLayoutEffect, useState } from 'react';
-import { Flex, Box, Dialog, IconButton, VisuallyHidden } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Flex, Box, Dialog, VisuallyHidden } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import {
   SIDEBAR_WIDTH,
   SIDEBAR_MIN_WIDTH,
@@ -139,8 +139,6 @@ export function SidebarBase({
     widthRef.current = sidebarWidth;
   }, [sidebarWidth]);
 
-  const [dragHandleHovered, setDragHandleHovered] = useState(false);
-
   // Scroll edge: whether the scroll area is off its top. Re-read whenever a scroll area mounts
   // (drawer reopened, back from a secondary panel), so a remounted list never starts with a stale line.
   const [isScrolled, setIsScrolled] = useState(false);
@@ -272,19 +270,12 @@ export function SidebarBase({
                 }}
               >
                 <IconButton
+                  size="md"
                   ref={closeButtonRef}
-                  className="touch-hit"
-                  variant="ghost"
-                  color="gray"
-                  size="2"
+                  icon="left_panel_close"
                   onClick={onMobileClose}
-                  // The 32px box it had, kept explicit: the ghost button sizes to its glyph, and the panel glyph is smaller.
-                  style={{ margin: 0, width: 'var(--space-6)', height: 'var(--space-6)', boxSizing: 'border-box' }}
                   aria-label={t('sidebar.close')}
-                >
-                  {/* The same panel glyph, size and colour as the desktop Hide sidebar control. */}
-                  <MaterialIcon name="left_panel_close" size={16} color="var(--text-secondary)" />
-                </IconButton>
+                />
               </Box>
             )}
           </Box>
@@ -390,8 +381,8 @@ export function SidebarBase({
       style={{
         width: `${sidebarWidth}px`,
         height: '100%',
-        backgroundColor: 'var(--olive-1)',
-        borderRight: '1px solid var(--olive-3)',
+        backgroundColor: 'var(--surface-raised)',
+        borderRight: '1px solid var(--border-subtle)',
         flexShrink: 0,
         fontFamily: 'Manrope, sans-serif',
         position: 'relative',
@@ -445,8 +436,7 @@ export function SidebarBase({
           slot (overflow: hidden) so anything past the border edge is unreachable. */}
       <Box
         onPointerDown={handlePointerDown}
-        onMouseEnter={() => setDragHandleHovered(true)}
-        onMouseLeave={() => setDragHandleHovered(false)}
+        className="hover-host"
         style={{
           position: 'absolute',
           top: 0,
@@ -455,19 +445,17 @@ export function SidebarBase({
           height: '100%',
           cursor: 'col-resize',
           touchAction: 'none',
-          zIndex: 20,
+          zIndex: 2,
         }}
       >
         <Box
+          className="hover-show"
           style={{
             position: 'absolute',
             top: 0,
             right: 0,
             width: 2,
             height: '100%',
-            borderRadius: 1,
-            transition: 'opacity 0.15s',
-            opacity: dragHandleHovered ? 1 : 0,
             backgroundColor: 'var(--olive-8)',
           }}
         />
@@ -494,11 +482,10 @@ export function SidebarBase({
         alignSelf: 'stretch',
         height: '100%',
         // Lift the whole cluster above the page while the floating panel is open
-        zIndex: secondaryPanel ? 30 : undefined,
+        zIndex: secondaryPanel ? 'var(--z-float)' : undefined,
       }}
     >
       <SidebarFocusStyle />
-      <style>{`.sidebar-drag-handle { opacity: 0; } *:hover > .sidebar-drag-handle { opacity: 1; }`}</style>
       {primarySidebar}
 
       {/* Click-outside backdrop — covers the entire viewport so clicking
@@ -530,7 +517,7 @@ export function SidebarBase({
             top: 0,
             left: `${sidebarWidth}px`,
             height: '100%',
-            zIndex: 10,
+            zIndex: 'var(--z-sticky)',
           }}
         >
           {secondaryPanel}

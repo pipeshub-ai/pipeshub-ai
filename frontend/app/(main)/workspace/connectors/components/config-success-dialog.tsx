@@ -2,7 +2,10 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Callout, Dialog, Flex } from '@radix-ui/themes';
+import { Flex } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Notice } from '@/app/components/ui/notice';
+import { Button } from '@/app/components/ui/button';
 
 // ========================================
 // Props
@@ -51,46 +54,39 @@ export function ConfigSuccessDialog({
 
   return (
     // Escape or a click outside means the same as "I'll do it later".
-    <Dialog.Root open={open} onOpenChange={(next) => !next && onDoLater()}>
-      <Dialog.Content
-        maxWidth="420px"
-        style={{ padding: 'var(--space-5)' }}
-        onCloseAutoFocus={focusPageHeading}
-      >
+    <AppDialog
+      open={open}
+      onOpenChange={(next) => !next && onDoLater()}
+      onCloseAutoFocus={focusPageHeading}
+      width="sm"
+      title={t('workspace.connectors.successDialog.title')}
+      description={
+        <>
+          {t('workspace.connectors.successDialog.description', { name: connectorName })}{' '}
+          {t('workspace.connectors.successDialog.descriptionSuffix')}
+        </>
+      }
+      footer={
+        <>
+          <Button intent="secondary" onClick={onDoLater}>
+            {t('workspace.connectors.successDialog.later')}
+          </Button>
+          <Button loading={isStarting} onClick={onStartSyncing}>
+            {t('workspace.connectors.successDialog.startSync')}
+          </Button>
+        </>
+      }
+    >
+      {(error || children) && (
         <Flex direction="column" gap="3">
-          <Dialog.Title style={{ color: 'var(--gray-12)', margin: 0 }}>
-            {t('workspace.connectors.successDialog.title')}
-          </Dialog.Title>
-
-          <Dialog.Description size="2" style={{ color: 'var(--gray-11)' }}>
-            {t('workspace.connectors.successDialog.description', { name: connectorName })}{' '}
-            {t('workspace.connectors.successDialog.descriptionSuffix')}
-          </Dialog.Description>
-
           {error && (
-            <Callout.Root color="red" size="1" role="alert">
-              <Callout.Text>{error}</Callout.Text>
-            </Callout.Root>
+            <Notice tone="danger" role="alert">
+              {error}
+            </Notice>
           )}
-
           {children}
-
-          <Flex align="center" gap="3" style={{ marginTop: 'var(--space-1)' }}>
-            <Button variant="outline" color="gray" size="2" onClick={onDoLater} style={{ cursor: 'pointer' }}>
-              {t('workspace.connectors.successDialog.later')}
-            </Button>
-            <Button
-              variant="solid"
-              size="2"
-              loading={isStarting}
-              onClick={onStartSyncing}
-              style={{ cursor: 'pointer' }}
-            >
-              {t('workspace.connectors.successDialog.startSync')}
-            </Button>
-          </Flex>
         </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
+      )}
+    </AppDialog>
   );
 }

@@ -2,8 +2,7 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Text } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Button } from '@/app/components/ui/button';
 import type { BuilderCatalogPaging } from '../hooks/use-agent-builder-data';
 
 /**
@@ -41,11 +40,13 @@ export function PaletteShowMore({
   const busy = fetchNext && paging?.loadingMore === true;
 
   return (
-    <button
+    <Button
+      intent="link"
+      size="sm"
       type="button"
+      icon={expanded && !hasMore ? 'expand_less' : 'expand_more'}
       aria-expanded={expanded}
-      aria-busy={busy}
-      disabled={busy}
+      loading={busy}
       onClick={() => {
         if (fetchNext) {
           onToggle(true);
@@ -54,26 +55,9 @@ export function PaletteShowMore({
           onToggle(!expanded);
         }
       }}
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        width: '100%',
-        gap: 4,
-        padding: '6px 8px',
-        cursor: busy ? 'progress' : 'pointer',
-        userSelect: 'none',
-        borderRadius: 'var(--radius-1)',
-        border: 'none',
-        background: 'none',
-        fontFamily: 'inherit',
-      }}
-      onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.backgroundColor = 'var(--olive-a3)'; }}
-      onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.backgroundColor = 'transparent'; }}
+      style={{ alignSelf: 'flex-start', margin: 'var(--space-1) var(--space-2)' }}
     >
-      <MaterialIcon name={expanded && !hasMore ? 'expand_less' : 'expand_more'} size={16} color="var(--accent-11)" />
-      <Text size="1" weight="medium" style={{ color: 'var(--accent-11)' }}>
-        {label}
-      </Text>
-    </button>
+      {label}
+    </Button>
   );
 }

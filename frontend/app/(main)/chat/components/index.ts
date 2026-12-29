@@ -5,7 +5,6 @@ export {
   ChatInputExpansionPanel,
   ConnectorsCollectionsPanel,
   CollectionsTab,
-  CollectionRow,
 } from './chat-panel';
 
 // Message area (response display, tabs, citations)

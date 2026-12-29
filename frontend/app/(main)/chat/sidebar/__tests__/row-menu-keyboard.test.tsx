@@ -100,8 +100,8 @@ describe('a chat row menu from the keyboard', () => {
       renderInTheme(<ChatRow onArchive={onArchive} />);
       const trigger = menuButton();
       expect(isShown()).toBe(true);
-      // `touch-hit` grows the tap area to 44 px on a coarse pointer.
-      expect(trigger!.classList.contains('touch-hit')).toBe(true);
+      // design-system.css grows every kit button's tap area to 44 px on a coarse pointer.
+      expect(trigger!.classList.contains('rt-BaseButton')).toBe(true);
       fireEvent.keyDown(trigger!, { key: 'Enter' });
       fireEvent.click(await screen.findByRole('menuitem', { name: 'Archive' }));
       expect(onArchive).toHaveBeenCalledTimes(1);
