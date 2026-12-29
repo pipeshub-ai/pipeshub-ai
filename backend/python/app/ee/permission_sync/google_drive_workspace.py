@@ -1986,10 +1986,11 @@ class GoogleDriveWorkspacePermissionsMixin:
             except ReindexSuperseded:
                 raise
             except Exception:
-                for email in keep:
-                    if email != owed_to:  # already listed, with its failed runs
-                        await self._park_holder_recheck(
-                            record.external_record_id, f"{OWED_GRANT}0{OWED_GRANT}{email}", changed_drive=True)
+                # One write for all of them. ``owed_to`` is listed already, with its failed runs.
+                if owed := {
+                    f"{record.external_record_id}:{OWED_GRANT}0{OWED_GRANT}{email}:moved" for email in keep if email != owed_to
+                }:
+                    await self._change_owed_checks(owed=owed)
                 raise
 
         async def drop_answered() -> None:

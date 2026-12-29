@@ -355,6 +355,35 @@ async def test_an_owed_grant_is_not_listed_twice_when_no_access_is_written_any_m
     assert ZOE in _people(ws, "f") and not _owed(ws)
 
 
+async def test_all_who_are_owed_a_grant_are_listed_in_one_write(drives: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Carol cannot open it. Dave and Zoe do, their grants can't be written, and only one write of the list succeeds."""
+    ws = drives  # noqa: F811
+    for email in (DAVE, ZOE):
+        ws.world.add_user(email)
+        ws.records.active_users.append(User(id=f"u-{email}", email=email, is_active=True))
+    ws.world.add_group(TEAM, [CAROL, DAVE, ZOE])
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[{"type": "group", "role": "reader", "emailAddress": TEAM}])
+    await ws.sync()
+    ws.world.files["f"].perms[:] = [reader(DAVE), reader(ZOE)]
+    change, writes = ws.connector._change_owed_checks, []
+
+    async def once(**kwargs: object) -> None:
+        writes.append(kwargs)
+        if len(writes) > 1:
+            raise RuntimeError("database unavailable")
+        await change(**kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(ws.records, "add_permission_to_record", AsyncMock(side_effect=RuntimeError("database unavailable")))
+        patched.setattr(ws.connector, "_change_owed_checks", once)
+        await ws.connector._settle_moved_item(ws.records.records["f"])
+    assert not _groups(ws, "f") and not {CAROL, DAVE, ZOE} & _people(ws, "f")
+    assert _owed(ws) == [f"f:=0={DAVE}:moved", f"f:=0={ZOE}:moved"]
+
+    await ws.sync()
+    assert {DAVE, ZOE} <= _people(ws, "f") and CAROL not in _people(ws, "f") and not _owed(ws)
+
+
 @pytest.mark.parametrize("answer", ["opens it", "in the trash", "cannot open it", "refused", "no answer", "switched off"])
 async def test_an_owed_grant_is_given_only_when_drive_says_the_person_opens_the_item(
     drives: Workspace, monkeypatch: pytest.MonkeyPatch, answer: str,
