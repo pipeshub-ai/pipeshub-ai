@@ -4391,6 +4391,7 @@ class TestReplacedFileChecksum:
             "createdAtTimestamp": 1, "updatedAtTimestamp": 1, "md5Checksum": "of-the-old-bytes",
         }))
         graph.get_document = AsyncMock(return_value={"recordName": "n"})
+        graph.get_records_people_summary = AsyncMock(return_value={})
         processor = AsyncMock()
         svc = KnowledgeBaseService(MagicMock(), graph, MagicMock(), processor_for_kb=AsyncMock(return_value=processor))
         svc._record_edit_context = AsyncMock(return_value=({"kb_id": "kb"}, None))
@@ -4409,6 +4410,7 @@ class TestPushedRecordFileReplace:
         graph = AsyncMock()
         graph.get_file_record_by_id = AsyncMock(return_value=MagicMock(external_revision_id=revision, source_timestamp_origin="UPLOAD"))
         graph.get_document = AsyncMock(return_value={"recordName": "n"})
+        graph.get_records_people_summary = AsyncMock(return_value={})
         processor = AsyncMock()
         svc = KnowledgeBaseService(MagicMock(), graph, MagicMock(), processor_for_kb=AsyncMock(return_value=processor))
         svc._record_edit_context = AsyncMock(return_value=({"kb_id": "kb"}, None))
@@ -4436,19 +4438,29 @@ class TestPushedRecordFileReplace:
 class TestKeepCreator:
     @pytest.mark.asyncio
     async def test_a_reloaded_record_is_named_after_its_existing_creator(self, service) -> None:
-        service.graph_provider.get_record_people = AsyncMock(
-            return_value=[{"id": "u1", "name": "Ann", "email": "ann@acme.com"}],
+        service.graph_provider.get_records_people_summary = AsyncMock(
+            return_value={"r1": {"author": {"id": "u1", "collection": "users", "name": "Ann"}, "lastModifiedBy": None}},
         )
+        # Listed first and with an email, but not the creator: an outsider the record also names.
+        service.graph_provider.get_record_people = AsyncMock(return_value=[
+            {"id": "a0", "name": "Out", "email": "out@x.io"}, {"id": "u1", "name": "Ann", "email": "ann@acme.com"},
+        ])
         record = MagicMock(id="r1", org_id="org1", created_by=None)
 
         assert await service._keep_creator(record) is record
 
         assert record.created_by == SourcePerson(email="ann@acme.com", display_name="Ann")
         service.graph_provider.get_record_people.assert_awaited_once_with("r1", "org1")
+        service.graph_provider.get_records_people_summary.assert_awaited_once_with(
+            ["r1"], "org1", author_edges=["CREATED_BY"], modifier_edges=[], name_from_email=True,
+        )
 
     @pytest.mark.asyncio
     async def test_a_record_with_no_creator_stays_without_one(self, service) -> None:
-        service.graph_provider.get_record_people = AsyncMock(return_value=[])
+        service.graph_provider.get_records_people_summary = AsyncMock(return_value={})
+        service.graph_provider.get_record_people = AsyncMock(
+            return_value=[{"id": "a0", "name": "Out", "email": "out@x.io"}],
+        )
         record = MagicMock(id="r1", org_id="org1", created_by=None)
 
         await service._keep_creator(record)

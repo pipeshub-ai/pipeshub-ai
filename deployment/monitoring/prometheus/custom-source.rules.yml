@@ -1,0 +1,63 @@
+# Alert rules for custom sources. The series are the operators' exporter's (PIPESHUB_METRICS_ENABLED, port 9091), the job of
+# indexing.scrape.yml. Thresholds are starting values. What to do for each: docs/custom-source-operations.md.
+groups:
+  - name: pipeshub-custom-sources
+    rules:
+      - alert: CustomSourceItemNotIndexed
+        expr: max(pipeshub_custom_source_oldest_not_indexed_seconds) > 86400
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: An item of a custom source has not been indexed for a day
+          description: >-
+            The oldest one waits {{ $value | humanizeDuration }}. The log line custom_source.backlog names the source.
+            See docs/custom-source-operations.md, "An item is not indexed".
+      - alert: CustomSourceExpiredRowsNotRemoved
+        expr: max(pipeshub_custom_source_oldest_expired_row_seconds) > 172800
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: Expired rows of a custom source are not removed
+          description: >-
+            The oldest one is {{ $value | humanizeDuration }} past its date: the janitor task customSourceCleanup is not
+            finishing. See docs/custom-source-operations.md, "Expired rows are not removed".
+      - alert: CustomSourceCloseFailed
+        expr: sum(increase(pipeshub_custom_source_close_failed_total[15m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: A custom source that has to be closed could not be closed properly
+          description: >-
+            It may still be open to readers. The log line
+            custom_source.close_failed names it. See docs/custom-source-operations.md, "A source is closed without a reason".
+      - alert: CustomSourceClosedWithoutReason
+        expr: max(pipeshub_custom_source_closed_without_reason) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: A custom source is closed to everybody and its reason is not stored
+          description: >-
+            {{ $value }} in all. The log line custom_source.closed_without_reason names each. See
+            docs/custom-source-operations.md, "A source is closed without a reason".
+      - alert: ChangeLogHeadStuck
+        expr: max(pipeshub_change_log_head_age_seconds) > 1800
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: The same change has been at the head of the PostgreSQL change log for half an hour
+          description: >-
+            It has not moved for {{ $value | humanizeDuration }}, so later changes may not be projected. See
+            docs/custom-source-operations.md, "The change log does not move".
+      - alert: SearchFilterRefused
+        expr: sum(increase(pipeshub_search_filter_refused_total[15m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: A search was refused because its filter listed too much
+          description: >-
+            A person got no results because the list of what they may read is longer than the search index takes. See
+            docs/custom-source-operations.md, "A search filter is refused".

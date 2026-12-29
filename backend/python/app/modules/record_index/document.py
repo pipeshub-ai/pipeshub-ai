@@ -149,7 +149,7 @@ def build_document(
         if definition is None:
             notes.unknown_attributes += 1
             continue
-        if definition.fails_closed:
+        if not definition.askable:
             notes.restricted_skipped += 1
             continue
         if definition.type is AttributeType.TEXT:

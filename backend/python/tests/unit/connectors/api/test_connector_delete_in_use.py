@@ -118,6 +118,13 @@ async def test_an_agent_shared_with_the_person_deleting_is_named(graph, monkeypa
         409, IN_USE + "agent 'Agent of-alice'. Remove it from the agent first.")
 
 
+async def test_a_team_connector_that_is_closed_for_now_counts_as_used(graph, monkeypatch) -> None:
+    """Its limit then lets nobody in, but it is lifted again: the agents that name it are not told apart meanwhile."""
+    graph.nodes["apps"]["team"].update(accessLimit="NONE", accessCheckPending=True)
+    _attach(graph, "team", "of-alice")
+    assert (await _delete(graph, "team", monkeypatch, user="u-carol", is_admin=True))[0] == 409
+
+
 @pytest.mark.parametrize("agent", ["sa", "sa-bound"])
 @pytest.mark.parametrize(("connector", "status"), [("personal", 202), ("limited", 202), ("everyone", 409), ("team", 409)])
 async def test_a_service_agent_holds_up_only_what_everyone_shares(graph, monkeypatch, agent: str, connector: str, status: int) -> None:

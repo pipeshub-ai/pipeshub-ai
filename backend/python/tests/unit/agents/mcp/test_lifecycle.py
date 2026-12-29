@@ -455,7 +455,9 @@ class TestDeletionEventsCleanUp:
         graph = MagicMock()
         graph.get_user_by_user_id = AsyncMock(return_value={"id": "user-key", "orgId": "org-1", "email": "alice@example.com"})
         graph.get_user_by_email = AsyncMock(return_value=MagicMock(id="user-key", user_id="u-alice"))
+        graph.get_document = AsyncMock(return_value={"_key": "user-key", "orgId": "org-1", "userId": "u-alice", "email": "alice@example.com"})
         graph.batch_upsert_nodes = AsyncMock()
+        graph.close_push_doors = AsyncMock(return_value=0)
         # The harness also hands a deleted user's skills on (SLASH1); none here.
         graph.get_nodes_by_filters = AsyncMock(return_value=[])
         container = MagicMock()

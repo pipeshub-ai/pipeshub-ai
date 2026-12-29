@@ -573,11 +573,11 @@ class EntityAccessMixin(PgBase):
                     WHERE p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'users' AND p.from_id = $2 AND p.to_coll = 'teams' AND p.doc->>'type' = 'USER'
                   UNION SELECT unnest($7::text[])
                   UNION SELECT l.id FROM graph.nodes l WHERE l.org_id = $1 AND l.coll = 'apps' AND __L_OF_ORG__ AND l.doc->>'accessLimit' = '__LIMIT_ORG__')
-                AND __A_OF_ORG__ AND (a.doc->>'accessLimit' IS NULL OR __LIMIT_ADMITS__)
+                AND __A_OF_ORG__ AND ((__UNLIMITED__) OR __LIMIT_ADMITS__)
                 AND ((cardinality($8::text[]) = 0 AND NOT coalesce((a.doc->>'isHidden')::boolean, false)) OR a.id = ANY($8::text[])) AND NOT a.id = ANY($9::text[]) AND __A_SERVED__ ORDER BY a.id""".replace(
                                       "__A_SERVED__", sql_app_served("a")).replace(       # only a connector the gate serves: hidden ones take no search slots
                                       "__LIMIT_ADMITS__", access_sql.limit_admits("a", "$1", "$10", "$2")).replace("__LIMIT_ORG__", AccessLimit.ORG.value).replace(    # limited: only whom the limit names; ORG, whatever edges exist
-                                      "__L_OF_ORG__", access_sql.app_of_org("l", "$3")).replace("__A_OF_ORG__", access_sql.app_of_org("a", "$3")),
+                                      "__L_OF_ORG__", access_sql.app_of_org("l", "$3")).replace("__UNLIMITED__", access_sql.app_unlimited("a", "$1", "$2")).replace("__A_OF_ORG__", access_sql.app_of_org("a", "$3")),
                                   org, uk, org_id, _KB, _RETIRED, list(TEAM_GRANT_ROLES), [cid for _, _, cid in principals if cid], want, skip, user_id)
             apps = [{"id": r["id"], **{k: _doc(r["doc"]).get(k) for k in ("name", "type", "permissionModel", "accessLimit")}} for r in rows]
             levels = [a["id"] for a in apps if (a["type"] or "") != _KB and not is_app_level(a)]

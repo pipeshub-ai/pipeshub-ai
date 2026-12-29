@@ -223,6 +223,8 @@ CLASSIFICATION: dict[str, str] = {
     "compare_and_set_nodes": _U,
     # a deletion log row of the provider's own fields: the scope and connector it is given, the store's time
     "log_scope_deletion": _I,
+    # sets and removes a property of its own in one statement: no field of the record is written
+    "lock_records": _I,
     # deletion log rows removed, not written
     "trim_deletion_log": _I, "purge_deletion_log": _I,
     "update_agent": _U, "update_agent_template": _U, "update_knowledge_base": _U,
@@ -251,6 +253,8 @@ CLASSIFICATION: dict[str, str] = {
     # ---- exempt
     "execute_query": "passthrough", "ensure_schema": "ddl", "ensure_record_group_walk_index": "ddl", "ensure_pipeline_schema": "ddl", "ensure_record_change_index": "ddl",
     "is_trash_walk_index_ready": "ddl",
+    # removes two fields, writes none
+    "close_push_doors": _I,
     # a property set and removed on existing edges: a lock, nothing kept
     "lock_external_app_memberships": _I,
     "lock_grant_apps": _I,

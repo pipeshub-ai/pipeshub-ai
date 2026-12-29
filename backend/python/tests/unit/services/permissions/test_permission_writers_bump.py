@@ -154,6 +154,7 @@ ACCESS_NODE_COLLECTIONS = ("GROUPS", "ROLES", "RECORD_GROUPS", "APPS", "TEAMS")
 SYNC = "connector writer: its sync end (`notify_connector_sync_completed`) or the permission hook (`_access_changed`) bumps"
 STORE = "pass-through wrapper of the data store: its callers are listed or bump"
 AGENT = "agent and skill edges, not records: no viewer scope reads them"
+SOURCE = "a push to a custom source: the writer drops the source's cached access (`drop_access`) after its transaction"
 # function -> why it may delete PERMISSION / USER_APP_RELATION edges, or edges in a collection the call does not name
 # with a literal, without bumping itself. An entry that no longer matches a flagged function fails the test.
 NO_BUMP = {
@@ -199,6 +200,14 @@ NO_BUMP = {
     "services/principal_lifecycle/user_handover.py::write": "the writes of `_give_back_team`, which bumps after the commit, and `give_back_item`",
     "services/principal_lifecycle/user_handover.py::give_back_item": "its callers bump once the items are back, or when one failed: `give_back_handover`, and `give_to_project_owner` of the operator command",
     "scripts/leftover_memberships.py::write": "an operator's removal of a leftover membership: `remove` bumps after the commit, and when it failed",
+    **{f"connectors/sources/custom_source/graph_writes.py::{f}": SOURCE for f in (
+        "_drop", "_put_links", "_put_people", "change_access", "cut_children", "put_item", "remove_nodes")},
+    "connectors/sources/custom_source/doors.py::_remove":
+        "grants of a node just closed or of a pen (nobody reads through them), or `_take_back`, which drops the source's cached access",
+    "connectors/sources/custom_source/doors.py::settle_pen": "`_drop_all` drops the cached access of every source it moved a grant of",
+    "connectors/sources/custom_source/doors.py::drop": "deletes a pen with no grant left: no account reads through a pen",
+    **{f"connectors/sources/custom_source/doors.py::{f}": "the user node of a removed account, with no grant left; process_event bumps after the purge"
+       for f in ("remove", "work")},
     # The harness's versioned agents (update_agent writes through the draft).
     "harness/knowledge/directory.py::_erase": (
         "publication edges of a container being deleted or an org being erased; no viewer scope reads publications "
@@ -326,6 +335,9 @@ CREATE_NO_BUMP = {
     "services/artifact_registry/versioning.py::create_from_existing_document": NEW_RECORD,
     "connectors/sources/localKB/handlers/kb_service.py::write_kb": HELPER,
     "ee/permission_sync/salesforce.py::write_permissions": SYNC,
+    "connectors/sources/custom_source/graph_writes.py::change_access": SOURCE,
+    **{f"connectors/sources/custom_source/doors.py::{f}": "`settle_pen` drops the cached access of every source it moved a grant of"
+       for f in ("page", "settle_pen")},
     **{f"connectors/core/base/data_processor/data_source_entities_processor.py::{f}": SYNC for f in (
         "_give_every_copy_all_stored_members", "_link_kb_record_to_app", "_write_permission_edges",
         "migrate_group_permissions_to_user", "upsert_permission_edge")},

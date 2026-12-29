@@ -346,3 +346,9 @@ def service_agent_caller() -> None:
 
 def add_service_agent_accounts(graph: object) -> None:
     """The service accounts ``NEW_SERVICE_AGENT`` names, in the in-memory graph of the agent route tests. Here it names none."""
+
+
+def unauthenticated_routes_of_this_build() -> dict[str, frozenset[str]]:
+    """Routes, by service module, that this build answers without a sign-in besides ``PUBLIC`` in
+    ``tests/unit/api/test_ingest_scope.py``. Each is listed by method and exact path."""
+    return {}

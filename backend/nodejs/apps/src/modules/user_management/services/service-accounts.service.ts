@@ -181,12 +181,7 @@ export class ServiceAccountsService {
         new ConflictError(`A service account named "${slug}" already exists`),
         'name_taken',
       );
-    const live = await getUserRepository().listServiceAccounts(orgId);
-    if (
-      live.some((a) => serviceAccountSlugFromEmail(a.email, orgId) === slug)
-    ) {
-      throw nameTaken();
-    }
+    if (await this.findByName(orgId, slug)) throw nameTaken();
 
     // The first address no stored record holds. A deleted account keeps its
     // own until it is purged, and is never brought back: whoever reuses its
@@ -250,6 +245,18 @@ export class ServiceAccountsService {
     });
 
     return toView(serviceAccount, orgId);
+  }
+
+  /** The org's live account of this name, at whichever of its addresses; `create` tells a taken name by it. */
+  async findByName(
+    orgId: string,
+    slug: string,
+  ): Promise<ServiceAccountView | null> {
+    const accounts = await getUserRepository().listServiceAccounts(orgId);
+    const found = accounts.find(
+      (a) => serviceAccountSlugFromEmail(a.email, orgId) === slug,
+    );
+    return found ? toView(found, orgId) : null;
   }
 
   async list(orgId: string): Promise<ServiceAccountView[]> {

@@ -20,6 +20,8 @@ const MOUNTS: Record<string, string> = {
     '/api/v1/userAccount',
   'configuration_manager/routes/cm_routes.ts#createConfigurationManagerRouter':
     '/api/v1/configurationManager',
+  'custom_source/credential.routes.ts#createCredentialRouter':
+    '/api/v1/connectors',
   'desktop_proxy/routes/desktop-proxy.routes.ts#createDesktopProxyRouter':
     '/api/v1/desktop',
   'enterprise_search/routes/es.routes.ts#createConversationalRouter':
@@ -27,6 +29,7 @@ const MOUNTS: Record<string, string> = {
   'enterprise_search/routes/es.routes.ts#createAgentConversationalRouter':
     '/api/v1/agents',
   'projects/routes/project.routes.ts#createProjectsRouter': '/api/v1/projects',
+  'storage/routes/ingest-uploads.routes.ts#addIngestUploadRoutes': '/api/v1/document',
   'storage/routes/storage.routes.ts#createStorageRouter': '/api/v1/document',
   'tokens_manager/routes/connectors.routes.ts#createConnectorRouter':
     '/api/v1/connectors',

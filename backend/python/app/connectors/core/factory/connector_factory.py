@@ -31,6 +31,7 @@ from app.connectors.core.sync.sync_runner import record_failed_start, run_sync_t
 from app.connectors.core.thread_pool import get_shared_connector_thread_pool
 from app.utils import error_class
 from app.utils.logging_fields import log_fields
+from app.connectors.sources.custom_source.connector import CustomSourceConnector
 from app.connectors.sources.local_repo.connector import LocalRepoConnector
 from app.connectors.sources.atlassian.confluence_cloud.connector import (
     ConfluenceConnector,
@@ -157,6 +158,7 @@ class ConnectorFactory:
         "cloudflarer2": CloudflareR2Connector,
         "gcs": GCSConnector,
         "kb": KnowledgeBaseConnector,
+        "customsource": CustomSourceConnector,
         "azureblob": AzureBlobConnector,
         "azurefiles": AzureFilesConnector,
         "postgresql": PostgreSQLConnector,

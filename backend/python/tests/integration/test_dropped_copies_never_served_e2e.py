@@ -508,7 +508,7 @@ async def test_a_page_dropped_before_it_waits_for_a_running_twin_is_not_complete
         assert isinstance(raised, RecordLeftCopy), raised
         await w.graph.update_node(f.copy_id, RECORDS, {"indexingStatus": "QUEUED"})
         await w.graph.update_node(f.twin_id, RECORDS, {"indexingStatus": "COMPLETED"})
-        assert await w.graph.update_queued_duplicates_status(f.twin_id, "COMPLETED", f.vrid) == 0
+        assert await w.graph.update_queued_duplicates_status(f.twin_id, "COMPLETED", f.vrid, run_md5=(await _doc(w, f.twin_id))["md5Checksum"]) == 0
         assert written == []
         await _hidden(w, f)
 
@@ -548,7 +548,7 @@ async def test_a_dropped_page_is_not_completed_by_its_twin(world: _World) -> Non
         f = w.copies()[0]
         await _drop(w, [f.copy_id], w.k2)
         await w.graph.update_node(f.copy_id, RECORDS, {"indexingStatus": ProgressStatus.QUEUED.value})
-        promoted = await w.graph.update_queued_duplicates_status(f.twin_id, "COMPLETED", f.vrid)
+        promoted = await w.graph.update_queued_duplicates_status(f.twin_id, "COMPLETED", f.vrid, run_md5=(await _doc(w, f.twin_id))["md5Checksum"])
         assert promoted == 0
         assert (await _doc(w, f.copy_id))["indexingStatus"] == ProgressStatus.QUEUED.value
         await _hidden(w, f)
@@ -561,6 +561,8 @@ async def test_a_dropped_page_over_the_page_limit_keeps_no_index(world: _World) 
 
     w = world
 
+    names_the_bytes = _handler(w)[0].event_processor.stored_copy_is_of
+
     async def has_points(_org: str, vrid: str) -> bool:
         return bool(await _points(w, vrid))
 
@@ -568,7 +570,8 @@ async def test_a_dropped_page_over_the_page_limit_keeps_no_index(world: _World) 
         doc = await _doc(w, record_id)
         return await _keep_eligible(SimpleNamespace(
             snapshot=doc, content_rev=doc.get("contentRev"), md5=doc.get("md5Checksum"), org_id=w.org_id, record_id=record_id,
-            host=SimpleNamespace(vrid_has_stored_content=has_points, vrid_has_points=has_points)))
+            host=SimpleNamespace(
+                vrid_has_stored_content=has_points, vrid_has_points=has_points, stored_copy_is_of=names_the_bytes)))
 
     with org_context.for_org(w.org_id, job="dropped-copies-it"):
         await _attach_and_promote(w)

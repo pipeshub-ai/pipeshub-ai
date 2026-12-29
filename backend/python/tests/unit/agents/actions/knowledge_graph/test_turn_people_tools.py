@@ -1581,6 +1581,7 @@ class TestIdsWithinScopeNarrowsAndDoesNotGrant:
 
     # Each caller and the access check it applies to what ids_within_scope returns.
     CALLERS = {
+        "app/agents/actions/knowledge_graph/ops/index_pending.py",  # RecordReadGate.decide_grants checks the reader
         "app/agents/actions/knowledge_graph/knowledge_graph.py",  # RecordResolver matches only what the reader may open
         "app/agents/actions/knowledge_graph/ops/listing.py",  # user-scoped hub listings
         "app/agents/actions/knowledge_graph/ops/scope.py",  # the read gate and hub node access check the reader

@@ -3,6 +3,7 @@ the copy in the parsed record, which the model reads, is shrunk."""
 
 import base64
 import io
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -10,6 +11,7 @@ from fastapi import HTTPException
 from PIL import Image
 
 from app.api.routes import chatbot
+from app.modules.transformers.blob_storage import BlobStorage
 
 
 def _png(width: int, height: int) -> bytes:
@@ -99,3 +101,45 @@ async def test_a_file_over_the_admins_upload_limit_is_a_413_that_names_the_limit
     assert refused.value.detail.startswith("wide.png is larger than the ")
     assert "MB upload limit. Make it smaller" in refused.value.detail
     blob_storage_cls.return_value.save_binary_to_storage.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_same_file_uploaded_twice_is_stored_twice_and_looks_for_no_duplicate() -> None:
+    png = _png(100, 80)
+    gp, stored = AsyncMock(), {}
+    gp.get_user_by_user_id = AsyncMock(return_value={"_key": "uk"})
+    blobs = object.__new__(BlobStorage)
+    blobs.logger = MagicMock()
+    blobs._build_hierarchical_storage_path = AsyncMock(return_value="path")
+
+    async def store(_org: str, _record: str, vrid: str, record: dict, **_: object) -> str:
+        stored[vrid] = record
+        return "path"
+
+    blobs._store_record_dict = store
+
+    async def index(ctx: object) -> None:
+        await blobs.apply(ctx)
+
+    refs = []
+    with patch("app.api.routes.chatbot.BlobStorage") as blob_storage_cls, patch(
+        "app.api.routes.chatbot.GraphDBTransformer", return_value=MagicMock(),
+    ), patch("app.api.routes.chatbot.SinkOrchestrator", return_value=SimpleNamespace(index=index)), patch(
+        "app.services.paid_cache.orphan.ensure_record_alive", AsyncMock(),
+    ):
+        blob_storage_cls.return_value.save_binary_to_storage = AsyncMock(return_value=("ext", None))
+        for _ in range(2):
+            req = MagicMock()
+            req.json = AsyncMock(return_value={"attachments": [{
+                "fileName": "same.png", "mimeType": "image/png", "size": len(png), "contentBase64": base64.b64encode(png).decode("ascii"),
+            }]})
+            req.state.user = {"orgId": "org-1", "userId": "user-1", "isServiceAccount": False}
+            req.app.container = MagicMock()
+            refs += (await chatbot.upload_chat_attachments(req, gp, AsyncMock()))["attachments"]
+
+    assert len({r["recordId"] for r in refs}) == 2
+    assert sorted(stored) == sorted(r["virtualRecordId"] for r in refs) and len(stored) == 2
+    for copy in stored.values():
+        assert copy["block_containers"]["blocks"][0]["data"]["uri"] == "data:image/png;base64," + base64.b64encode(png).decode()
+        assert "md5_hash" not in copy
+    gp.find_duplicate_records.assert_not_awaited()

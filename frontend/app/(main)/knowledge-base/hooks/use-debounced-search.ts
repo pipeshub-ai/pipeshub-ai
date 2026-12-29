@@ -8,7 +8,7 @@ import { useEffect, useState } from 'react';
  * Delays the update of the returned value until the input has stopped changing
  * for the specified delay period. Useful for reducing API calls during user typing.
  * - Empty string updates apply immediately so clears/resets do not wait for the delay.
- * - Values with less than 2 characters are treated as empty (API minimum requirement).
+ * - Values shorter than `minLength` (2 unless the API takes less) are treated as empty.
  *
  * @param value The search query to debounce
  * @param delay Delay in milliseconds (default: 300ms)
@@ -22,12 +22,12 @@ import { useEffect, useState } from 'react';
  *   fetchData(debouncedSearchQuery);
  * }, [debouncedSearchQuery]);
  */
-export function useDebouncedSearch(value: string, delay: number = 300): string {
+export function useDebouncedSearch(value: string, delay: number = 300, minLength: number = 2): string {
   const [debouncedValue, setDebouncedValue] = useState(value);
 
   useEffect(() => {
     // Clear immediately for empty or < 2 characters (API minimum requirement)
-    if (value === '' || value.length < 2) {
+    if (value === '' || value.length < minLength) {
       setDebouncedValue('');
       return;
     }
@@ -37,7 +37,7 @@ export function useDebouncedSearch(value: string, delay: number = 300): string {
     return () => {
       clearTimeout(timer);
     };
-  }, [value, delay]);
+  }, [value, delay, minLength]);
 
   return debouncedValue;
 }

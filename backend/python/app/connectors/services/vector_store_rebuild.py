@@ -19,6 +19,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.sync.sync_coordinator import get_coordinator
 from app.connectors.core.sync.task_manager import reindex_task_manager
 from app.exceptions.graph_db_exceptions import GraphQueryError
+from app.modules.indexing.copy_checksum import KEPT_BY_A_REBUILD
 from app.modules.indexing.record_diagnostics import REBUILD_CLAIM, WriteKind
 from app.modules.indexing.record_diagnostics import reference as run_reference
 from app.services.graph_db.common.record_visibility import is_searchable_record
@@ -52,6 +53,10 @@ PAGE_SIZE = 100
 DEFAULT_DELETE_WAIT_SECONDS = 600
 POLL_INTERVAL_SECONDS = 1.0
 APP_STATUS_DELETING = "DELETING"
+
+# Records a rebuild neither resets nor sends. IN_PROGRESS: its run writes its own points. EMPTY: the file has no text, so there is
+# nothing to rebuild, and what is left in storage is the text it had before.
+LEFT_OUT_OF_A_REBUILD = (ProgressStatus.IN_PROGRESS.value, ProgressStatus.EMPTY.value)
 
 # Gate scan bounds: enough to look past a run of folder records without turning
 # an admin request into a full table scan.
@@ -130,7 +135,7 @@ async def _reset_app(
     await graph_provider.reset_indexing_status_for_connector(
         connector_id,
         ProgressStatus.NOT_STARTED.value,
-        exclude_statuses=[ProgressStatus.IN_PROGRESS.value, ProgressStatus.AUTO_INDEX_OFF.value],
+        exclude_statuses=[*LEFT_OUT_OF_A_REBUILD, *KEPT_BY_A_REBUILD],
     )
 
 
@@ -555,7 +560,7 @@ async def start_vector_store_reindex(
     try:
         await processor.initialize(org_agnostic=True)
         page_size = _page_size()
-        exclude_statuses = [ProgressStatus.IN_PROGRESS.value]
+        exclude_statuses = list(LEFT_OUT_OF_A_REBUILD)
         seen_vrids: set[str] = set()
         failed_parked: list[str] = []
         for org_id, connector_id in apps:

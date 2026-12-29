@@ -57,7 +57,32 @@ KB_DELETE = {"localKB/handlers/kb_service.py": {"delete_connector_instance"}}
 # A push whose create committed after the knowledge base was marked DELETING removes that
 # record itself, because the cascade may have collected before it: the record belongs to a
 # knowledge base being hard-deleted (as KB_DELETE above), and nobody was ever shown it.
-KB_DELETE_COMPENSATION = {"localKB/push/service.py": ("_undo_create_in_deleted_kb", "delete_nodes_and_edges")}
+KB_DELETE_COMPENSATION = {"localKB/push/service.py": ("KbPushService._undo_create_in_deleted_kb", "delete_nodes_and_edges")}
+
+
+# A custom source does not use the trash: from it an item could come back with its old readers while the source's own
+# ledger says it is deleted. Each exemption is one call in one function, so a raw delete anywhere else still fails.
+CUSTOM_SOURCE_DELETES = {
+    # A deleted item goes for good, file and links with it; the way back is the source sending it again.
+    ("custom_source/writer.py", "Writer._delete_record"): "delete_single_record",
+    # Containers, groups and entries that never became a record: the trash holds none of these.
+    ("custom_source/graph_writes.py", "remove_nodes"): "delete_nodes_and_edges",
+    # Not a delete of the item: it changed type, so the old type's document goes and the record stays.
+    ("custom_source/graph_writes.py", "put_item"): "delete_nodes_and_edges",
+    # The stand-in for an address that waited for an account, once none of its grants is left. No content.
+    ("custom_source/doors.py", "Doors.settle_pen.drop"): "delete_nodes_and_edges",
+    # The user node of a person removed for good, once none of their grants is left. No content.
+    ("custom_source/doors.py", "Doors.remove.work"): "delete_nodes_and_edges",
+}
+
+EXEMPT = {
+    **{(module, function): call for module, (function, call) in KB_DELETE_COMPENSATION.items()},
+    **CUSTOM_SOURCE_DELETES,
+}
+
+
+def _approved(module: str) -> set[str]:
+    return {function for exempt, function in EXEMPT if exempt == module}
 
 
 def _called_names(module: ast.AST) -> set[str]:
@@ -78,19 +103,23 @@ def _called_names(module: ast.AST) -> set[str]:
 pytestmark = pytest.mark.timeout(120)
 
 
-def _raw_delete_references(tree: ast.AST, approved: str | None = None) -> set[str]:
-    """The raw hard deletes a module mentions outside the ``approved`` function.
+def _raw_delete_references(tree: ast.AST, approved: "set[str] | frozenset[str]" = frozenset()) -> set[str]:
+    """The raw hard deletes a module mentions outside the ``approved`` functions, each named from the module down
+    (``Class.method.inner``).
 
     A mention is a call through an attribute or a bare name, an import, an alias
     (``drop = graph.delete_nodes_and_edges``) or the name as a string (``getattr``), so a call
-    that goes round the attribute check is still seen. The approved function's body is left out.
+    that goes round the attribute check is still seen. An approved function's body is left out.
     """
     names: set[str] = set()
 
-    def visit(node: ast.AST) -> None:
+    def visit(node: ast.AST, within: str) -> None:
         for child in ast.iter_child_nodes(node):
-            if approved and isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and child.name == approved:
-                continue
+            inner = within
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                inner = f"{within}.{child.name}" if within else child.name
+                if inner in approved:
+                    continue
             if isinstance(child, ast.Attribute):
                 names.add(child.attr)
             elif isinstance(child, ast.Name):
@@ -99,9 +128,9 @@ def _raw_delete_references(tree: ast.AST, approved: str | None = None) -> set[st
                 names.add(child.name)
             elif isinstance(child, ast.Constant) and isinstance(child.value, str):
                 names.add(child.value)
-            visit(child)
+            visit(child, inner)
 
-    visit(tree)
+    visit(tree, "")
     return names & RAW_HARD_DELETES
 
 
@@ -112,7 +141,7 @@ def _scan_modules(files: "tuple[tuple[Path, str], ...]", root: Path) -> tuple[di
         module = path.relative_to(root).as_posix()
         parsed = ast.parse(text, filename=str(path))
         calls[module] = _called_names(parsed)
-        raw[module] = _raw_delete_references(parsed, KB_DELETE_COMPENSATION.get(module, (None, None))[0])
+        raw[module] = _raw_delete_references(parsed, _approved(module))
     return calls, raw
 
 
@@ -130,12 +159,40 @@ def _raw_deletes_by_module() -> dict[str, set[str]]:
     return _scan_sources()[1]
 
 
-def test_the_compensating_hard_delete_is_in_its_function() -> None:
-    for module, (function, call) in KB_DELETE_COMPENSATION.items():
+def _function(tree: ast.AST, dotted: str) -> ast.AST:
+    """The one function or class ``dotted`` names; a KB exemption gives the bare name of a method."""
+    found: list[ast.AST] = []
+
+    def visit(node: ast.AST, within: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            inner = within
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                inner = f"{within}.{child.name}" if within else child.name
+                if inner == dotted or inner.endswith(f".{dotted}"):
+                    found.append(child)
+            visit(child, inner)
+
+    visit(tree, "")
+    (only,) = found
+    return only
+
+
+def test_each_exempt_hard_delete_is_in_its_function() -> None:
+    for (module, function), call in EXEMPT.items():
         tree = ast.parse((SOURCES / module).read_text(encoding="utf-8"))
-        (fn,) = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == function]
-        # The exemption is the function's body, so it has to contain the call it exempts.
-        assert _raw_delete_references(fn) == {call}, (module, function)
+        # The exemption is the function's body, so it has to contain the call it exempts, and no other raw delete.
+        assert _raw_delete_references(_function(tree, function)) == {call}, (module, function)
+
+
+@pytest.mark.parametrize("module", sorted({module for module, _ in CUSTOM_SOURCE_DELETES}))
+def test_another_raw_delete_in_a_custom_source_module_is_still_found(module: str, tmp_path: Path) -> None:
+    planted = tmp_path / module
+    planted.parent.mkdir(parents=True)
+    text = (SOURCES / module).read_text(encoding="utf-8")
+    planted.write_text(text + "\n\nasync def another(tx):\n    await tx.delete_records_recursive([1])\n"
+                       "\n\nasync def drop(tx):\n    await tx.delete_record_by_key(1)\n", encoding="utf-8")
+    _, raw = _scan_modules(((planted, planted.read_text(encoding="utf-8")),), tmp_path)
+    assert raw[module] == {"delete_records_recursive", "delete_record_by_key"}
 
 
 def test_the_scan_for_raw_deletes_sees_every_way_to_call_one() -> None:
@@ -146,9 +203,9 @@ def test_the_scan_for_raw_deletes_sees_every_way_to_call_one() -> None:
         "async def other(g):\n    await getattr(g, 'delete_nodes_and_edges')([1])\n",
     ):
         tree = ast.parse(source + "async def approved(g):\n    await g.delete_nodes_and_edges([2])\n")
-        assert _raw_delete_references(tree, "approved") == {"delete_nodes_and_edges"}, source
+        assert _raw_delete_references(tree, {"approved"}) == {"delete_nodes_and_edges"}, source
     only_approved = ast.parse("async def approved(g):\n    await g.delete_nodes_and_edges([2])\n")
-    assert _raw_delete_references(only_approved, "approved") == set()
+    assert _raw_delete_references(only_approved, {"approved"}) == set()
 
 
 def test_the_scan_sees_the_connectors() -> None:

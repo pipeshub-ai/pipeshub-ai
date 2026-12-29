@@ -53,6 +53,19 @@ class ViewerScopeService:
         except TimeoutError:
             raise ViewerScopesUnavailable("timeout") from None
 
+    async def _cached(self, org_id: str, user_key: str, version: int) -> ViewerScopes | None:
+        """The entry, unless it holds a custom source and the person node no longer answers the door it was read under: a
+        change of account or a closed door makes it a miss without any bump. Nothing extra is read for an entry without one."""
+        assert self._cache is not None
+        hit = await self._cache.get(org_id, user_key, version)
+        if hit is None or not hit.door:
+            return hit
+        try:
+            now = await asyncio.wait_for(self._resolver.door(org_id, user_key), self._timeout)
+        except TimeoutError:
+            raise ViewerScopesUnavailable("timeout") from None
+        return hit if now == hit.door else None
+
     async def resolve_now(self, org_id: str, user_key: str) -> ViewerScopes:
         """Cache, else the graph; waits. Raises `ViewerScopesUnavailable`. Not for the serving path."""
         if self._cache is None:
@@ -61,7 +74,7 @@ class ViewerScopeService:
         if version is None:
             count("bypass")
             return await self._resolve(org_id, user_key, UNVERSIONED)
-        hit = await self._cache.get(org_id, user_key, version)
+        hit = await self._cached(org_id, user_key, version)
         if hit is not None:
             count("hit")
             return hit
@@ -78,7 +91,7 @@ class ViewerScopeService:
         if version is None:
             count("bypass")
             raise ViewerScopesUnavailable("bypass")  # nothing can be stored either: Redis is down or a bump is pending
-        hit = await self._cache.get(org_id, user_key, version)
+        hit = await self._cached(org_id, user_key, version)
         if hit is not None:
             count("hit")
             return hit

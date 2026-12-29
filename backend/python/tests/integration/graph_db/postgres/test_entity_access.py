@@ -629,6 +629,8 @@ async def test_the_index_candidate_is_found_in_any_org_under_a_system_scope(pg_p
 
 
 async def test_the_index_source_pages_a_scope_in_key_order(w: World) -> None:
+    from app.modules.retrieval.person_identity import non_members
+
     await w.nodes("records", rec("r1", recordName="one", **done(isDeleted=False)), rec("r2", recordName="two", isInternal=True), rec("r3", recordName="three"), rec("r4", connectorId="app2"))
     first = await w.p.page_entity_index_source("records", APP, None, 2)
     assert [r["_key"] for r in first] == ["r1", "r2"] and first[0]["name"] == "one" and first[0]["indexingStatus"] == "COMPLETED" and first[1]["isInternal"] is True
@@ -650,6 +652,10 @@ async def test_the_index_source_pages_a_scope_in_key_order(w: World) -> None:
     assert [r["_key"] for r in await w.p.page_entity_index_source("organizations", w.org, None, 10)] == ["e1"]
     await w.nodes("users", {"_key": "n1", "fullName": "  ", "email": "n1@x.io", "orgId": w.org}, {"_key": "n2", "fullName": "Ann", "email": "a@x.io", "orgId": w.org})
     assert {r["_key"]: r["name"] for r in await w.p.page_entity_index_source("users", w.org, None, 10) if r["_key"] in ("n1", "n2")} == {"n1": "n1@x.io", "n2": "Ann"}
+    # A person without a name is not listed by address, and only a member's node makes an id a member's.
+    await w.nodes("person", {"_key": "q1", "email": "q1@x.io", "orgId": w.org}, {"_key": "q2", "fullName": "Zed", "email": "z@x.io", "orgId": w.org})
+    assert {r["_key"]: r["name"] for r in await w.p.page_entity_index_source("person", w.org, None, 10)} == {"q1": None, "q2": "Zed"}
+    assert await non_members(w.p, w.org, ["q1", "n1"]) == {"q1"}
     with in_org("some-other-org"):
         assert await w.p.page_entity_index_source("records", APP, None, 5) == []
     for source in ("departments", "categories", "organizations", "users"):

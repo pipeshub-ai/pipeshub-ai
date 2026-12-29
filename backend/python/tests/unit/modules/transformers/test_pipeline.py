@@ -4,7 +4,7 @@ The pipeline validates and indexes a record, then hands the searchable record to
 stage runtime; classification is a pipeline stage and never runs inline.
 """
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -131,6 +131,23 @@ class TestApplyEmpty:
         fields = doc_extraction.graph_provider.update_node.await_args.args[2]
         assert fields["indexingStatus"] == ProgressStatus.EMPTY.value
         assert fields.get("reason", "missing") is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("connector", "bound"), [("CUSTOM SOURCE", {"externalRevisionId": "r1"}), ("DRIVE", {})])
+    async def test_an_empty_replacement_copy_is_committed_for_the_text_that_was_read(
+        self, pipeline, sink_orchestrator, connector: str, bound: dict[str, str]
+    ) -> None:
+        from app.modules.indexing import keep_old_copy
+
+        record = _make_record(blocks=[], block_groups=[], record_id="rec-1")
+        record.connector_name, record.external_revision_id = connector, "r1"
+        sink_orchestrator.swap.commit = AsyncMock(return_value=True)
+        sink_orchestrator.swap.finish = AsyncMock()
+        with patch.object(keep_old_copy, "current_swap", return_value=object()):
+            await pipeline.apply(_make_ctx(record))
+
+        conditions = sink_orchestrator.swap.commit.await_args.args[3]
+        assert {c.field: c.value for c in conditions} == bound
 
     @pytest.mark.asyncio
     async def test_empty_blocks_update_failure_logs_and_returns(

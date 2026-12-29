@@ -65,9 +65,10 @@ async def test_the_dedup_decision_hands_a_flip_back_instead_of_logging_it() -> N
 
     ep, graph = _make_multi_collection_event_processor()
     ep.sink_orchestrator = AsyncMock()
+    ep.processor.sink_orchestrator.blob_storage.get_record_from_storage = AsyncMock(return_value={"md5_hash": "abc"})
     ep.sink_orchestrator.sync_entities_for_duplicate = AsyncMock(side_effect=PrecisionFlip("the index holds fp32"))
     graph.find_duplicate_records.return_value = [{
-        "_key": "dup-1", "connectorName": "GOOGLE_DRIVE", "virtualRecordId": "vr-1",
+        "_key": "dup-1", "connectorName": "GOOGLE_DRIVE", "virtualRecordId": "vr-1", "md5Checksum": "abc",
         "indexingStatus": "COMPLETED", "extractionStatus": "COMPLETED",
     }]
     doc = {"_key": "r1", "orgId": "org-1", "connectorName": "GOOGLE_DRIVE", "md5Checksum": "abc", "recordType": "FILE", "sizeInBytes": 10}

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import cast
@@ -12,6 +13,7 @@ from app.utils.table_row_memory import hashed_block_data
 # The block types classification reads (DocumentExtraction._prepare_content).
 _TEXT_TYPES = frozenset({BlockType.TEXT, BlockType.TABLE_ROW, BlockType.CODE})
 _TABLE_GROUPS = frozenset({GroupType.TABLE, GroupType.SHEET})
+_SHA256_HEX = re.compile(r"[0-9a-fA-F]{64}")
 
 
 @dataclass(frozen=True)
@@ -26,6 +28,11 @@ class ContentFacts:
 def content_revision(content: bytes) -> str:
     """``contentRev``: identical source bytes are the same revision."""
     return hashlib.sha256(content).hexdigest()[:16]
+
+
+def content_revision_of_digest(sha256: object) -> str | None:
+    """``content_revision`` of the bytes with this SHA-256 (64 hex digits), None for anything else."""
+    return sha256[:16].lower() if isinstance(sha256, str) and _SHA256_HEX.fullmatch(sha256) else None
 
 
 def content_revision_of_file(path: str) -> str:

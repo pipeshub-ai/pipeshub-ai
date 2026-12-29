@@ -15,13 +15,37 @@ import pytest
 from app.core.db import DeadlockDetected
 from app.models.entities import FileRecord, RecordType
 from tests.integration.graph_db.stale_record_writes_contract import (
+    test_a_batch_and_a_delete_of_its_records_at_once_both_finish,  # noqa: F401
+    test_a_batch_that_meets_a_writer_holding_its_rows_in_the_other_order_keeps_its_write,  # noqa: F401
+    test_a_content_save_with_another_checksum_under_the_same_revision_is_new_content,  # noqa: F401
+    test_a_metadata_save_does_not_name_content_that_was_not_indexed,  # noqa: F401
+    test_a_metadata_save_stores_a_revision_that_brings_no_other_content,  # noqa: F401
+    test_a_permission_save_that_restores_the_links_keeps_the_stored_content_identity,  # noqa: F401
+    test_a_record_a_save_holds_as_present_is_not_deleted_under_it,  # noqa: F401
+    test_a_record_in_the_trash_that_is_sent_again_under_a_new_id_is_locked,  # noqa: F401
     test_a_record_read_before_a_replace_keeps_the_new_content_fields,  # noqa: F401 -- collected here
+    test_a_row_a_save_only_read_is_not_committed_over_a_change,  # noqa: F401
     test_a_row_read_for_a_save_cannot_be_changed_before_the_commit,  # noqa: F401
+    test_a_save_run_again_takes_what_is_stored_then_not_what_its_first_try_took,  # noqa: F401
     test_a_save_takes_nothing_from_the_row_of_another_org,  # noqa: F401
     test_a_save_that_cannot_keep_the_stored_content_fails_and_writes_nothing,  # noqa: F401
+    test_a_save_that_cannot_name_the_records_org_is_refused,  # noqa: F401
     test_a_save_that_loses_a_write_conflict_is_run_again,  # noqa: F401
+    test_a_save_with_no_org_bound_reads_under_its_processors_org,  # noqa: F401
+    test_a_save_works_in_the_default_mode_with_its_org_bound,  # noqa: F401
+    test_a_write_committed_after_the_first_read_of_a_save_is_kept,  # noqa: F401
+    test_an_item_moved_edited_and_reshared_keeps_its_content_identity_until_the_content_is_saved,  # noqa: F401
+    test_another_writers_change_is_never_lost_to_a_save,  # noqa: F401
+    test_no_call_to_storage_or_the_broker_is_made_while_a_move_holds_its_row_locks,  # noqa: F401
+    test_the_content_save_is_not_held_to_the_outcome_the_earlier_saves_carried,  # noqa: F401
+    test_the_earlier_saves_store_no_mark_of_content_where_none_is_stored_yet,  # noqa: F401
+    test_the_later_of_two_changes_to_the_same_thing_is_written,  # noqa: F401
+    test_the_row_lock_writes_nothing_and_takes_only_the_rows_of_the_org_given,  # noqa: F401
+    test_the_saved_access_lists_are_dropped_once_the_old_folder_no_longer_reaches_the_item,  # noqa: F401
+    test_two_changes_made_from_the_same_read_are_both_kept,  # noqa: F401
     world,
 )
+from tests.support.eventually import until
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -98,7 +122,37 @@ async def test_two_saves_of_the_same_records_in_opposite_order_both_commit(
         await holder.close()
 
 
-async def test_a_save_takes_as_many_statements_for_500_records_as_for_1(
+async def test_two_batch_updates_of_the_same_records_in_opposite_order_both_commit(
+    graph: PostgresGraphProvider, org_id: str,
+) -> None:
+    processor, record_id = await world(graph, org_id)
+    ids = sorted(r.id for r in await _files(graph, processor, record_id, 20))
+
+    holder = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        held = holder.transaction()
+        await held.start()
+        assert await holder.fetchval(
+            "SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = $2 FOR UPDATE", org_id, ids[10],
+        )
+        updates = [
+            asyncio.create_task(graph.batch_update_nodes([{"id": i, "orgId": org_id} for i in order], "records"))
+            for order in (ids, ids[::-1])
+        ]
+        watcher = await asyncpg.connect(os.environ["PG_ADMIN_URL"])  # inside a transaction the view does not change
+        try:
+            assert await until(lambda: watcher.fetchval("""SELECT count(*) >= 2 FROM pg_stat_activity
+                    WHERE datname = current_database() AND wait_event_type = 'Lock'""")), "the updates never both waited"
+        finally:
+            await watcher.close()
+        assert not any(update.done() for update in updates)
+        await held.rollback()
+        await asyncio.wait_for(asyncio.gather(*updates), timeout=60)
+    finally:
+        await holder.close()
+
+
+async def test_a_save_takes_as_many_statements_for_500_records_as_for_2(
     graph: PostgresGraphProvider, org_id: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     processor, record_id = await world(graph, org_id)
@@ -117,10 +171,10 @@ async def test_a_save_takes_as_many_statements_for_500_records_as_for_1(
     for method in ("execute", "executemany", "fetch", "fetchrow", "fetchval"):
         counted(method)
 
-    await processor.batch_upsert_records(records[:1])
-    one = len(sent)
+    await processor.batch_upsert_records(records[:2])
+    two = len(sent)
     sent.clear()
     await processor.batch_upsert_records(records)
 
-    assert one and len(sent) == one, sent
+    assert two and len(sent) == two, sent
 

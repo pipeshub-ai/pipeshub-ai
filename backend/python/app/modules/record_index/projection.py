@@ -151,10 +151,10 @@ def _connector_stale(node: Mapping[str, Any], definition: AttributeDefinition) -
 
 def _stale_chunk_tokens(node: Mapping[str, Any], definitions: Iterable[AttributeDefinition], connector_id: str) -> list[str]:
     """The tokens of the record's stale chunks that hold a key it could be filtered on: one of the connector's own that
-    the source claims (a chunk is a read of the source), not row-only (never written) and not free text (never filtered)."""
+    the source claims (a chunk is a read of the source), not row-only or stored only (never written) and not free text (never filtered)."""
     if node.get(SOURCE_VERSION) is None:
         return []
-    chunks = {d.values_chunk for d in definitions if d.connector_id == connector_id and not d.row_only
+    chunks = {d.values_chunk for d in definitions if d.connector_id == connector_id and not d.row_only and not d.stored_only
               and ClaimMethod.CONNECTOR in d.claim_methods
               and d.type is not AttributeType.TEXT and 1 <= d.values_chunk <= MAX_VALUE_PASSES}
     return [chunk_token(c) for c in sorted(chunks) if not chunk_is_current(node, c)]
@@ -203,7 +203,7 @@ def project_record(
         if definition is None:
             notes.unknown_attributes += 1
             continue
-        if definition.row_only:
+        if definition.row_only or definition.stored_only:
             notes.restricted_skipped += 1
             continue
         if definition.type is AttributeType.TEXT:

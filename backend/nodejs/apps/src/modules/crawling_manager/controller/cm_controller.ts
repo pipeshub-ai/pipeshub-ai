@@ -1,4 +1,8 @@
 import { NextFunction, Response } from 'express';
+import {
+  CUSTOM_SOURCE_TYPE,
+  NOT_SYNCED_MESSAGE,
+} from '../../custom_source/source-type';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { CrawlingSchedulerService } from '../services/crawling_service';
 import { bindLogContext } from '../../../libs/context/request-context';
@@ -68,6 +72,10 @@ export const scheduleCrawlingJob =
       const connectorType: string | undefined = instance.type;
       if (!connectorType) {
         throw new BadRequestError('Connector type is missing for this connector');
+      }
+
+      if (connectorType === CUSTOM_SOURCE_TYPE) {
+        throw new BadRequestError(NOT_SYNCED_MESSAGE);
       }
 
       const job = await crawlingService.scheduleJob(

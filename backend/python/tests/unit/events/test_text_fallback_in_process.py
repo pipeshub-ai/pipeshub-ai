@@ -39,9 +39,11 @@ async def test_bytes_that_are_not_text_still_fail_the_file() -> None:
         await _run(b"\x00\x01\x02\xff" * 64)
 
 
-async def _run_html(page: bytes, parser_error: Exception | None) -> tuple[Processor, MagicMock, list[Any]]:
-    graph = _graph("p.html", "html", "text/html")
-    proc = _processor(graph)
+async def _run_html(
+    page: bytes, parser_error: Exception | None, proc: Processor | None = None,
+) -> tuple[Processor, MagicMock, list[Any]]:
+    proc = proc or _processor(_graph("p.html", "html", "text/html"))
+    graph = proc.graph_provider
     proc._pipeline = MagicMock(return_value=MagicMock(apply=AsyncMock()))
     html_parser = MagicMock()
     html_parser.parse_to_blocks = AsyncMock(side_effect=parser_error)
@@ -70,6 +72,17 @@ async def test_a_record_that_is_gone_is_not_turned_into_text() -> None:
 
     with pytest.raises(RecordDeletedError):
         await _run_html(b"<p>x</p>", RecordDeletedError("rec-1"))
+
+
+@pytest.mark.asyncio
+async def test_a_failed_graph_read_is_not_an_unreadable_page() -> None:
+    graph = _graph("p.html", "html", "text/html")
+    record = graph.get_document.return_value
+    graph.get_document = AsyncMock(side_effect=[RuntimeError("graph read failed"), *[record] * 20])
+    proc = _processor(graph)
+    with pytest.raises((RuntimeError, DocumentProcessingError), match="graph read failed"):
+        await _run_html(b"<p>readable</p>", None, proc)
+    proc._pipeline.return_value.apply.assert_not_awaited()
 
 
 async def _run_msg(content: bytes) -> tuple[Processor, list[Any]]:
