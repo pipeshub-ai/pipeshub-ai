@@ -14,7 +14,7 @@ on:
       - 'backend/nodejs/apps/.c8rc.json'
       # The route inventory check, with the file it keeps current, and the plug-in generator a Node test runs.
       - 'backend/nodejs/apps/scripts/**'
-      - 'backend/nodejs/apps/plugins.dependencies.json'
+      - 'backend/nodejs/apps/plugins.*.json'
       - 'backend/nodejs/apps/ee/**'
       - 'integration-tests/helper/node_routes.json'
       # The Node epoch tests (doc-store-epochs.test.ts) read the migration files; two more read the surface snapshot.

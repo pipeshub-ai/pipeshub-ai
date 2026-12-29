@@ -115,7 +115,7 @@ CHECKS: dict[str, tuple[str, ...]] = {
         "contracts/custom-source/**",
         # telemetry-is-a-plugin.test.ts runs the plug-in generator; the enterprise tests run with the others.
         "backend/nodejs/apps/scripts/**",
-        "backend/nodejs/apps/plugins.dependencies.json",
+        "backend/nodejs/apps/plugins.*.json",
         "backend/nodejs/apps/ee/**",
         ".github/workflows/unit-test.yml",
     ),
