@@ -1218,10 +1218,13 @@ class TestDeleteVectorCollectionEvent:
         registry.recreate_records_collections.assert_not_awaited()
 
     @staticmethod
-    async def _with_real_registry(handler, *, recorded: int = 768):  # noqa: ANN001, ANN205
+    async def _with_real_registry(handler, *, recorded: int = 768) -> tuple[Any, Any]:
         """The handler on the real registry, over a store holding one records collection."""
         from app.services.vector_db.collection_manifest import ManagedCollection
-        from tests.unit.services.vector_db.test_collection_registry import _make_registry, _make_vdb
+        from tests.unit.services.vector_db.test_collection_registry import (
+            _make_registry,
+            _make_vdb,
+        )
 
         vdb = _make_vdb(exists=True, dimension=768)
         registry = _make_registry(vector_db_service=vdb)
@@ -1230,7 +1233,7 @@ class TestDeleteVectorCollectionEvent:
         return registry, vdb
 
     @staticmethod
-    async def _cleanup_event(handler, **payload):  # noqa: ANN001, ANN003, ANN205
+    async def _cleanup_event(handler, **payload) -> tuple[list[str], list[str]]:
         with patch("app.services.messaging.kafka.handlers.record.mark_cleanup_phase", new_callable=AsyncMock) as mark:
             events = await _collect_events(handler, EventTypes.DELETE_VECTOR_COLLECTION.value, payload)
         return [e.event for e in events], [call.args[1] for call in mark.await_args_list]
@@ -1262,7 +1265,7 @@ class TestDeleteVectorCollectionEvent:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("store_down", [False, True])
-    async def test_asked_whether_the_drop_can_succeed_it_answers_and_drops_nothing(self, store_down) -> None:  # noqa: ANN001
+    async def test_asked_whether_the_drop_can_succeed_it_answers_and_drops_nothing(self, store_down) -> None:
         handler, sink, _ = self._handler_with_vector_store()
         _, vdb = await self._with_real_registry(handler)
         if store_down:

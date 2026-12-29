@@ -1580,7 +1580,7 @@ async def test_a_record_retried_after_the_first_epoch_move_and_completed_before_
         (PHASE_CHECKED, None, [True, False], 2),
     ],
 )
-async def test_the_records_are_reset_only_once_the_drop_is_known_to_succeed(answer, error, events, resets) -> None:  # noqa: ANN001
+async def test_the_records_are_reset_only_once_the_drop_is_known_to_succeed(answer, error, events, resets) -> None:
     from app.connectors.services import vector_store_rebuild as rebuild
 
     redis = FakeRedis()
@@ -1590,7 +1590,7 @@ async def test_the_records_are_reset_only_once_the_drop_is_known_to_succeed(answ
     graph.get_records_by_status = AsyncMock(return_value=[])
     sent: list[bool] = []
 
-    async def publish(topic, event) -> bool:  # noqa: ANN001
+    async def publish(topic, event) -> bool:
         sent.append(_asked(event))
         redis.store[CLEANUP_PHASE_KEY] = answer if _asked(event) else PHASE_READY
         return True
