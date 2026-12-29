@@ -11,7 +11,15 @@ from collections import defaultdict
 from typing import TYPE_CHECKING, Any
 
 from app.core.org_context import for_org
-from app.migrations.graph_to_pg.model import EDGE, Fold, Row, bucket, digest, entry
+from app.migrations.graph_to_pg.model import (
+    EDGE,
+    NODE,
+    Fold,
+    Row,
+    bucket,
+    digest,
+    entry,
+)
 from app.migrations.graph_to_pg.pg import JOB
 
 if TYPE_CHECKING:
@@ -84,14 +92,19 @@ def _classify(ident: str, want: list[int], got: list[int]) -> tuple[str, list[tu
     return "changed", [entry(ident, "changed", *sorted(want), *sorted(got))]
 
 
-# The access check reads these edges, and not only to admit: one can also keep the nodes below a granted record out. So the copy is never exact without one.
-_ACCESS_EDGES = frozenset({"authenticatedAs", "belongsTo", "inheritPermissions", "nodeRelations", "permission"})
+# The access check reads these, and not only to admit: a record's group can also keep what is below a granted record out. So the copy is never exact without one.
+_ACCESS_ROWS = frozenset({(NODE, c) for c in ("groups", "recordGroups", "roles", "sourceAccounts", "teams")}
+                         | {(EDGE, c) for c in ("authenticatedAs", "belongsTo", "inheritPermissions", "nodeRelations", "permission")})
+INSTEAD = "cannot be accepted: correct the row in the source, then copy again (after reset --wipe-target, if a copy had begun)"
+
+
+def acceptable(e: tuple[str, str, str]) -> bool:
+    """Whether an accept list may cover this entry at all."""
+    return e[1] != "missing" or ident_coll(e[0]) not in _ACCESS_ROWS
 
 
 def covered(e: tuple[str, str, str], accept: Collection[tuple[str, str, str]]) -> bool:
-    """Whether the accept list covers this entry. Nothing covers a missing edge the access check reads."""
-    kind, coll = ident_coll(e[0])
-    return e in accept and not (e[1] == "missing" and kind == EDGE and coll in _ACCESS_EDGES)
+    return e in accept and acceptable(e)
 
 
 async def verify(reader: SourceGraphReader, pg: PgGraphReader, *, accept: frozenset[tuple[str, str, str]] = frozenset(),
@@ -133,7 +146,8 @@ async def verify(reader: SourceGraphReader, pg: PgGraphReader, *, accept: frozen
             unexplained += not ok
             per_coll[coll] += 1
             if per_coll[coll] <= DIFFS_PER_COLL or (ok and entries):
-                diffs.append({"row": ident, "diff": what, "accepted": ok, "entries": [dict(zip(("row", "diff", "digest"), e, strict=True)) for e in entries]})
+                diffs.append({"row": ident, "diff": what, "accepted": ok, "entries": [dict(zip(("row", "diff", "digest"), e, strict=True)) for e in entries],
+                              **({} if all(map(acceptable, entries)) else {"instead": INSTEAD})})
         # A bucket that differs while no row in it does: a read that did not repeat. Nothing names it, so nothing can accept it.
         unexplained_buckets = [f"{k}:{c}:{b}" for (k, c), bs in named.items() for b in sorted(bs) if ((k, c), b) not in explained]
     return {
