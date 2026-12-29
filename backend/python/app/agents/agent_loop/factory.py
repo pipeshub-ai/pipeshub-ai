@@ -819,7 +819,7 @@ class PipesHubAgentFactory:
             if skill_manager is not None:
                 register_skill_tools(
                     tool_registry, skill_manager, run_skill_files=context.skill_sandbox_files,
-                    code_execution=sandbox_manager is not None,
+                    code_execution=sandbox_manager is not None, writable=context.can_write_skills,
                 )
                 log_event(logger, "skills.enabled", level=logging.DEBUG, skills=catalog_size(skill_manager))
 
