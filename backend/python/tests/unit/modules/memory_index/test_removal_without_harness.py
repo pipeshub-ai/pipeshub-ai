@@ -15,6 +15,7 @@ from app.modules.memory_index import host as host_module
 from app.modules.memory_index.host import MemoryIndexHost
 from app.modules.memory_index.node_authority import MemoryAuthorityUnavailable
 from app.modules.memory_index.projector import MemoryRemover
+from app.modules.memory_index.watermarks import ProjectionWatermarks
 from app.services.messaging.config import StreamMessage
 from tests.support.in_memory_vector_db import InMemoryVectorDBService
 from tests.support.log_capture import failure_line
@@ -124,6 +125,25 @@ async def test_an_item_put_back_while_a_removal_deletes_it_is_written_again_by_t
     assert await install.world.watermarks.orgs() == {install.org}  # still found by a round that lists watermarks
     assert await install.wake()
     assert set(await install.world.held(PERSON)) == {"item-1", "item-2"}
+
+
+async def test_a_removal_whose_watermark_cannot_be_outdated_deletes_nothing_and_is_done_by_the_retry(
+    install: Install, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await install.index_two_chats()
+    install.on.clear()
+    install.node.erase(install.org, PERSON, "item-1")
+
+    async def refused(*args: object) -> None:
+        raise RuntimeError("store down")
+
+    with monkeypatch.context() as down:
+        down.setattr(ProjectionWatermarks, "outdate", refused)
+        with pytest.raises(RuntimeError):
+            await install.wake()
+        assert set(await install.world.held(PERSON)) == {"item-1", "item-2"}
+    assert await install.wake()
+    assert set(await install.world.held(PERSON)) == {"item-2"}
 
 
 async def test_the_round_removes_what_was_left_behind_in_an_org_with_the_harness_off(install: Install) -> None:

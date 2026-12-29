@@ -110,6 +110,7 @@ class MemoryRemover:
         live = await self._authority.read(org_id, partition, unlisted) if unlisted else {}
         gone = [i for i in unlisted if i not in live]
         if gone:
+            await self._index.outdate(org_id, partition)  # a store that refuses this deletes nothing: the retry still finds the items
             try:
                 await self._index.delete_items(org_id, partition, gone)
             finally:
