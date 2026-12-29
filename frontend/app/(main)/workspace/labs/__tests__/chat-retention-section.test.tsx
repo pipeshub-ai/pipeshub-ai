@@ -71,6 +71,20 @@ describe('ChatRetentionSection', () => {
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith(sent));
   });
 
+  it('starts with the preview every time it is turned on, even when it was saved off as a live task before', () => {
+    show({ ...SAVED, chatRetentionDays: 90, tasks: { chatRetention: { enabled: false, dryRun: false } } });
+    toggle('chat-retention-enabled');
+    expect(screen.getByTestId('chat-retention-dry-run').getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('turning a saved live task off and on again in one edit keeps it as saved', () => {
+    show({ ...SAVED, chatRetentionDays: 90, tasks: { chatRetention: { enabled: true, dryRun: false } } });
+    toggle('chat-retention-enabled');
+    toggle('chat-retention-enabled');
+    expect(screen.getByTestId('chat-retention-dry-run').getAttribute('aria-checked')).toBe('false');
+    expect(saveButton().disabled).toBe(true);
+  });
+
   it('asks before turning it on, saying a preview only counts, and sends nothing when it is cancelled', async () => {
     show(SAVED);
     toggle('chat-retention-enabled');

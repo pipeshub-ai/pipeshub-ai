@@ -10,7 +10,6 @@ import { LabsApi, type DataRetentionPayload } from '../api';
 import {
   CHAT_RETENTION_MAX_DAYS,
   CHAT_RETENTION_MIN_DAYS,
-  CHAT_RETENTION_TASK,
   needsConfirmation,
   parseChatRetentionDays,
   readChatRetention,
@@ -60,8 +59,9 @@ export function ChatRetentionSection({ retention, onSaved }: ChatRetentionSectio
 
   const turnOn = (value: boolean) => {
     setEnabled(value);
-    // Turned on for the first time: start by only counting what would go.
-    if (value && retention.tasks?.[CHAT_RETENTION_TASK] === undefined) setDryRun(true);
+    // Turned on from off: always start by only counting what would go, whatever was chosen before; ending the preview
+    // is a separate, deliberate step. Back on within the same edit of a task that is saved on: what is saved.
+    if (value) setDryRun(saved.enabled ? saved.dryRun : true);
   };
 
   const save = async () => {
