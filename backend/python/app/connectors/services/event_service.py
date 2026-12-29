@@ -892,7 +892,7 @@ class EventService:
             created_by = connector_doc.get("createdBy", "")
             last_synced_by = connector_doc.get("lastSyncedBy", "") or None
             connector_instance_name = connector_doc.get("name")
-            
+
             # Use generic connector factory
             connector = await ConnectorFactory.create_connector(
                 name=self._stored_connector_name(connector_doc, connector_name, connector_id),

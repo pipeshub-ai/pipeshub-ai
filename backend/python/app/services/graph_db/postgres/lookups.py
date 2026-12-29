@@ -55,6 +55,7 @@ from app.services.graph_db.postgres.base import (
     _doc,
     _expected,
     _j,
+    _lock_people,
     _node,
 )
 from app.services.graph_db.postgres.hierarchy import _EDGE_COLLS, _remove_records
@@ -1324,11 +1325,7 @@ class LookupsMixin(PgBase):
             people = sorted({r["from_id"] for r in gone if r["from_coll"] == "person"})
             if not people:
                 return 0
-            # Each person's email lock first (upsert_person_by_email's, which a writer of a grant from the person holds to its commit), then the
-            # edges in a statement of its own: a grant committed by then keeps the person, and a writer that comes later finds it gone and creates it.
-            await tx.execute("""/* pipeshub:graph.reap_lock_persons */ SELECT pg_advisory_xact_lock(hashtextextended('person:' || $1 || ':' || e.email, 0))
-                FROM (SELECT DISTINCT p.doc->>'email' AS email FROM graph.nodes p WHERE p.org_id = $1 AND p.coll = 'person' AND p.id = ANY($2::text[])
-                  AND p.doc->>'email' IS NOT NULL ORDER BY 1) e""", org, people)
+            await _lock_people(tx, org, people)      # then the edges, in a statement of its own
             return await tx.fetchval("""/* pipeshub:graph.reap_stranded_persons */ WITH d AS (DELETE FROM graph.nodes p WHERE p.org_id = $1 AND p.coll = 'person' AND p.id = ANY($2::text[])
                 AND NOT EXISTS (SELECT 1 FROM graph.edges e WHERE e.org_id = p.org_id AND ((e.from_coll = 'person' AND e.from_id = p.id) OR (e.to_coll = 'person' AND e.to_id = p.id)))
                 RETURNING 1) SELECT count(*) FROM d""", org, people)

@@ -18,10 +18,13 @@ from app.services.graph_db.common.cascade_retry import (
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
 from app.services.graph_db.common.connector_delete import (
     LABEL,
+    PEOPLE_LINKS,
     RECORDS,
     EmptiesConnectors,
     label_links,
+    noted_links,
 )
+from app.services.graph_db.common.orphan_nodes import PEOPLE
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
@@ -112,12 +115,12 @@ class ArangoEmptiesConnectors(EmptiesConnectors):
         emptied.label_copies.append((collection, docs or []))
 
     async def _put_linked_labels_back(self, emptied: Emptied, oldest: int | None = None) -> None:
-        """Write deleted labels back that a record was linked to meanwhile: an edge locks no node here, so the delete does not see the
+        """Write deleted labels (and people) back that a record was linked to meanwhile: an edge locks no node here, so the delete does not see the
         link of a transaction still open, nor that one the delete. Hence some pages later and from a copy. Their edges to other
         labels stay gone until a record that uses them is indexed."""
         for _ in range(oldest or len(emptied.label_copies)):
             collection, docs = emptied.label_copies[0]
-            linked = await self.keys_with_edges(collection, [doc["_key"] for doc in docs], match=label_links()[collection])
+            linked = await self.keys_with_edges(collection, [doc["_key"] for doc in docs], match=noted_links()[collection])
             if linked:
                 await self.http_client.execute_aql(
                     "FOR doc IN @docs INSERT doc INTO @@collection OPTIONS { overwriteMode: 'ignore' }",
@@ -147,6 +150,17 @@ class ArangoEmptiesConnectors(EmptiesConnectors):
                 if collection in links:
                     found.setdefault(collection, []).append(key)
         return {collection: list(dict.fromkeys(keys)) for collection, keys in found.items()}
+
+    async def _people_of(self, collection: str, ids: list[str]) -> list[str]:
+        """The people the nodes name (``PEOPLE_LINKS``), each once."""
+        found: list[str] = []
+        for spec in PEOPLE_LINKS:
+            node, person = ("_from", "_to") if spec.direction == "out" else ("_to", "_from")
+            found += await self.http_client.execute_aql(
+                f"FOR e IN @@edges FILTER e.{node} IN @ids AND STARTS_WITH(e.{person}, @people) RETURN DISTINCT PARSE_IDENTIFIER(e.{person}).key",
+                {"@edges": spec.collection, "ids": [f"{collection}/{i}" for i in ids], "people": f"{PEOPLE}/"},
+            ) or []
+        return list(dict.fromkeys(found))
 
     async def _remove_page(self, collection: str, connector_id: str, page: list[dict[str, Any]], emptied: Emptied) -> int:
         keys = [row["id"] for row in page]

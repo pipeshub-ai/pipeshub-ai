@@ -48,8 +48,9 @@ ARANGO_DB = "connector_delete_steps_it"
 C = CollectionNames
 APPS, RECORDS, FILES, TOPICS, USERS = C.APPS.value, C.RECORDS.value, C.FILES.value, C.TOPICS.value, C.USERS.value
 RECORD_GROUPS, GROUPS, ROLES, SYNC_POINTS, BLOCKS = C.RECORD_GROUPS.value, C.GROUPS.value, C.ROLES.value, C.SYNC_POINTS.value, C.BLOCKS.value
-NODES = (APPS, RECORDS, FILES, TOPICS, RECORD_GROUPS, GROUPS, ROLES, SYNC_POINTS, BLOCKS)
-EDGES = (C.IS_OF_TYPE.value, C.BELONGS_TO.value, C.PERMISSION.value, C.USER_APP_RELATION.value, C.BELONGS_TO_TOPIC.value, C.RECORD_LINKS.value)
+PEOPLE = C.PEOPLE.value
+NODES = (APPS, RECORDS, FILES, TOPICS, PEOPLE, RECORD_GROUPS, GROUPS, ROLES, SYNC_POINTS, BLOCKS)
+EDGES = (C.IS_OF_TYPE.value, C.BELONGS_TO.value, C.PERMISSION.value, C.USER_APP_RELATION.value, C.BELONGS_TO_TOPIC.value, C.RECORD_LINKS.value, C.ENTITY_RELATIONS.value)
 PAGE, LINKS, MEMBERS, SIZE = 3, 10, 25, 7      # nodes and links per step; members of the group, users of the app, callers of the block; records
 STOPS = 12
 
@@ -146,7 +147,26 @@ async def build(graph: IGraphDBProvider) -> World:
     await _link(graph, C.PERMISSION.value, [(USERS, u, GROUPS, f"{w.a}-group") for u in users], type="USER", role="READER")
     await _link(graph, C.USER_APP_RELATION.value, [(USERS, u, APPS, w.a) for u in users], syncState="NOT_STARTED", lastSyncUpdate=now)
     await _link(graph, C.NODE_RELATIONS.value, [(BLOCKS, k, BLOCKS, f"{w.a}-block") for k in callers], relationshipType="CALLS", recordGroupId=f"{w.b}-rg")
+    await _people(graph, w, list(own))
     return w
+
+
+async def _people(graph: IGraphDBProvider, w: World, records: list[str]) -> None:
+    """Who the records of ``a`` name and is no user. Only ``a`` names those whose id starts with its id: an author of each record, and outsiders with
+    a grant or a membership, one with access to the app. The others stay: ``b`` names one too, one is a custom source's pen, one is another org's."""
+    now = get_epoch_timestamp_in_ms()
+    kept = {f"{w.org}-known": {}, f"{w.org}-pen": {"pushAddress": f"{w.org}-pen"}, f"{w.org}-foreign": {"orgId": f"{w.org}-other"}}
+    authors = {k: f"{k}-author" for k in records}
+    outsiders = {f"{w.a}-guest": [(GROUPS, f"{w.a}-group"), (RECORDS, records[1])], f"{w.a}-reader": [(RECORD_GROUPS, f"{w.a}-rg0")], f"{w.a}-actor": [(ROLES, f"{w.a}-role")]}
+    await graph.batch_upsert_nodes([
+        {"id": p, "orgId": w.org, "email": f"{p}@example.test", "fullName": p, "createdAtTimestamp": now, "updatedAtTimestamp": now, **more}
+        for p, more in {**kept, **dict.fromkeys([*authors.values(), *outsiders], {})}.items()
+    ], PEOPLE)
+    await _link(graph, C.ENTITY_RELATIONS.value, [
+        *((RECORDS, k, PEOPLE, p) for k, p in authors.items()), *((RECORDS, records[0], PEOPLE, p) for p in kept), (RECORDS, f"{w.b}-r0", PEOPLE, f"{w.org}-known"),
+    ], edgeType="AUTHORED_BY")
+    await _link(graph, C.PERMISSION.value, [(PEOPLE, p, c, k) for p, ends in outsiders.items() for c, k in ends], type="USER", role="READER")
+    await _link(graph, C.USER_APP_RELATION.value, [(PEOPLE, f"{w.a}-guest", APPS, w.a)], syncState="NOT_STARTED", lastSyncUpdate=now, isExternalUser=True)
 
 
 def _is_neo4j(graph: IGraphDBProvider) -> bool:
@@ -190,8 +210,8 @@ async def leftovers(graph: IGraphDBProvider, w: World) -> list[str]:
 
 
 async def what_stays(graph: IGraphDBProvider, w: World) -> dict[str, object]:
-    """``b``'s documents and the topic both link, as stored."""
-    keys = {APPS: [w.b], RECORDS: [f"{w.b}-r0"], FILES: [f"{w.b}-r0"], TOPICS: [w.shared], USERS: [f"{w.org}-u0"], BLOCKS: [f"{w.b}-block0"]}
+    """``b``'s documents, the topic both link and the people others keep, as stored."""
+    keys = {PEOPLE: [f"{w.org}-known", f"{w.org}-pen", f"{w.org}-foreign"], APPS: [w.b], RECORDS: [f"{w.b}-r0"], FILES: [f"{w.b}-r0"], TOPICS: [w.shared], USERS: [f"{w.org}-u0"], BLOCKS: [f"{w.b}-block0"]}
     return {f"{c}/{k}": await graph.get_document(k, c) for c, ks in keys.items() for k in ks}
 
 

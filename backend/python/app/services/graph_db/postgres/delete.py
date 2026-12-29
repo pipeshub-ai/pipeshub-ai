@@ -19,7 +19,13 @@ from app.core.db import DbTimeout
 from app.core.org_context import current_org_id
 from app.edition import extra_record_describing_nodes
 from app.services.graph_db import attr_rev
+from app.services.graph_db.common.connector_delete import (
+    KEEPS_A_PERSON,
+    PEOPLE_LINKS,
+    removable_person,
+)
 from app.services.graph_db.common.delete_roles import may_delete
+from app.services.graph_db.common.orphan_nodes import PEOPLE
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     is_live_record,
@@ -30,7 +36,14 @@ from app.services.graph_db.common.utils import (
 )
 from app.services.graph_db.deletion_log import SCOPE_CONNECTOR, SCOPE_ORG
 from app.services.graph_db.postgres import hierarchy, ingest_rows, record_status
-from app.services.graph_db.postgres.base import MENTIONS_BOUND, PgBase, _doc, _j
+from app.services.graph_db.postgres.base import (
+    MENTIONS_BOUND,
+    PgBase,
+    _doc,
+    _j,
+    _lock_people,
+)
+from app.services.graph_db.postgres.core import remove_nodes_if
 from app.services.graph_db.postgres.hierarchy import _EDGE_COLLS
 from app.services.graph_db.postgres.kg.flush import settle_removed
 from app.services.graph_db.postgres.kg.reader import records_after, seeks
@@ -330,6 +343,7 @@ async def _close_connector(tx: Tx, org: str, connector_id: str) -> dict[str, Any
     row = await tx.fetchrow("/* pipeshub:graph.connector_delete_app */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id = $2 FOR UPDATE", org, connector_id)
     if not row:
         return None
+    await _stash(tx, org, connector_id, f"label:{PEOPLE}", sorted(i for _, i in await _people_of(tx, org, "apps", [connector_id])))      # outsiders with access: their link to the app goes here
     await tx.execute("/* pipeshub:graph.connector_delete_gate */ DELETE FROM graph.edges WHERE org_id = $1 AND coll IN ('permission', 'userAppRelation') AND to_coll = 'apps' AND to_id = $2", org, connector_id)
     await tx.execute("/* pipeshub:graph.connector_delete_links */ DELETE FROM graph.edges WHERE org_id = $1 AND coll = 'authenticatedAs' AND doc->>'connectorId' = $2", org, connector_id)
     return _doc(row["doc"])
@@ -362,21 +376,48 @@ async def _labels_of(tx: Tx, org: str, ids: list[str]) -> set[tuple[str, str]]:
     return {(r["coll"], r["id"]) for r in rows}
 
 
+async def _people_of(tx: Tx, org: str, coll: str, ids: list[str]) -> set[tuple[str, str]]:
+    """The people the nodes name (``PEOPLE_LINKS``), as (collection, id)."""
+    found: set[str] = set()
+    for link in PEOPLE_LINKS:
+        if link.direction == "out":
+            rows = await tx.fetch("""/* pipeshub:graph.connector_delete_people_from */ SELECT DISTINCT e.to_id AS id FROM graph.edges e
+                WHERE e.org_id = $1 AND e.coll = $2 AND e.from_coll = $3 AND e.from_id = ANY($4::text[]) AND e.to_coll = $5""", org, link.collection, coll, ids, PEOPLE)
+        else:
+            rows = await tx.fetch("""/* pipeshub:graph.connector_delete_people_to */ SELECT DISTINCT e.from_id AS id FROM graph.edges e
+                WHERE e.org_id = $1 AND e.coll = $2 AND e.to_coll = $3 AND e.to_id = ANY($4::text[]) AND e.from_coll = $5""", org, link.collection, coll, ids, PEOPLE)
+        found |= {r["id"] for r in rows}
+    return {(PEOPLE, i) for i in found}
+
+
+async def _remove_lone_people(tx: Tx, org: str, keys: list[str]) -> int:
+    """Removes the people of ``keys`` that nothing links. The first check keeps one that others use from being locked at all."""
+    async with seeks(tx):
+        lone = [r["id"] for r in await tx.fetch("""/* pipeshub:graph.connector_delete_lone_people */ SELECT k.id FROM unnest($2::text[]) AS k(id)
+            LEFT JOIN LATERAL (SELECT 1 AS one FROM graph.edges e WHERE e.org_id = $1 AND e.coll = ANY($3::text[]) AND e.from_id = k.id AND e.from_coll = $4 LIMIT 1) f ON true
+            LEFT JOIN LATERAL (SELECT 1 AS one FROM graph.edges e WHERE e.org_id = $1 AND e.coll = ANY($3::text[]) AND e.to_id = k.id AND e.to_coll = $4 LIMIT 1) t ON true
+            WHERE f.one IS NULL AND t.one IS NULL""", org, keys, _EDGE_COLLS, PEOPLE)]
+    if not lone:
+        return 0
+    await _lock_people(tx, org, lone)
+    return len(await remove_nodes_if(tx, org, PEOPLE, lone, removable_person(org), KEEPS_A_PERSON))
+
+
 class _RecordBatch(NamedTuple):
     after: str      # the key the next batch starts after: this batch's own again when it only made room
     records: int
     types: int
-    labels: set[tuple[str, str]]      # the labels it stashed
+    labels: set[tuple[str, str]]      # the labels and people it stashed
 
 
 async def _record_batch(tx: Tx, org: str, connector_id: str, after: str, *, needs_vrids: bool, stashed: set[tuple[str, str]]) -> _RecordBatch | None:
     """The next records of the connector after key ``after``, removed with what hangs off them; None when there are no more. Their virtual record ids (when the app needs
-    them) and the labels they link that no batch of this run stashed are stashed in this transaction. When too much hangs off them for one transaction it removes a part
+    them) and the labels and people they link that no batch of this run stashed are stashed in this transaction. When too much hangs off them for one transaction it removes a part
     of that and leaves the records to the next call."""
     ids = await _next_records(tx, org, connector_id, after)
     if not ids:
         return None
-    labels = await _labels_of(tx, org, ids) - stashed
+    labels = (await _labels_of(tx, org, ids) | await _people_of(tx, org, "records", ids)) - stashed
     for coll in sorted({c for c, _ in labels}):
         await _stash(tx, org, connector_id, f"label:{coll}", sorted(i for c, i in labels if c == coll))
     if await _remove_values(tx, org, ids) >= MENTIONS_BOUND or await _cut_edges(tx, org, "records", ids):
@@ -399,6 +440,8 @@ async def _node_batch(tx: Tx, org: str, connector_id: str, coll: str, after: str
         ids = await _hand_over_shared_states(tx, org, connector_id, ids)
     if not ids:
         return last, 0
+    if stash and coll in ("recordGroups", "roles", "groups"):      # before a cut takes the grants that name them
+        await _stash(tx, org, connector_id, f"label:{PEOPLE}", sorted(i for _, i in await _people_of(tx, org, coll, ids)))
     if coll not in _EDGELESS_COLLS and await _cut_edges(tx, org, coll, ids):
         return after, 0
     if stash and coll == "recordGroups":
@@ -425,13 +468,13 @@ async def _label_batch(tx: Tx, org: str, coll: str, keys: list[str], stash_id: s
         await tx.execute("/* pipeshub:graph.connector_delete_label_turn */ SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = $3 FOR UPDATE", org, _HANDLES, stash_id)
     except DbTimeout as e:
         raise _LabelsHeldError("another run of the delete holds the labels") from e
-    if n := await _remove_unlinked_labels(tx, org, coll, keys):
+    if n := await (_remove_lone_people(tx, org, keys) if coll == PEOPLE else _remove_unlinked_labels(tx, org, coll, keys)):
         await tx.execute("""/* pipeshub:graph.connector_delete_label_count */ UPDATE graph.nodes SET doc = doc || jsonb_build_object('removed', coalesce((doc->>'removed')::int, 0) + $4::int)
             WHERE org_id = $1 AND coll = $2 AND id = $3""", org, _HANDLES, stash_id, n)
 
 
 async def _remove_stashed_labels(run: Callable[..., Awaitable[Any]], org: str, connector_id: str, logger: logging.Logger) -> None:
-    """The labels only this connector's records linked, from the stash of its record batches: once the records are gone and while the app is there, so a delete that
+    """The labels only this connector's records linked, and the people only it named, from the stash of its batches: once the records are gone and while the app is there, so a delete that
     stopped goes on here. A few hundred labels a transaction, none of them in the transaction that ends the delete. One that fails is tried again after the others; labels
     that cannot be removed are left, and do not keep the connector. Labels nobody looked at, since another run held them through every try, do: raises, and the stash keeps
     them for the call that finishes the delete."""
@@ -449,10 +492,10 @@ async def _remove_stashed_labels(run: Callable[..., Awaitable[Any]], org: str, c
             again.append((coll, keys, stash_id, e))
     for row in rows:
         coll = row["kind"].removeprefix("label:")
-        if coll not in TAXONOMY_EDGE_COLLECTIONS and coll not in extra_record_describing_nodes():      # stashed by a build that knows the collection
+        if coll != PEOPLE and coll not in TAXONOMY_EDGE_COLLECTIONS and coll not in extra_record_describing_nodes():      # stashed by a build that knows the collection
             continue
         if coll not in targets:
-            targets[coll] = await _merge_targets(run, org, coll)
+            targets[coll] = set() if coll == PEOPLE else await _merge_targets(run, org, coll)      # no person points at another
         doc = await run(lambda tx: tx.fetchval("/* pipeshub:graph.connector_delete_label_stash_row */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = $3",
                                                org, _HANDLES, row["id"]))      # noqa: B023
         keys = sorted(set(_doc(doc)["ids"]) - targets[coll]) if doc else []      # None: another run ended the delete

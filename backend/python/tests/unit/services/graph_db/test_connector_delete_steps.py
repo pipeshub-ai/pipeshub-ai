@@ -24,6 +24,7 @@ from app.services.graph_db.common.connector_delete import (
     EmptiesConnectors,
     cut_by_links,
 )
+from app.services.graph_db.conditions import EQ, Cond, EdgeSpec
 from app.services.graph_db.neo4j import connector_delete as neo4j_steps
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.utils.store_deadline import store_timeout
@@ -53,6 +54,7 @@ class Memory(EmptiesConnectors):
         self.records = {f"r{i}": {"id": f"r{i}", "ref": f"r{i}", "virtualRecordId": f"v{i % 6}"} for i in range(records)}
         self.named = {"recordGroups": [f"g{i}" for i in range(groups)], "groups": ["ug"], "roles": ["ro"], "syncPoints": ["s1", "s2"], "sourceAccounts": ["sa"]}
         self.topics = {**{f"t{i}": {f"r{i}"} for i in range(records)}, "shared": {"r0", "another connector's"}}
+        self.people = {**{f"p{i}": {f"r{i}"} for i in range(records)}, "member": {"ug"}, "outsider": {"g0", CONNECTOR}, "known": {"r0", "another connector's"}}
         self.notes: dict[str, dict] = {}
         self.app_links = self.states = self.blocks = 2
         self.calls, self.stop_at = 0, float("inf")
@@ -103,11 +105,20 @@ class Memory(EmptiesConnectors):
                         linked.discard(row["id"])
                 else:
                     self.named[collection].remove(row["id"])
+                for linked in self.people.values():
+                    linked.discard(row["id"])
             return len(page)
         return await self._step(f"remove {collection}", take)
 
-    async def keys_with_edges(self, _collection, keys, *, match) -> set:
-        return await self._step("linked", lambda: {k for k in keys if self.topics.get(k)})
+    async def _people_of(self, _collection, ids) -> list:
+        return await self._step("people", lambda: [p for p, linked in self.people.items() if linked & set(ids)])
+
+    async def keys_with_edges(self, collection, keys, *, match) -> set:
+        return await self._step("linked", lambda: {k for k in keys if (self.topics if collection == "topics" else self.people).get(k)})
+
+    async def delete_nodes_if(self, collection, keys, *, conditions, unless_edges) -> list:
+        assert collection == "person" and unless_edges == (EdgeSpec(),) and Cond("orgId", EQ, ORG) in conditions
+        return await self._step("delete people", lambda: [k for k in keys if not self.people.get(k) and self.people.pop(k, None) is not None])
 
     async def delete_unlinked_taxonomy_nodes(self, _org_id, targets) -> int:
         return await self._step("delete labels", lambda: len([self.topics.pop(k, None) for k in targets["topics"] if not self.topics.get(k)]))
@@ -116,7 +127,10 @@ class Memory(EmptiesConnectors):
         await self._step("stage states", lambda: setattr(self, "states", 0))
 
     async def _loosen_app(self, _connector_id, emptied) -> None:
-        await self._step("app links", lambda: setattr(self, "app_links", 0))
+        def cut() -> None:
+            self.app_links = 0
+            self.people.get("outsider", set()).discard(CONNECTOR)
+        await self._step("app links", cut)
 
     async def empty(self, stop_at: float = float("inf")) -> Emptied:
         self.calls, self.stop_at, emptied = 0, stop_at, Emptied()
@@ -127,7 +141,7 @@ class Memory(EmptiesConnectors):
         return emptied
 
     def left(self) -> list[object]:
-        return [x for x in (self.records, [n for ids in self.named.values() for n in ids], self.app_links, self.states, self.blocks, self.topics.keys() - {"shared"}) if x]
+        return [x for x in (self.records, [n for ids in self.named.values() for n in ids], self.app_links, self.states, self.blocks, self.topics.keys() - {"shared"}, self.people.keys() - {"known"}) if x]
 
     def noted(self, kind: str) -> set[str]:
         return {i for n in self.notes.values() if n["kind"] == kind for i in n["ids"]}
@@ -136,7 +150,7 @@ class Memory(EmptiesConnectors):
 async def test_a_stop_around_any_step_is_finished_by_the_next_call() -> None:
     whole = Memory()
     await whole.empty()
-    assert whole.left() == [] and whole.topics == {"shared": {"another connector's"}}
+    assert whole.left() == [] and whole.topics == {"shared": {"another connector's"}} and whole.people == {"known": {"another connector's"}}
 
     for stop_at in (n / 2 for n in range(2, 2 * whole.calls + 2)):
         store = Memory()
@@ -147,7 +161,7 @@ async def test_a_stop_around_any_step_is_finished_by_the_next_call() -> None:
             assert store.emptied.started or untouched, stop_at
         await store.empty()
         assert store.left() == [], f"left after a stop at {stop_at} ({store.steps[-1]})"
-        assert store.topics == {"shared": {"another connector's"}}, stop_at
+        assert store.topics == {"shared": {"another connector's"}} and store.people == {"known": {"another connector's"}}, stop_at
         assert store.noted(RECORD_GROUP_IDS) == {f"g{i}" for i in range(4)}, stop_at
         assert store.noted(VIRTUAL_RECORD_IDS) == {f"v{i}" for i in range(6)}, stop_at
 
@@ -185,6 +199,13 @@ async def test_labels_that_cannot_be_deleted_are_tried_again_at_the_end_and_neve
     await store.empty()
     assert store.records == {} and len(store.topics) == 9
     assert store.logger.warning.call_count + store.logger.error.call_count + store.logger.log.call_count == 1
+
+
+async def test_people_that_cannot_be_deleted_never_fail_the_delete() -> None:
+    store = Memory()
+    store.delete_nodes_if = AsyncMock(side_effect=RuntimeError("held"))
+    await store.empty()
+    assert store.records == {} and not any(store.named.values()) and store.app_links == 0 and "p0" in store.people
 
 
 async def test_a_page_that_nothing_removes_ends_the_delete(monkeypatch: pytest.MonkeyPatch) -> None:

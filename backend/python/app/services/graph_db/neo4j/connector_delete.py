@@ -16,11 +16,13 @@ from app.config.constants.neo4j import (
 from app.services.graph_db.common.cascade_retry import CONNECTOR_DELETE_BASE_SECONDS
 from app.services.graph_db.common.connector_delete import (
     LABEL,
+    PEOPLE_LINKS,
     RECORDS,
     EmptiesConnectors,
     cut_by_links,
     label_links,
 )
+from app.services.graph_db.common.orphan_nodes import PEOPLE
 from app.services.graph_db.neo4j.link_keys import hard_delete_marks
 
 if TYPE_CHECKING:
@@ -101,6 +103,16 @@ class Neo4jEmptiesConnectors(EmptiesConnectors):
             parameters={"refs": [row["ref"] for row in page], "labels": list(collections)},
         )
         return {collections[row["label"]]: row["ids"] for row in rows or []}
+
+    async def _people_of(self, collection: str, ids: list[str]) -> list[str]:
+        """The people the nodes name (``PEOPLE_LINKS``), each once."""
+        types = "|".join(edge_collection_to_relationship(spec.collection) for spec in PEOPLE_LINKS)
+        rows = await self.client.execute_query(
+            # nosemgrep: pipeshub-cypher-fstring
+            f"UNWIND $ids AS id MATCH (n:{collection_to_label(collection)} {{id: id}})-[:{types}]-(p:{collection_to_label(PEOPLE)}) RETURN DISTINCT p.id AS id",
+            parameters={"ids": ids},
+        )
+        return [row["id"] for row in rows or []]
 
     async def _remove_page(self, collection: str, connector_id: str, page: list[dict[str, Any]], emptied: Emptied) -> int:
         label = collection_to_label(collection)
@@ -184,9 +196,5 @@ class Neo4jEmptiesConnectors(EmptiesConnectors):
             raise RuntimeError("the stage states of the connector could not be removed")
 
     async def _loosen_app(self, connector_id: str, emptied: Emptied) -> None:
-        """Take the links of an app that has more than one transaction holds: every directory user of a large source is linked to it."""
-        node = f"(n:{collection_to_label(CollectionNames.APPS.value)}) WHERE n.id = $connector_id"
-        # nosemgrep: pipeshub-cypher-fstring
-        rows = await self.client.execute_query(f"MATCH {node} RETURN COUNT {{ (n)--() }} AS links", parameters={"connector_id": connector_id})
-        if rows and rows[0]["links"] > LINKS_PER_DELETE:
-            await self._unlink(node, {"connector_id": connector_id})
+        """Take the app's links: every directory user of a large source is linked to it, more than one transaction holds."""
+        await self._unlink(f"(n:{collection_to_label(CollectionNames.APPS.value)}) WHERE n.id = $connector_id", {"connector_id": connector_id})
