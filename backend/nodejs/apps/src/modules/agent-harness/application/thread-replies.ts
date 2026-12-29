@@ -1,6 +1,9 @@
 import type { HarnessRun } from '../domain/execution';
 import { conversationLink } from '../domain/run-end-notice';
-import type { ConversationReader } from '../ports/conversation-reader';
+import type {
+  ConversationReader,
+  RunConversationView,
+} from '../ports/conversation-reader';
 import type { RunEndNoticeClaims, RunWatchLeases } from '../ports/inbox';
 import { forEnumeratedOrg } from '../../../libs/context/orgContext';
 import { harnessLogMeta } from './harness-log';
@@ -8,8 +11,8 @@ import { slackThreadViewer } from './run-end-notices';
 
 const REPLY_JOB = 'agent-harness.thread-reply';
 
-/** How a run ended, as its thread is told. */
-export type ThreadReplyEnd = 'answered' | 'failed' | 'cancelled';
+/** How a run ended, as its thread is told; `unchecked`: with an answer whose sources could not be checked. */
+export type ThreadReplyEnd = 'answered' | 'failed' | 'cancelled' | 'unchecked';
 
 /** Posts a run's end into the Slack thread it came from, as the bot that answers the thread. */
 export interface SlackThreadPoster {
@@ -19,7 +22,7 @@ export interface SlackThreadPoster {
     channel: string;
     threadTs: string;
     end: ThreadReplyEnd;
-    /** The finished conversation, as a stream's last frame carries it; null when it has none to show. */
+    /** The finished conversation as the person who asked may read it now; null when it has none to show. */
     conversation: Record<string, unknown> | null;
     /** The conversation in the app (`/chat/?…`). */
     link: string;
@@ -59,6 +62,7 @@ export class ThreadReplyService {
       leases: Pick<RunWatchLeases, 'watching'>;
       claims: RunEndNoticeClaims;
       conversations: ConversationReader;
+      view: RunConversationView;
       poster: SlackThreadPoster;
       now?: () => number;
       logger?: Logger;
@@ -109,15 +113,14 @@ export class ThreadReplyService {
     ) {
       return 'claimed_elsewhere';
     }
-    const conversation =
+    const told =
       end === 'answered'
-        ? await this.deps.conversations.finishedConversation(run)
-        : null;
+        ? await this.answered(run)
+        : { end, conversation: null };
     const outcome = await this.deps.poster.post({
       orgId: run.orgId,
       ...thread,
-      end,
-      conversation,
+      ...told,
       link: conversationLink(run.sessionId, run.agentKey),
     });
     this.deps.logger?.info(
@@ -125,10 +128,31 @@ export class ThreadReplyService {
       harnessLogMeta('thread_reply.sent', {
         orgId: run.orgId,
         runId: run.runId,
-        end,
+        end: told.end,
         outcome,
       }),
     );
     return outcome;
+  }
+
+  /** The conversation as a fetch gives it to the person who asked; with no answer from the check, nothing of it. */
+  private async answered(
+    run: HarnessRun,
+  ): Promise<
+    Pick<Parameters<SlackThreadPoster['post']>[0], 'end' | 'conversation'>
+  > {
+    try {
+      const stored = await this.deps.conversations.finishedConversation(run);
+      const conversation =
+        stored &&
+        (await this.deps.view(
+          { userId: run.actorId, orgId: run.orgId },
+          stored,
+          { citationsDecided: false, checkFailed: false },
+        ));
+      return { end: 'answered', conversation };
+    } catch {
+      return { end: 'unchecked', conversation: null };
+    }
   }
 }

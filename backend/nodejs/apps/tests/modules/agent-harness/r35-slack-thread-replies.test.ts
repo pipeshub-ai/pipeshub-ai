@@ -4,7 +4,11 @@
  * the bot still reads is the bot's to post. The thread is the run's own (`input.reply`), pinned by the Slack route
  * from the verified bot and never sent to a worker.
  */
+import 'reflect-metadata';
 import { expect } from 'chai';
+import sinon from 'sinon';
+import { registerUpstreams } from '../../../src/libs/http/upstream-call';
+import { setConversationRepository } from '../../../src/libs/repositories/conversation';
 import { InMemoryInboxStore } from '../../../src/modules/agent-harness/adapters/in-memory-inbox-store';
 import { RunWatchRegistry, slackThreadViewer } from '../../../src/modules/agent-harness/application/run-end-notices';
 import {
@@ -19,6 +23,12 @@ import {
   slackReply,
 } from '../../../src/modules/agent-harness/transport/chat-turn-route';
 import { SlackBotThreadReplies } from '../../../src/modules/enterprise_search/adapters/slack-thread-replies';
+import { configureVisibility, resetVisibility } from '../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
+import { accessCheckBreakers } from '../../../src/modules/enterprise_search/utils/access-check-breaker';
+import { redactRunConversationFor } from '../../../src/modules/enterprise_search/utils/utils';
+import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config/config';
+import { FakeAIBackend } from '../enterprise_search/controller/chat-test-harness';
+import { answersWithoutLabels } from '../enterprise_search/helpers/unlabelled-store';
 
 const NOW = 1_700_000_000_000;
 const THREAD = { botId: 'bot-1', channel: 'C0E2E', threadTs: '1794543996.000004' };
@@ -50,6 +60,7 @@ function world() {
     leases: store,
     claims: store,
     conversations: { finishedConversation: async () => ANSWER },
+    view: async (_viewer, conversation) => conversation,
     poster: {
       post: async (reply) => {
         posted.push(reply);
@@ -175,5 +186,152 @@ describe('R35-SLACK D-SLACK-ASK: the bot that answers the thread posts the end t
       "I couldn't finish this. <https://pipeshub.example/chat/?conversationId=c1|Open the conversation in PipesHub> to see what happened.",
     );
     expect(await poster([]).replies.post(reply())).to.equal('skipped');
+  });
+});
+
+describe("a Slack run's answer is posted as the person who asked may read it when it is posted", () => {
+  const ORG = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+  const CHAT = 'bbbbbbbbbbbbbbbbbbbbbbbb';
+  const DANA = 'd00000000000000000000001';
+  const LINK = `<https://pipeshub.example/chat/?conversationId=${CHAT}|Open the conversation in PipesHub>`;
+  const HIDDEN = "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.";
+  const UNCHECKED = "We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.";
+  const appConfig = { aiBackend: 'http://ai.test', iamBackend: 'http://iam.test', jwtSecret: 'test-jwt-secret', scopedJwtSecret: 'test-scoped-secret' } as never;
+  const cite = (recordId: string, n: number) => ({
+    citationId: `c-${recordId}`,
+    citationData: { _id: `c-${recordId}`, chunkIndex: n, content: `SNIPPET-${recordId}`, metadata: { recordId, recordName: `NAME-${recordId}`, webUrl: `/record/${recordId}` } },
+  });
+  /** An answer from two files that made a third; anything of it in a post is one of these. */
+  const ANSWER_WORDS = /FACT-|NAME-rec|SNIPPET-|report\.csv|rec-made/;
+  let readable: string[];
+  let deleted: string[];
+  let status: number;
+
+  beforeEach(() => {
+    readable = ['rec-a', 'rec-b', 'rec-made'];
+    deleted = [];
+    status = 200;
+    accessCheckBreakers.reset();
+    registerAppUpstreams(appConfig);
+    setConversationRepository({ listLabelledAnswers: answersWithoutLabels, listRedactedRecordIds: async () => [] } as never);
+    configureVisibility({ rowsUpTo: async () => [] });
+    const backend = new FakeAIBackend();
+    backend.install();
+    backend.replyWith(/\/api\/v1\/chat\/records\/access$/, ({ body }) => {
+      const { recordIds } = body as { recordIds: string[] };
+      return {
+        status,
+        body: {
+          accessible: recordIds.filter((id) => readable.includes(id)),
+          deleted: recordIds.filter((id) => deleted.includes(id)),
+          published: [],
+          accessibleUrls: [],
+          unmatchedUrls: [],
+        },
+      };
+    });
+  });
+  afterEach(() => {
+    setConversationRepository();
+    resetVisibility();
+    registerUpstreams({});
+    sinon.restore();
+  });
+
+  /** The run read both files, waited on a card in its thread, and ended after the bot's stream did. */
+  function ended(over: { stored?: () => Promise<Record<string, unknown> | null>; view?: () => Promise<never> } = {}) {
+    const store = new InMemoryInboxStore();
+    const sent: Array<Record<string, unknown>> = [];
+    const stored = async () => ({
+      _id: CHAT,
+      initiator: DANA,
+      messages: [
+        { _id: '000000000000000000000001', messageType: 'user_query', content: 'compare them', createdAt: new Date(1) },
+        {
+          _id: '000000000000000000000002',
+          messageType: 'bot_response',
+          runId: 'r1',
+          content: 'FACT-a [1] and FACT-b [2].\n\n::artifact[report.csv](record:rec-made){text/csv|10|rec-made|v1}',
+          citations: [cite('rec-a', 1), cite('rec-b', 2)],
+          sourcesRead: { recordIds: ['rec-a', 'rec-b'], complete: true, callsCounted: true },
+          sourcesGiven: { recordIds: [], complete: true },
+          createdAt: new Date(2),
+        },
+      ],
+    });
+    const service = new ThreadReplyService({
+      leases: store,
+      claims: store,
+      conversations: { finishedConversation: over.stored ?? stored },
+      view: over.view ?? ((viewer, conversation, opts) => redactRunConversationFor(appConfig, viewer, conversation, opts)),
+      poster: new SlackBotThreadReplies(
+        async () => [{ botId: 'bot-1', botToken: 'xoxb-1' }],
+        () => ({ chat: { postMessage: async (args) => void sent.push(args) } }),
+        () => 'https://pipeshub.example/',
+      ),
+      now: () => NOW,
+    });
+    const end = () => service.runEnded(run({ orgId: ORG, sessionId: CHAT, actorId: DANA }));
+    return { sent, end };
+  }
+  const onlySaid = (sent: Array<Record<string, unknown>>, text: string) => {
+    expect(JSON.stringify(sent)).to.not.match(ANSWER_WORDS);
+    expect(sent.map((m) => m['text'])).to.deep.equal([text]);
+  };
+
+  it('nothing closed: the whole answer, its sources and its file, once, also when the end is told again', async () => {
+    const { sent, end } = ended();
+    expect(await end()).to.equal('posted');
+    const posts = sent.length;
+    const body = JSON.stringify(sent);
+    for (const part of ['FACT-a', 'FACT-b', 'NAME-rec-a', 'NAME-rec-b', 'report.csv']) expect(body, part).to.include(part);
+    expect(body).to.not.include('Open the conversation in PipesHub');
+    expect(await end()).to.equal('claimed_elsewhere');
+    expect(sent).to.have.length(posts);
+  });
+
+  it('both files closed before the run ended: the words the chat has for it and its link, once', async () => {
+    readable = [];
+    const { sent, end } = ended();
+    expect(await end()).to.equal('posted');
+    onlySaid(sent, `${HIDDEN} ${LINK}`);
+    expect(await end()).to.equal('claimed_elsewhere');
+    expect(sent).to.have.length(1);
+  });
+
+  it('one closed between the end and the post, the other still open: none of the answer, not half of it', async () => {
+    const world = ended();
+    readable = ['rec-b', 'rec-made'];
+    expect(await world.end()).to.equal('posted');
+    onlySaid(world.sent, `${HIDDEN} ${LINK}`);
+  });
+
+  it('a file it read was deleted: none of it, and its link', async () => {
+    readable = ['rec-b', 'rec-made'];
+    deleted = ['rec-a'];
+    const { sent, end } = ended();
+    expect(await end()).to.equal('posted');
+    expect(JSON.stringify(sent)).to.not.match(ANSWER_WORDS);
+    expect(sent).to.have.length(1);
+    expect(String(sent[0]!['text']).endsWith(` ${LINK}`)).to.equal(true);
+  });
+
+  for (const [what, code] of [["the person who asked was removed", 403], ['the check is down', 503]] as const) {
+    it(`${what}: none of it, and the thread is told that it couldn't be checked`, async () => {
+      status = code;
+      const { sent, end } = ended();
+      expect(await end()).to.equal('posted');
+      onlySaid(sent, `${UNCHECKED} ${LINK}`);
+    });
+  }
+
+  it('the chat, or its check, cannot be read at all: the same words, once, and no silence', async () => {
+    const down = () => Promise.reject(new Error('down'));
+    for (const over of [{ stored: down }, { view: down }]) {
+      const { sent, end } = ended(over);
+      expect(await end()).to.equal('posted');
+      onlySaid(sent, `${UNCHECKED} ${LINK}`);
+      expect(await end()).to.equal('claimed_elsewhere');
+    }
   });
 });

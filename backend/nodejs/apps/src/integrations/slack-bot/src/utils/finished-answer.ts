@@ -26,6 +26,8 @@ export interface FinishedBotResponse {
   truncatedBy?: string;
   budgetScope?: string;
   runOutcome?: { closing?: unknown };
+  /** Set when the reader may not read it: `content` is what they are told instead. */
+  answerHidden?: unknown;
 }
 
 /**

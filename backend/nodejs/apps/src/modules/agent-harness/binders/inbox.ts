@@ -208,12 +208,14 @@ export const bindInbox: HarnessBinder = ({
   if (
     dependencies.slackThreads !== undefined &&
     dependencies.conversationReader !== undefined &&
+    dependencies.conversationView !== undefined &&
     container.isBound(AGENT_HARNESS_EXECUTION_SERVICE)
   ) {
     const replies = new ThreadReplyService({
       leases: store,
       claims: store,
       conversations: dependencies.conversationReader,
+      view: dependencies.conversationView,
       poster: dependencies.slackThreads,
       ...(logger !== undefined ? { logger } : {}),
     });

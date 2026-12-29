@@ -1705,6 +1705,51 @@ describe('agent-harness projection: RunStreamService', () => {
           });
         }
 
+        /** Its answer is lost before the run asks for approval. */
+        const lostBefore = async (world: World) => {
+          const opened = open(world, { audience });
+          world.commit(READ);
+          await later(1000);
+          closed = ['rec-read'];
+          await later(6000);
+          return opened;
+        };
+
+        it(`${audience}: lost before it asks: it still ends at the card, naming nothing of it`, async () => {
+          const world = parked();
+          const opened = await lostBefore(world);
+          world.commit(SUSPENDED);
+          await later(6000);
+          await handedOff(opened);
+          expect((opened.sink.frames().at(-1)!['result'] as { meta: Record<string, unknown> }).meta['waitingOn']).to.deep.equal([]);
+        });
+
+        it(`${audience}: lost, then approved before the stream reads on, not claimed yet: it reads on to the run's end`, async () => {
+          const world = parked();
+          const { sink, handle } = await lostBefore(world);
+          world.commit(RESUMED - 1);
+          await later(6000);
+          expect(sink.ended).to.equal(false);
+          world.commit(Number.MAX_SAFE_INTEGER);
+          await later(6000);
+          await handle.done;
+          expect(sink.frames().at(-1)!.type).to.equal('RUN_FINISHED');
+          expect(sink.body).to.not.include('"awaiting"');
+        });
+
+        it(`${audience}: lost, suspended and then stopped in one read: it ends as a stopped run does`, async () => {
+          const world = parked();
+          const { events } = world.journal;
+          const at = events.findIndex((e) => e.seq === SUSPENDED) + 1;
+          events.splice(at, events.length, { ...events[at]!, type: 'run.cancelled', data: { by: 'user' } });
+          const { sink, handle } = await lostBefore(world);
+          world.commit(Number.MAX_SAFE_INTEGER);
+          await later(6000);
+          await handle.done;
+          expect(sink.ended).to.equal(true);
+          expect(sink.body).to.not.include('"awaiting"');
+        });
+
         it(`${audience}: suspended while no check answers: what waited is left out and it ends at the card`, async () => {
           const world = parked();
           const opened = open(world, { audience });

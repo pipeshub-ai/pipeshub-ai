@@ -1773,7 +1773,7 @@ class RunStream implements StreamHandle {
   /** D-MCP-ASK, D-SLACK-ASK: an audience that cannot show a card ends its stream where the run waits on one. */
   private async handOffIfAwaiting(): Promise<boolean> {
     // A withheld answer's card is in no frame.
-    const isParked = this.silent && this.parked && this.live?.lost !== true;
+    const isParked = this.silent && this.parked;
     if (
       !this.handsOff ||
       this.projector.terminal !== null ||

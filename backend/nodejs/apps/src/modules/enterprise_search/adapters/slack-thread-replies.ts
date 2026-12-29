@@ -3,6 +3,7 @@ import {
   finishedAnswer,
   newestBotResponse,
 } from '../../../integrations/slack-bot/src/utils/finished-answer';
+import { HIDDEN_UNCHECKED } from '../services/conversation/privacy/visibility';
 
 /** A Slack bot as the app's Slack integration configures it, by its configuration id. */
 export interface ThreadSlackBot {
@@ -57,6 +58,13 @@ export class SlackBotThreadReplies implements SlackThreadPoster {
       await slack.chat.postMessage({ ...thread, text: this.endWords(reply) });
       return 'posted';
     }
+    if (answer.answerHidden != null) {
+      await slack.chat.postMessage({
+        ...thread,
+        text: `${answer.content} ${this.openLink(reply)}`,
+      });
+      return 'posted';
+    }
     const finished = await finishedAnswer(answer);
     for (const blocks of [...finished.answer, ...finished.followUps]) {
       await slack.chat.postMessage({ ...thread, text: '', blocks });
@@ -67,8 +75,13 @@ export class SlackBotThreadReplies implements SlackThreadPoster {
     return 'posted';
   }
 
+  private openLink(reply: Parameters<SlackThreadPoster['post']>[0]): string {
+    return `<${this.frontendUrl().replace(/\/$/, '')}${reply.link}|Open the conversation in PipesHub>`;
+  }
+
   private endWords(reply: Parameters<SlackThreadPoster['post']>[0]): string {
-    const open = `<${this.frontendUrl().replace(/\/$/, '')}${reply.link}|Open the conversation in PipesHub>`;
+    const open = this.openLink(reply);
+    if (reply.end === 'unchecked') return `${HIDDEN_UNCHECKED} ${open}`;
     return reply.end === 'cancelled'
       ? `This was stopped in PipesHub. ${open} to see what was done.`
       : `I couldn't finish this. ${open} to see what happened.`;
