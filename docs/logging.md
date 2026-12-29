@@ -474,6 +474,7 @@ connector"). Each line carries `org_id`, `connector_id` and the `log_failure` fi
 | Event | Level | Meaning |
 | --- | --- | --- |
 | `connector_delete.request_unanswered` | WARNING | a store did not say whether the connector is marked `DELETING` or its delete recorded, so the request did not fail; if either is so, the delete goes on |
+| `connector_delete.left_marked` | WARNING | a delete was refused or failed and its `DELETING` mark could not be cleared; nothing is deleted, and the storage-release loop clears the mark within 35 minutes |
 | `connector_delete.event_not_sent` | WARNING | the delete event was not sent; the storage-release loop starts the delete |
 | `connector_delete.try_failed` | WARNING; ERROR for the last try | one try failed; `retry_in_s` is the wait before the next one, absent on the last |
 | `connector_delete.not_put_back` | the failure's level | the connector could not be put back: it stays `DELETING` and its delete goes on |

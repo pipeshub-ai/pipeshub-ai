@@ -406,7 +406,8 @@ async def test_a_busy_connector_is_answered_try_again(graph: InMemoryGraph, monk
         await router.delete_connector_instance("team", request, graph)
     assert refused.value.status_code == 503 and refused.value.detail == router.CONNECTOR_BUSY
     gateway = Path(__file__).parents[5] / "nodejs/apps/src/libs/errors/reader-friendly.ts"
-    assert f"'{router.CONNECTOR_BUSY}'," in gateway.read_text(encoding="utf-8")  # else the person reads a general sentence
+    for sentence in (router.CONNECTOR_BUSY, router.CONNECTOR_LEFT_MARKED):
+        assert f"'{sentence}'," in gateway.read_text(encoding="utf-8")  # else the person reads a general sentence
     assert refused.value.headers == {"Retry-After": "30"}
 
 

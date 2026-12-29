@@ -12,6 +12,7 @@ import pytest
 from app.connectors.services import connector_delete_request
 from app.connectors.services.connector_delete_request import (
     ConnectorBusyError,
+    ConnectorLeftMarkedError,
     request_connector_delete,
 )
 from app.connectors.services.storage_release import (
@@ -258,8 +259,9 @@ async def test_a_refused_delete_whose_mark_stays_records_and_sends_nothing(ended
 
     monkeypatch.setattr(graph, "update_node_fields_if_match", away)
     refused = ended_by == "a refusal"
-    with pytest.raises(ValueError if refused else asyncio.CancelledError, match="somebody" if refused else ""):
+    with pytest.raises(ConnectorLeftMarkedError if refused else asyncio.CancelledError) as ended:
         await _request(graph, producer, "IDLE", settings, _refuse if refused else cancelled)
+    assert isinstance(ended.value.__cause__, ValueError) is refused
     assert graph.node is not None and graph.node["status"] == "DELETING"
     assert len(tries) == 3 and producer.sent == []
     assert await list_pending_storage_releases(settings) == []
@@ -367,7 +369,7 @@ async def test_a_connector_held_by_another_write_keeps_nobody_waiting(held_for: 
         assert graph.node == {"_key": "c1", "type": "RSS", "status": "IDLE"}
         assert producer.sent == [] and await list_pending_storage_releases(settings) == []
     else:
-        with pytest.raises(RuntimeError, match="an agent"):
+        with pytest.raises(ConnectorLeftMarkedError):
             await asked
         assert producer.sent == []
     assert all(limit is not None and limit <= 0.2 for limit in limits)
@@ -438,7 +440,7 @@ async def test_a_mark_nobody_can_tell_of_is_not_a_delete_before_the_recheck(rech
 
     graph.update_nodes_if = graph.update_node_fields_if_match = away  # type: ignore[method-assign]
     if rechecks:
-        with pytest.raises(ConnectionError):
+        with pytest.raises(ConnectorLeftMarkedError):
             await _request(graph, producer, "IDLE", settings, _refuse)
         assert producer.sent == []
     else:

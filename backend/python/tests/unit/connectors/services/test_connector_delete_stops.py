@@ -696,7 +696,7 @@ async def test_what_a_refused_request_left_does_not_undo_a_newer_accepted_delete
         raise ConnectionError("no answer")
 
     world.graph.update_node_fields_if_match = cleared_then_marked_again
-    with pytest.raises(ValueError, match="an agent"):
+    with pytest.raises(connector_delete_request.ConnectorLeftMarkedError):
         await world.ask(_refused)
     await world.live()
     assert world.gone() and _ended_well(world) is None

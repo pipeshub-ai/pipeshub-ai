@@ -228,6 +228,7 @@ from app.connectors.core.sync.sync_runner import (
 from app.connectors.services.connector_delete_request import (
     REQUEST_WAIT_SECONDS,
     ConnectorBusyError,
+    ConnectorLeftMarkedError,
     request_connector_delete,
 )
 from app.connectors.services.event_service import evict_cached_connector
@@ -11038,8 +11039,10 @@ async def toggle_connector_instance(
         ) from e
 
 
-# The gateway shows it as it is only because its reader-friendly.ts lists it.
+# The gateway shows these two as they are only because its reader-friendly.ts lists them.
 CONNECTOR_BUSY = "This connector is busy right now, so it was not removed. Please try again in a moment."
+# 35 minutes: the storage-release loop clears a mark after GRACE_MS, SEARCH_SECONDS and one TICK_SECONDS at the latest.
+CONNECTOR_LEFT_MARKED = "This connector was not removed. It can show as being removed for up to 35 minutes; after that, please try again."
 
 
 async def _limit_delete_statements() -> None:
@@ -11233,6 +11236,12 @@ async def delete_connector_instance(
             detail=CONNECTOR_BUSY,
             headers={"Retry-After": "30"},
         ) from e
+    except ConnectorLeftMarkedError as e:
+        log_failure(logger, "connector_delete.left_marked", e, level=logging.WARNING, include_error_text=False,
+                    org_id=org_id, connector_id=connector_id)
+        if isinstance(e.__cause__, HTTPException):
+            raise e.__cause__  # refused: why it was matters more
+        raise HTTPException(status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=CONNECTOR_LEFT_MARKED) from e
     except Exception as e:
         logger.error(f"❌ Failed to initiate deletion for connector {connector_id}: {e}", exc_info=True)
         raise HTTPException(

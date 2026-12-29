@@ -114,6 +114,9 @@ const READER_WRITTEN_MESSAGES: ReadonlySet<string> = new Set([
   // backend/python/app/connectors/api/router.py (CONNECTOR_BUSY) — the 503 when
   // another write held a connector for as long as its delete may wait.
   'This connector is busy right now, so it was not removed. Please try again in a moment.',
+  // backend/python/app/connectors/api/router.py (CONNECTOR_LEFT_MARKED) — the
+  // 503 when a delete was not started but its DELETING mark is still there.
+  'This connector was not removed. It can show as being removed for up to 35 minutes; after that, please try again.',
   // backend/nodejs/apps/src/modules/mail/types/mail-event.types.ts
   // (SMTP_PROBLEM_MESSAGES) — the 502 from the mail route when the SMTP server
   // rejected the sign-in or could not be reached.

@@ -43,6 +43,11 @@ class ConnectorBusyError(RuntimeError):
     """The connector could not be marked for as long as the request may wait. Nothing was changed; asking again may work."""
 
 
+class ConnectorLeftMarkedError(RuntimeError):
+    """The delete was not started (the cause says why), but the connector may show as being deleted until the storage-release loop
+    clears its mark. Only a request with a ``recheck`` ends so."""
+
+
 async def request_connector_delete(
     graph_provider: Any,  # noqa: ANN401 - IGraphDBProvider
     producer: Any,  # noqa: ANN401 - the messaging producer
@@ -62,7 +67,7 @@ async def request_connector_delete(
     nothing, when the connector is already being deleted (or is gone): of concurrent requests only one marks it.
     Raises when the connector could not be marked or its delete not recorded, once the DELETING mark is gone:
     ``ConnectorBusyError`` when another write held the connector, or the graph did not answer, for as long as a request
-    may wait. Once it is recorded it is under way, whatever becomes of the events: the storage-release loop starts one whose event never
+    may wait; ``ConnectorLeftMarkedError`` when, with a ``recheck``, the mark may still be there. Once it is recorded it is under way, whatever becomes of the events: the storage-release loop starts one whose event never
     arrives. It is accepted too when nobody can say whether it is recorded or, without a ``recheck``, marked, as either is enough for that loop;
     if it turns out to be neither, the connector's status shows that it was not deleted. Returns None while not even the
     mark is certain: nobody may be told yet that the connector is being removed. The run that finds the mark tells them.
@@ -121,6 +126,8 @@ async def request_connector_delete(
             # A ``TimeoutError`` is this side giving up: the store may write the mark yet.
             unmarked = await _to_its_end(roll_back(may_be_unmarked=held and not chain_has(e, TimeoutError)))
             # A caller told of a failure must keep the connector. Noted as unconfirmed it does, also while the mark is still there.
+            if unmarked is None and recheck is not None:
+                raise ConnectorLeftMarkedError(f"the delete of connector {connector_id} was not started; its mark is cleared later") from e
             if unmarked or recheck is not None:
                 if held:
                     raise ConnectorBusyError(f"connector {connector_id} could not be marked in time; its delete was not started") from e
