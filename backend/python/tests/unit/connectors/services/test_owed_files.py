@@ -35,6 +35,7 @@ from app.utils.encryption.encryption_service import (
     SecretUnavailable,
 )
 from tests.support.in_memory_config import InMemoryConfigService
+from tests.support.log_capture import logged_line
 
 ORG, KB = "org-1", "kb-1"
 A, B = "65f1c0ffee0123456789abc1", "65f1c0ffee0123456789abc2"
@@ -340,7 +341,11 @@ async def test_an_entry_the_broker_refuses_does_not_hold_up_the_next_one(world: 
     assert [p["documentIds"] for p in world.queue] == [[B]]
 
 
-async def test_admins_are_told_once_when_files_wait_for_more_than_a_day_and_once_when_none_does(world: World) -> None:
+async def test_admins_are_told_once_when_files_wait_for_more_than_a_day_and_once_when_none_does(
+    world: World, caplog: pytest.LogCaptureFixture,
+) -> None:
+    world.logger = logging.getLogger("test-owed-files")
+    caplog.set_level(logging.WARNING, logger=world.logger.name)
     await world.ask()
     world.linked, world.storage_up = set(), False
     await world.run_for(24 * HOUR)
@@ -352,8 +357,8 @@ async def test_admins_are_told_once_when_files_wait_for_more_than_a_day_and_once
         "2 deleted files could not be removed from storage yet. PipesHub keeps trying. Please check the storage settings."
     )
     assert (told["orgId"], told["recipientRoles"], told["recipientUserIds"]) == (ORG, ["admin"], [])
-    warnings = [c for c in world.logger.warning.call_args_list if c.args[0] == "owed_files.waiting"]
-    assert [c.kwargs["extra"] for c in warnings] == [{"org_id": ORG, "files": 2}]
+    line = logged_line(caplog.records, logging.WARNING, "owed_files.waiting")
+    assert (line.org_id, line.files) == (ORG, 2)
 
     world.storage_up = True
     await world.run_for(14 * HOUR)
