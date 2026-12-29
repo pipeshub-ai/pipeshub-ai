@@ -29,6 +29,7 @@ import { storedScopeOf } from './stored-scope';
 import { formatPreviousConversations, getMessages } from './utils';
 import {
   ANSWER_LOST,
+  ANSWER_UNCONFIRMED,
   askerOf,
   broughtBy,
   givenWithPicks,
@@ -383,6 +384,7 @@ export const ownAnswerCheck =
     known.deadline = Date.now() + HISTORY_CHECK_MS;
     const viewer = viewerOf(userId, orgId);
     const shown = new Set<string>();
+    const unconfirmed = new Set<string>();
     for (const sessionId of new Set(rows.map((row) => row.sessionId))) {
       const chat = await repo.findHarnessSession(sessionId, orgId);
       // Not a chat of this org: nothing of it is shown.
@@ -396,11 +398,15 @@ export const ownAnswerCheck =
         { known, ...(agentKey !== undefined && { agentChat: true, agentKey }) },
       );
       for (const row of seen) {
-        if (row.runId !== undefined && !isHidden(row as unknown as Row))
-          shown.add(row.runId);
+        if (row.runId === undefined) continue;
+        const { answerHidden } = row as { answerHidden?: { reason?: string } };
+        if (!isHidden(row as unknown as Row)) shown.add(row.runId);
+        else if (answerHidden?.reason === ANSWER_UNCONFIRMED.reason)
+          unconfirmed.add(row.runId);
       }
     }
-    return { shown, absent };
+    for (const runId of shown) unconfirmed.delete(runId);
+    return { shown, absent, unconfirmed };
   };
 
 /** One check of what a running answer cites gives up after this. */

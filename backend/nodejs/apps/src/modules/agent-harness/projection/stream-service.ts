@@ -429,6 +429,8 @@ class RunStream implements StreamHandle {
   /** A job's request has ended: the chat's verdict on its answer holds for the job already. */
   private requestOver = false;
   private requestJudged = false;
+  /** That verdict could not be had yet: nothing more of the job is sent until it can. */
+  private lacksVerdict = false;
   /** A job's: its request is looked at again this often, whatever the job does meanwhile. */
   private requestClock: NodeJS.Timeout | null = null;
   /** The sources the client's copy of the answer names. */
@@ -729,13 +731,22 @@ class RunStream implements StreamHandle {
   ): Promise<JournalEvent[]> {
     // What a running answer rests on is asked about first: a read that repeats its journal shows nothing of a lost one.
     if (this.live !== null) await this.decideLive(read, this.live, reread);
-    await this.ownAnswerHidden(
-      read.some(
-        (event) =>
-          event.runId === this.request.run.runId &&
-          TERMINAL_EVENTS.has(event.type),
-      ),
+    const ended = read.some(
+      (event) =>
+        event.runId === this.request.run.runId &&
+        TERMINAL_EVENTS.has(event.type),
     );
+    if (
+      this.live !== null &&
+      this.answerHidden === false &&
+      this.requestOver &&
+      !this.requestJudged &&
+      !ended
+    ) {
+      await this.lookAtRequest(this.live);
+      await this.passes();
+    }
+    await this.ownAnswerHidden(ended);
     if (this.silent && !this.held && !this.foldedHidden) {
       this.foldedHidden = true;
       await this.refoldHidden();
@@ -763,8 +774,9 @@ class RunStream implements StreamHandle {
    * Decided before anything of the run is projected. A run still going hides nothing by this, unless it is a job whose
    * request has ended, so a stream opened on one decides again when a read brings the run's end (`ended`), before
    * anything of that read is sent. A job that ended while its request goes on is judged by what the request rests on.
+   * `sure`: a check that could not be made settles nothing, and throws (`OwnRunViews.hidden`).
    */
-  private async ownAnswerHidden(ended = false): Promise<boolean> {
+  private async ownAnswerHidden(ended = false, sure = false): Promise<boolean> {
     const { run, audience } = this.request;
     const over = ended || TERMINAL_RUN_STATUSES.has(run.status);
     if (
@@ -781,6 +793,7 @@ class RunStream implements StreamHandle {
           TERMINAL_RUN_STATUSES.has(run.status)
             ? run
             : { ...run, status: 'completed' },
+          sure,
         ));
       // Only an answer settles it: a read that failed is made again.
       this.requestJudged = requestOver;
@@ -908,9 +921,13 @@ class RunStream implements StreamHandle {
     if (citing !== undefined && !live.lost) this.lastCited = citing;
   }
 
-  /** A journal of what the answer rests on could not be read the last time. */
+  /** A journal of what the answer rests on could not be read the last time, or the chat's verdict not be had. */
   private get isUnread(): boolean {
-    return this.childJournals.isUnread || this.requestJournals.isUnread;
+    return (
+      this.childJournals.isUnread ||
+      this.requestJournals.isUnread ||
+      (this.lacksVerdict && !this.requestJudged)
+    );
   }
 
   /** While that is so nothing more is sent, as while no check answers; the clock reads it again. */
@@ -921,7 +938,7 @@ class RunStream implements StreamHandle {
       if (await this.watchRequest(live, false)) batch.brought();
       await this.watchChildren(live, batch);
       if (batch.brings) live.brought(false);
-      if (this.isUnread) throw new Error('A journal can not be read');
+      if (this.isUnread) throw new Error('Not all of it can be read');
     });
   }
 
@@ -954,18 +971,19 @@ class RunStream implements StreamHandle {
 
   /**
    * The clock's look at a job's request while the job says nothing new itself: what it read since is asked about, and
-   * once it has ended the chat's verdict on its answer holds for the job. One that fails is made again. Whether that
-   * verdict is known, so that nothing more is to look at.
+   * once it has ended the chat's verdict on its answer holds for the job. One that fails is made again, and until the
+   * verdict is known the job waits, as while no check answers. Whether it is, so that nothing more is to look at.
    */
   private async lookAtRequest(live: LiveSources): Promise<boolean> {
     try {
       const was = this.silent;
       if (await this.watchRequest(live, true)) live.brought();
-      this.waitForUnread(live);
-      if ((await this.ownAnswerHidden()) && !was) this.sayLost();
+      if ((await this.ownAnswerHidden(false, true)) && !was) this.sayLost();
     } catch (error) {
       this.journalUnread(error);
     }
+    this.lacksVerdict = this.requestOver && !this.requestJudged;
+    this.waitForUnread(live);
     return this.requestJudged;
   }
 

@@ -62,6 +62,16 @@ describe("a finished run's views follow the answer its actor's chat shows", () =
     expect(await views([], sinon.stub().rejects(new Error('down'))).hidden(run('run-1'))).to.equal(true);
   });
 
+  it('asked to be sure, it throws for what could not be checked, and only for that', async () => {
+    const unconfirmed = { ...verdicts([]), unconfirmed: new Set(['run-1']) };
+    for (const check of [sinon.stub().rejects(new Error('down')), sinon.stub().resolves(unconfirmed)]) {
+      expect(await views([], check).hidden(run('run-1'))).to.equal(true);
+      expect(await views([], check).hidden(run('run-1'), true).catch((error: unknown) => error)).to.be.instanceOf(Error);
+    }
+    expect(await views([], sinon.stub().resolves(verdicts([]))).hidden(run('run-1'), true)).to.equal(true);
+    expect(await views([], sinon.stub().resolves(verdicts(['run-1']))).hidden(run('run-1'), true)).to.equal(false);
+  });
+
   it('no answer of a run still going is asked about, and nothing is where no check is bound', async () => {
     const check = sinon.stub().resolves(verdicts([]));
     expect(await views([], check).hidden(run('run-1', { status: 'running' }))).to.equal(false);

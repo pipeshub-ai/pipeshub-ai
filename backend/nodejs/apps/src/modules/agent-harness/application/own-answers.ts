@@ -36,6 +36,8 @@ export interface OwnAnswerVerdicts {
   shown: ReadonlySet<string>;
   /** The chat holds no answer of the run: it was regenerated, or never had one. */
   absent: ReadonlySet<string>;
+  /** Not shown only because the check could not be made now: asked again, it may be. */
+  unconfirmed?: ReadonlySet<string>;
 }
 
 /** The conversation module's check of which of these answers their chat shows the person now. */
@@ -217,10 +219,11 @@ export class OwnRunViews {
 
   /**
    * Whether `run` is hidden from its actor now. Of a run still going this holds for this read alone: what is open again
-   * is shown again, and its end is judged by the chat's answer.
+   * is shown again, and its end is judged by the chat's answer. What could not be checked now counts as hidden; `sure`:
+   * it throws instead.
    */
-  async hidden(run: RunRef): Promise<boolean> {
-    return (await this.hiddenAmong([run])).has(run.runId);
+  async hidden(run: RunRef, sure = false): Promise<boolean> {
+    return (await this.hiddenAmong([run], undefined, sure)).has(run.runId);
   }
 
   /** What `run` rests on while its root run is going; null once that ended, or when nothing can say it. */
@@ -240,8 +243,19 @@ export class OwnRunViews {
   async hiddenAmong(
     runs: readonly RunRef[],
     viewerId?: string,
+    sure = false,
   ): Promise<ReadonlySet<string>> {
-    const { ended, shown, closed } = await this.verdicts(runs, viewerId);
+    const { ended, shown, closed, unconfirmed } = await this.verdicts(
+      runs,
+      viewerId,
+    );
+    if (
+      sure &&
+      ended.some(
+        ({ root }) => root !== null && unconfirmed?.has(root.runId) === true,
+      )
+    )
+      throw new Error('Whether the chat shows the answer could not be checked');
     return new Set([
       ...closed,
       ...ended
@@ -335,6 +349,10 @@ export class OwnRunViews {
         });
       } catch {
         // Nothing confirmed them: hidden, as the chat hides an answer it could not check.
+        verdicts = {
+          ...NOTHING_CONFIRMED,
+          unconfirmed: new Set(answers.keys()),
+        };
       }
     }
     return { ...verdicts, ended, closed };

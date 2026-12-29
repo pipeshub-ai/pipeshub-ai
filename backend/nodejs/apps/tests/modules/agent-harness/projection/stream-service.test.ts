@@ -1944,6 +1944,8 @@ describe('agent-harness projection: RunStreamService', () => {
       /** Counts down with each read of the request; the one that brings it to 0 fails. */
       let failsIn: number;
       let answerShown: boolean;
+      /** The chat can't check the request's answer now. */
+      let isUnconfirmed: boolean;
       /** The run is a job of a request that read `rec-request` and was given `rec-given`. */
       const jobOf = (status: HarnessRun['status'] = 'running') => {
         const world = reading();
@@ -1953,6 +1955,7 @@ describe('agent-harness projection: RunStreamService', () => {
         };
         read(1, 'rec-request');
         answerShown = true;
+        isUnconfirmed = false;
         isDown = false;
         failsIn = 0;
         request = { ...world.run, runId: REQUEST, status, sourcesGiven: { recordIds: ['rec-given'], complete: true } } as HarnessRun;
@@ -1964,7 +1967,11 @@ describe('agent-harness projection: RunStreamService', () => {
               return runId === REQUEST ? request : null;
             },
           },
-          () => async ({ answers }) => ({ shown: new Set(answerShown ? answers.map((a) => a.runId) : []), absent: new Set() }),
+          () => async ({ answers }) => {
+            const runIds = new Set(answers.map((a) => a.runId));
+            if (isUnconfirmed) return { shown: new Set(), absent: new Set(), unconfirmed: runIds };
+            return { shown: answerShown ? runIds : new Set(), absent: new Set() };
+          },
           {
             readJournal: async ({ runId }, after) => world.visible.filter((e) => e.runId === runId && e.seq > after),
             check: () => (asked) => world.openNow(asked),
@@ -2143,6 +2150,46 @@ describe('agent-harness projection: RunStreamService', () => {
         await later(5100);
         expect(sink.body.split(JSON.stringify([TAKE_BACK]))).to.have.length(2);
       });
+
+      it('its request ends while neither check answers: nothing is taken back, and the words go on once both do', async () => {
+        const { world, watch } = jobOf();
+        const { sink } = watch();
+        world.commit(READ);
+        await later(100);
+        world.openNow.callsFake(() => new Promise(() => undefined));
+        await later(20_000);
+        isUnconfirmed = true;
+        request = { ...request!, status: 'completed' };
+        await later(10_100);
+        await speaks(world);
+        expect(sink.body).to.not.match(WORDS).and.to.not.include(JSON.stringify([TAKE_BACK]));
+        isUnconfirmed = false;
+        world.openNow.callsFake(({ recordIds }) => Promise.resolve(saidOf(recordIds, recordIds)));
+        await later(90_000);
+        expect(text(sink.frames())).to.equal('You get 25 days of paid leave a year.');
+        expect(sink.body).to.not.include(JSON.stringify([TAKE_BACK]));
+      });
+
+      for (const [isShown, then] of [[true, 'they go on'], [false, 'all shown of the job goes']] as const) {
+        it(`its request has ended and only the chat can't check its answer: the job's words wait; once it can, ${then}`, async () => {
+          const { world, watch } = jobOf();
+          const { sink } = watch();
+          world.commit(READ);
+          await later(100);
+          isUnconfirmed = true;
+          request = { ...request!, status: 'completed' };
+          await later(5100);
+          world.commit(10);
+          await speaks(world);
+          await later(10_000);
+          expect(sink.body).to.not.match(WORDS).and.to.not.include(JSON.stringify([TAKE_BACK]));
+          isUnconfirmed = false;
+          answerShown = isShown;
+          await later(90_000);
+          expect(text(sink.frames())).to.equal(isShown ? 'You get 25 days of paid leave a year.' : '');
+          expect(sink.body.includes(JSON.stringify([TAKE_BACK]))).to.equal(!isShown);
+        });
+      }
 
       it('its request is gone: nothing of the job, whether that was so when it was opened or came later', async () => {
         const { world, watch } = jobOf();

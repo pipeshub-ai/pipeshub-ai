@@ -1280,6 +1280,15 @@ describe("the harness's checks of a person's own answers", () => {
       expect(await shown(['run-2', 'run-4'])).to.deep.equal(['run-4'])
     })
 
+    it('says which are hidden only because the check gave no answer', async () => {
+      rows = [ask(1, 'budget?'), answer(2, FACT, { citations: [cite('rec-1')] })]
+      expect([...((await verdicts(['run-2'])).unconfirmed ?? [])]).to.deep.equal([])
+      accessStatus = 503
+      const checked = await verdicts(['run-2'])
+      expect([...checked.shown]).to.deep.equal([])
+      expect([...(checked.unconfirmed ?? [])]).to.deep.equal(['run-2'])
+    })
+
     it('not one that names no source once a record its run read is lost, nor what repeats it; both show while it is open', async () => {
       const read = { recordIds: ['rec-1'], complete: true }
       const none = { recordIds: [], complete: true }
