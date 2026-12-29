@@ -12,8 +12,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.agents.actions.knowledge_graph.ops import merged_listings
-from app.agents.actions.knowledge_graph.ops import people as people_op
+from app.agents.actions.knowledge_graph.ops import merged_listings, people_named
 from app.agents.actions.knowledge_graph.ops import record_query as op
 from app.agents.actions.knowledge_graph.ops.entity_discovery import (
     NAMED_ENTITIES_DISABLED_MSG,
@@ -52,7 +51,7 @@ def _state(users: list[dict] = (), *, named: bool = True, **extra: Any) -> dict[
     graph = MagicMock()
     graph.find_users = AsyncMock(return_value=list(users))
     graph.find_people = AsyncMock(return_value=[])
-    graph.find_named_nodes = AsyncMock(return_value=[])
+    graph.find_named_nodes = AsyncMock(return_value=[{**u, "collection": "users"} for u in users])
     graph.get_person_nodes = AsyncMock(return_value=[])
     policy = KnowledgeGraphPolicy(mode=KnowledgeGraphMode.FULL, named_entities=named, record_query=True)
     return {"graph_provider": graph, "org_id": "org", "user_email": "me@x.io",
@@ -75,10 +74,10 @@ def readable(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
     """User id -> the readable record keys the visibility probe finds for that person."""
     pages: dict[str, list[str]] = {}
 
-    async def offsets(graph: object, context: object, people: list[list[tuple[str, str]]], **_: Any) -> list[int | None]:  # noqa: ANN401
-        return [0 if pages.get(nodes[0][1]) else None for nodes in people]
+    async def readable(graph: object, context: object, people: list[list[tuple[str, str]]], **_: Any) -> tuple[list[bool], bool]:  # noqa: ANN401
+        return [bool(pages.get(nodes[0][1])) for nodes in people], True
 
-    monkeypatch.setattr(people_op, "readable_person_offsets", AsyncMock(side_effect=offsets))
+    monkeypatch.setattr(people_named, "readable_people", AsyncMock(side_effect=readable))
     return pages
 
 
@@ -97,8 +96,7 @@ async def test_a_name_naming_one_person_runs_with_every_node_of_their_email(
     (cond,) = _ran(engine).where
     assert isinstance(cond, PersonCondition) and cond.person.ids == ["u-p", "p-p"]
     assert 'Person "priya nair" is Priya Nair (priya@x.io).' in text
-    people_op.readable_person_offsets.assert_awaited()
-    assert people_op.readable_person_offsets.await_args.kwargs["edge_types"] == ["ASSIGNED_TO"]
+    assert people_named.readable_people.await_args.kwargs["edge_types"] == ["ASSIGNED_TO"]
 
 
 async def test_a_name_that_fits_several_people_counts_them_all_and_tells_each_apart(
@@ -215,11 +213,11 @@ async def test_a_name_in_several_roles_is_found_by_a_readable_record_in_any_of_t
     roles=["assignee", "involved"] call listed the ticket, so the merged one must too."""
     probes: list[list[str]] = []
 
-    async def offsets(graph: object, context: object, people: list, *, edge_types: list[str], **_: Any) -> list:  # noqa: ANN401
+    async def readable(graph: object, context: object, people: list, *, edge_types: list[str], **_: Any) -> tuple[list[bool], bool]:  # noqa: ANN401
         probes.append(list(edge_types))
-        return [0 if "ASSIGNED_TO" in edge_types else None for _ in people]
+        return ["ASSIGNED_TO" in edge_types for _ in people], True
 
-    monkeypatch.setattr(people_op, "readable_person_offsets", AsyncMock(side_effect=offsets))
+    monkeypatch.setattr(people_named, "readable_people", AsyncMock(side_effect=readable))
     ok, text = await merged_listings.find_records_for_person(
         _state([PRIYA]), person="Priya Nair", roles=["assignee", "involved"],
     )

@@ -47,6 +47,7 @@ from app.modules.retrieval.record_query.model import (
 from app.modules.retrieval.record_query.pushdown import pushdown
 from app.modules.retrieval.record_query.role_carriers import known_role_carriers
 from app.modules.retrieval.selection_scope import candidate_filters
+from app.utils import clock
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -201,9 +202,10 @@ async def reconcile(
     ) if proof.ids else []
     # The count left these out (an archived page it matched is not in matched_ids): never offered back as possible.
     rows, archived = split_archived(resolved, rows)
-    if rows and (pushed.get("facts") or {}).get("parents"):
-        # Rows carry raw parent ids; a parent condition reads only a parent the user can open, as the engine's do.
-        await ParentAdmission(graph, context, WINDOW).settle(rows)
+    # Rows carry raw parent ids; a parent condition reads only a parent the user can open, as the engine's do.
+    if rows and (pushed.get("facts") or {}).get("parents") and await ParentAdmission(graph, context, WINDOW).settle(
+            rows, proof, deadline=clock.monotonic() + deadline_seconds):
+        raise TimeoutError("the parents of a search hit were not all read")
     rows = [resolve_row(row, attributes) for row in rows]
     sort_ts = {k.id: k.sort_ts for k in found.keys}
     carriers = await known_role_carriers(

@@ -256,6 +256,7 @@ from app.services.graph_db.common.record_query_fragments import (
     cypher_link_hop,
     fragments_for,
     hierarchy_fragments_for,
+    parents_at_most,
     stamp_prefix,
 )
 from app.services.graph_db.common.record_query_rows import (
@@ -31716,9 +31717,10 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 entity_params[f"ent_{i}"], entity_params[f"ent_{i}_type"] = str(entity["id"]), str(entity["type"])
                 named.append(f"CASE WHEN {condition} THEN {{type: $ent_{i}_type, id: $ent_{i}}} END")
         entities = f"[x IN [{', '.join(named)}] WHERE x IS NOT NULL]" if named else "[]"
-        row = self._record_query_row(pushdown.get("facts") or {}, entity_params)
-        parents = (f", parentIds: {hierarchy_fragments_for(Dialect.CYPHER).parent_ids('rec', 'families', 'containment', 'content_types', admitted=admitted)}"
-                   if (pushdown.get("facts") or {}).get("parents") else "")
+        facts = pushdown.get("facts") or {}
+        row = self._record_query_row(facts, entity_params)
+        parents = (f", parentIds: {hierarchy_fragments_for(Dialect.CYPHER).parent_ids('rec', 'families', 'containment', 'content_types', 'at_most', admitted=admitted)}"
+                   if facts.get("parents") else "")
         rows = await self.client.execute_query(
             f"""
             UNWIND $record_ids AS rid
@@ -31731,6 +31733,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 "families": family_type_sets(),
                 "content_types": sorted(CONTENT_TYPES),
                 "containment": containment_param(),
+                "at_most": parents_at_most(facts),
                 "org_id": org_id,
                 "record_ids": list(dict.fromkeys(record_ids)),
                 "person_edges": list(PERSON_EDGES),

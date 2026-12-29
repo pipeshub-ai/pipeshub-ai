@@ -1096,8 +1096,8 @@ def render(
     lines += [fixed.READ_AS.format(word=word, field=c.field, value=value) for c in walk_conditions(query.where)
               if isinstance(c, FieldCondition) for word, value in c.read_as.items()]
     lines += word_lines or []
-    lines += [fixed.WORDS_WITHOUT_MATCH.format(field=name, words=", ".join(f'"{w}"' for w in words))
-              for name, words in result.words_without_match.items()]
+    none_has = fixed.WORDS_WITHOUT_MATCH_READ if result.approximate else fixed.WORDS_WITHOUT_MATCH
+    lines += [none_has.format(field=name, words=", ".join(f'"{w}"' for w in words)) for name, words in result.words_without_match.items()]
     if result.finished:
         lines.append(fixed.PAST_DUE_FINISHED.format(n=fixed.count_text(result.finished, complete=not result.approximate)))
     if caller_note:

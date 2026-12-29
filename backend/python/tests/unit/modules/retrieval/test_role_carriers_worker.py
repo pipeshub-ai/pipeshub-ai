@@ -192,27 +192,112 @@ async def test_a_connector_another_process_pages_is_not_asked_about_by_every_que
     assert graph.calls == 2 and not work.queue
 
 
+READY = frozenset({"TICKET:ASSIGNED_TO"})
+
+
+class _OneOfThree:
+    """"linear" is known, "jira" is complete after one page and "gm" never. The steps the caller takes are noted in order;
+    ``second_read`` is what reading the sets again does."""
+
+    def __init__(self, second_read: Any) -> None:  # noqa: ANN401
+        self.steps: list[str] = []
+        self.second_read = second_read
+
+    async def get_role_carriers(self, org_id: str, app_ids: list[str]) -> dict[str, frozenset[str] | None]:
+        self.steps.append("read")
+        if self.steps.count("read") == 1:
+            return {"gm": None, "jira": None, "linear": READY}
+        return await self.second_read()
+
+    async def backfill_role_carriers(self, org_id: str, app_id: str, *, limit: int = 500) -> bool | None:
+        self.steps.append(app_id)
+        await asyncio.sleep(0)
+        return app_id == "jira"
+
+
+@pytest.fixture
+def paged_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A question's own paging ends after one page of each connector, however long that takes on this machine."""
+    page = role_carriers._page_now  # pyright: ignore[reportPrivateUsage]
+
+    async def once(graph: Any, org_id: str, app_ids: list[str], until: float) -> bool:  # noqa: ANN401
+        done = [await page(_Bounded(graph), org_id, [app_id], until) for app_id in app_ids]
+        return any(done)
+
+    class _Bounded:
+        """Ends a connector's turns after its first page: a failed page does."""
+
+        def __init__(self, graph: Any) -> None:  # noqa: ANN401
+            self.graph = graph
+
+        async def backfill_role_carriers(self, org_id: str, app_id: str, *, limit: int) -> bool | None:
+            if not await self.graph.backfill_role_carriers(org_id, app_id, limit=limit):
+                raise ConnectionError("no more pages in this test")
+            return True
+
+    monkeypatch.setattr(role_carriers, "_page_now", once)
+
+
+@pytest.mark.usefixtures("paged_once")
 @pytest.mark.parametrize("ends", [ConnectionError("store down"), asyncio.CancelledError()], ids=["the read fails", "the question is cancelled"])
 async def test_what_a_waiting_question_leaves_unread_is_queued_however_its_wait_ends(_fresh_worker: _Work, ends: BaseException) -> None:
     """One connector was paged to its end while the question waited, so what is stored is read again. That read ended, and the
     connector the wait did not finish was left to nobody."""
-    ready = frozenset({"TICKET:ASSIGNED_TO"})
+    async def ending() -> dict[str, frozenset[str] | None]:
+        raise ends
 
-    class _Several(_Graph):
-        async def get_role_carriers(self, org_id: str, app_ids: list[str]) -> dict[str, frozenset[str] | None]:
-            if self.calls:
-                raise ends
-            return {"gm": None, "jira": None, "linear": ready}
-
-        async def backfill_role_carriers(self, org_id: str, app_id: str, *, limit: int = 500) -> bool | None:
-            self.calls += 1
-            await asyncio.sleep(0.001)
-            return app_id == "jira"
-
-    asked = known_role_carriers(_Several(), "org", ["gm", "jira", "linear"], wait_seconds=0.03)
+    graph = _OneOfThree(ending)
+    asked = known_role_carriers(graph, "org", ["gm", "jira", "linear"], wait_seconds=60.0)
     if isinstance(ends, asyncio.CancelledError):
         with pytest.raises(asyncio.CancelledError):
             await asked
     else:
-        assert await asked == {"linear": ready}
+        assert await asked == {"linear": READY}
+    assert graph.steps[:4] == ["read", "gm", "jira", "read"]
     assert set(_fresh_worker.queue) == {("org", "gm"), ("org", "jira")}
+
+
+@pytest.mark.usefixtures("paged_once")
+async def test_what_a_waiting_question_paged_is_read_again_and_used(_fresh_worker: _Work) -> None:
+    async def complete() -> dict[str, frozenset[str] | None]:
+        return {"gm": None, "jira": READY}
+
+    graph = _OneOfThree(complete)
+    assert await known_role_carriers(graph, "org", ["gm", "jira", "linear"], wait_seconds=60.0) == {"jira": READY, "linear": READY}
+    assert set(_fresh_worker.queue) == {("org", "gm")}
+
+
+@pytest.mark.usefixtures("paged_once")
+async def test_reading_the_sets_again_does_not_outlast_the_wait_of_the_question(_fresh_worker: _Work) -> None:
+    """The pages were held to the wait, and the read after them was not: a store that hung there held up the question."""
+    hung = asyncio.Event()
+
+    async def hanging() -> dict[str, frozenset[str] | None]:
+        await hung.wait()
+        return {}
+
+    graph = _OneOfThree(hanging)
+    known = await asyncio.wait_for(known_role_carriers(graph, "org", ["gm", "jira", "linear"], wait_seconds=0.2), 20)
+    assert known == {"linear": READY} and graph.steps[:4] == ["read", "gm", "jira", "read"]
+    assert set(_fresh_worker.queue) == {("org", "gm"), ("org", "jira")}
+
+
+async def test_a_large_connector_does_not_use_up_the_time_to_read_what_a_small_one_completed(
+    _fresh_worker: _Work, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """"gm" is paged until the time for pages is over. "jira" was complete after one page, and the question can still use it."""
+    now = [0.0]
+    monkeypatch.setattr(role_carriers.clock, "monotonic", lambda: now[0])
+
+    class _Slow(_OneOfThree):
+        async def backfill_role_carriers(self, org_id: str, app_id: str, *, limit: int = 500) -> bool | None:
+            now[0] += 1.0
+            return await super().backfill_role_carriers(org_id, app_id, limit=limit)
+
+    async def complete() -> dict[str, frozenset[str] | None]:
+        await asyncio.sleep(0)
+        return {"gm": None, "jira": READY}
+
+    graph = _Slow(complete)
+    assert await known_role_carriers(graph, "org", ["gm", "jira", "linear"], wait_seconds=10.0) == {"jira": READY, "linear": READY}
+    assert now[0] < 10.0 and graph.steps.count("gm") > 3

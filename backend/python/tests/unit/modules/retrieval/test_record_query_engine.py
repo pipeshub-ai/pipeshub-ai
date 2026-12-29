@@ -21,6 +21,7 @@ from app.modules.retrieval.person_identity import MAX_PERSON_NODES
 from app.modules.retrieval.record_query import engine, paging, policy
 from app.modules.retrieval.record_query.model import RecordQuery, day_start_ms
 from app.modules.retrieval.record_query.relative_time import TimeAnchor
+from app.services.graph_db.common.record_query_fragments import PARENTS_PER_ROW
 from app.services.graph_db.common.record_query_rows import (
     CandidateKey,
     RecordCandidates,
@@ -93,11 +94,13 @@ class FakeProvider:
             return SimpleNamespace(rows=window, window_size=len(window), capped=capped)
         return RecordCandidates([CandidateKey(r["_key"], r["updatedAt"]) for r in rows], capped=capped)
 
-    async def get_record_query_rows(self, org_id: str, *, admitted: Any, **kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+    async def get_record_query_rows(self, org_id: str, *, admitted: Any, pushdown: Any = None, **kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
         record_ids = list(admitted.ids)
         self.row_reads.append(list(record_ids))
         by_id = {r["_key"]: r for r in self.rows}
-        return [dict(by_id[i]) for i in reversed(record_ids) if i in by_id]
+        at_most = ((pushdown or {}).get("facts") or {}).get("parents_at_most", PARENTS_PER_ROW)
+        return [{**by_id[i], **({"parentIds": by_id[i]["parentIds"][:at_most]} if "parentIds" in by_id[i] else {})}
+                for i in reversed(record_ids) if i in by_id]
 
 
 CONTEXT = EntityAccessContext(
@@ -742,6 +745,47 @@ async def test_latest_months_that_are_not_the_latest_there_are_always_come_with_
         elif not result.approximate:
             assert (result.groups, result.other, result.other_groups) == (whole.groups, whole.other, whole.other_groups), seed
     assert stops >= {("limit", False), ("incomplete", False), (None, True), (None, False)}
+
+
+@pytest.mark.parametrize("unseen", [4, 5, 6, 99, 100, 2_500])
+async def test_a_parent_the_user_can_open_is_found_behind_any_number_they_cannot(readable: set[str], unseen: int) -> None:
+    """A store gives a few parents a row, and which ones it does not say. Of a record with more, the first could all be ones
+    the user cannot open: it then read as one without a parent, which told of them as well."""
+    rows = _of_26({"field": "parent"})[:20]
+    hidden = [f"hidden{n}" for n in range(unseen)]
+    rows[3]["parentIds"] = [*hidden, "parent3"]
+    readable.update([r["_key"] for r in rows], [f"parent{i}" for i in range(20)])
+    provider = FakeProvider(rows)
+    no_parent = q(where=[{"field": "parent", "missing": True}], limit=50)
+    assert (await run_record_query(provider, CONTEXT, no_parent)).total == 0
+    result = await run_record_query(provider, CONTEXT, q(group_by={"field": "parent"}, top=20, limit=0))
+    assert {g.key: g.count for g in result.groups} == {f"parent{i}": 1 for i in range(20)} and not result.unassigned
+    readable.remove("parent3")
+    result = await run_record_query(provider, CONTEXT, no_parent)
+    assert [r["record_id"] for r in result.rows] == [rows[3]["_key"]] and not result.approximate
+
+
+async def test_only_a_record_with_more_parents_than_a_row_carries_is_read_again(readable: set[str]) -> None:
+    rows = _of_26({"field": "parent"})
+    rows[3]["parentIds"] = [f"hidden{n}" for n in range(PARENTS_PER_ROW)]
+    rows[4]["parentIds"] = [f"hidden{n}" for n in range(PARENTS_PER_ROW - 1)]
+    readable.update(r["_key"] for r in rows)
+    provider = FakeProvider(rows)
+    assert (await run_record_query(provider, CONTEXT, q(where=[{"field": "parent", "missing": True}]))).total == 26
+    assert [len(read) for read in provider.row_reads] == [26, 1] and provider.row_reads[1] == [rows[3]["_key"]]
+
+
+async def test_a_record_whose_parents_time_did_not_allow_to_read_is_no_record_without_one(
+    readable: set[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = _of_26({"field": "parent"})
+    rows[3]["parentIds"] = [*(f"hidden{n}" for n in range(PARENTS_PER_ROW)), "parent3"]
+    rows[4]["parentIds"] = []
+    readable.update([r["_key"] for r in rows], [f"parent{i}" for i in range(26)])
+    query = q(where=[{"field": "parent", "missing": True}], limit=50)
+    result = await run_record_query(FakeProvider(rows), CONTEXT, query, deadline_seconds=0.0)
+    assert ([r["record_id"] for r in result.rows], result.total, result.approximate) == ([rows[4]["_key"]], 1, True)
+    assert not result.checked_all
 
 
 NOT_CLASSIFIED = {"extractionStatus": "NOT_STARTED"}

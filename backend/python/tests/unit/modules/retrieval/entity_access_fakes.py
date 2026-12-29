@@ -80,6 +80,7 @@ class EntityGraphFake:
         timeout_seconds: float | None = None,
         within: list[dict[str, list[str]]] | None = None,
         time_range: dict[str, Any] | None = None,
+        **modes: bool,
     ) -> dict[tuple[str, str], PermittedEntityRows]:
         self.within_calls.append(within)
         self.time_range_calls.append(time_range)
@@ -89,7 +90,8 @@ class EntityGraphFake:
         out: dict[tuple[str, str], PermittedEntityRows] = {}
         # A time range bounds the candidates before the offset, as the stores' queries do: the build is given it.
         dated = {"time_range": time_range} if time_range is not None else {}
-        built = self._build(refs, org_id, record_types=record_types, limit_per_entity=window, offset=offset, **dated)
+        # So is the order a walk reads them in (``any_order``, ``by_key``, ``listed``).
+        built = self._build(refs, org_id, record_types=record_types, limit_per_entity=window, offset=offset, **dated, **modes)
         if inspect.isawaitable(built):
             built = await built
         for key, rows in built.items():

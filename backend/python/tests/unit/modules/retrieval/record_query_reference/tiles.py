@@ -171,6 +171,17 @@ def not_known(records: list[w.Record], tile: Tile, request: Request, *, total: i
     return False
 
 
+def nobody_in_role(records: list[w.Record], tile: Tile, request: Request) -> bool:
+    """Whether find_records answers a question nothing matched, in place of the zero, that nobody has a role it asks for
+    somebody in. That is so when there are records of the types asked about that the asker can open and none of them names
+    anyone in that role. Records they cannot open count for nothing, and so does what the source is known to write."""
+    asked = {cond["person"]["role"] for cond, _ in _with_sign(tile.where) if cond.get("person", {}).get("ids") and cond["person"].get("role")}
+    among = [r for r in in_scope(records, request) if w.readable(r, request.asker)
+             and all(w.holds(c, r) is True for c in tile.where if c.get("field") == "record_type")]
+    edges = {"assignee": w.ASSIGNEE, "reporter": w.REPORTER}
+    return bool(among) and any(not any(p["role"] == edges[role] for r in among for p in r.people) for role in asked)
+
+
 def needs_me(where: Iterable[dict[str, Any]], asker: str) -> bool:
     """Whether every match must be the asker's: not when "me" is only one branch of an any_of, or negated."""
     mine = {"me", *w.same_person(asker)}

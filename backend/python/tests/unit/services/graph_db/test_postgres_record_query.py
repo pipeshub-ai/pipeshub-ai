@@ -53,7 +53,8 @@ def test_the_index_of_records_not_classified_yet_is_spelled_as_the_statement_spe
     kind, status = ix["where"].split(" AND ", 1)
     assert (kind, ix["table"], ix["cols"]) == ("coll = 'records'", "graph.nodes", "org_id, id")
     assert status.replace("doc->>", "r.doc->>") == pg._UNDECIDED
-    assert tuple(re.findall(r"'([A-Z_]+)'", status)) == CLASSIFICATION_UNDECIDED and "IS NULL" in status
+    none, *values = re.findall(r"'([A-Z_]+)'", status)
+    assert none in values and tuple(values) == CLASSIFICATION_UNDECIDED      # a record with no status is not classified either
     assert pg._UNDECIDED in pg._UNDECIDED_SEED and "r.coll = 'records'" in pg._UNDECIDED_SEED
 
 

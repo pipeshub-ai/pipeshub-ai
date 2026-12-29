@@ -393,6 +393,54 @@ async def test_who_has_the_very_name_and_is_not_shown_changes_no_answer(world: W
         assert (total, listed) == (1, [unread.n]), name
 
 
+async def test_what_an_unread_ticket_calls_an_address_is_not_told_and_finds_nobody(world: World) -> None:
+    """Sam reads tickets of Dan Keller. The one ticket he does not read has Dan's address too, under another name: a person outside the organisation, to the tracker."""
+    people = [*(assigned(name) for name in (world.email("dan"), "Dan Keller", "Night Heron", "Heron")), {"person": {"role": "assignee", "ids": [world.key("heron")]}}]
+    asked = [w(person) for person in people for w in (lambda c: c, lambda c: {"not": c})]
+    await world.call("sam", where=[asked[0]])        # the first question of a store that was just started can run out of the time for finding a person
+    before = [await world.call("sam", where=[c], limit=50) for c in asked]
+    assert re.search(r"Total: \d+ .*\(exact\)", before[0][1]) and before[4][1].startswith('I do not know a person "Night Heron"')
+    await world.graph.batch_upsert_nodes([Person(id=world.key("heron"), org_id=world.org, email=world.email("dan"), full_name="Night Heron").to_arango_person()], C.PEOPLE.value)
+    unread = next(t for t in TICKETS if t.assignee == "omar")
+    await world.graph.batch_create_entity_relations([{"_from": f"{C.RECORDS.value}/{world.key(f't{unread.n}')}", "_to": f"{C.PEOPLE.value}/{world.key('heron')}", "edgeType": "ASSIGNED_TO",
+                                                      "createdAtTimestamp": 1}])
+    assert [await world.call("sam", where=[c], limit=50) for c in asked] == before
+    for person in (people[2], people[4]):        # Mira reads that ticket: to her it is another name of Dan's
+        total, _, text = await world.ask(where=[person], limit=0)
+        assert total == 1 + sum(t.assignee == "dan" for t in TICKETS), text
+
+
+async def test_a_role_only_an_unread_ticket_names_reads_as_one_nobody_has(world: World) -> None:
+    """A store notes for each connector which roles its records carry, those Sam does not read included. The one ticket he does not read gets a reviewer: no answer lists that role
+    for him, and none is worded in another way than before."""
+    asked = [{"person": {"role": role, **who}} for role in ("reviewer", "reporter") for who in ({"name": "Dan Keller"}, {"name": "Zoe Nobody"}, {"ids": [world.key("dan")]})]
+    await world.call("sam", where=[asked[0]])        # the first question of a store that was just started can run out of the time for finding a person
+    before = [await world.call("sam", where=[c]) for c in asked]
+    for ok, text in before:
+        assert ok and re.match(r"No record you can open names anybody as (reviewer|reporter), which says nothing about the person asked\. Roles people have on them: assignee\.\n", text), text
+    unread = next(t for t in TICKETS if t.assignee == "omar")
+    await world.graph.batch_create_entity_relations([{"_from": f"{C.RECORDS.value}/{world.key(f't{unread.n}')}", "_to": f"{C.USERS.value}/{world.key('dan')}", "edgeType": "REVIEWED_BY",
+                                                      "createdAtTimestamp": 1}])
+    while not await world.graph.backfill_role_carriers(world.org, world.key("tracker"), limit=500):
+        pass
+    kept = (await world.graph.get_role_carriers(world.org, [world.key("tracker")]))[world.key("tracker")]
+    assert kept == {"TICKET:ASSIGNED_TO", "TICKET:REVIEWED_BY"}
+    assert [await world.call("sam", where=[c]) for c in asked] == before
+    total, listed, _ = await world.ask(where=[{"person": {"role": "reviewer", "name": "Dan Keller"}}])        # Mira reads that ticket
+    assert (total, listed) == (1, [unread.n])
+    assert "Roles people have on them: assignee, reviewer." in (await world.call(where=[{"person": {"role": "reporter", "name": "Dan Keller"}}]))[1]
+
+
+async def test_a_person_is_known_before_their_tickets_are_indexed(world: World) -> None:
+    """A record counts from the moment a sync has written it, so whoever is on it is somebody from that moment too: search waits for the text, a count does not."""
+    right = numbers(t for t in TICKETS if t.assignee == "doris")
+    for n in right:
+        await world.graph.update_node(world.key(f"t{n}"), C.RECORDS.value, {"indexingStatus": ProgressStatus.NOT_STARTED.value})
+    for name in ("Doris Keller", "doris", world.email("doris")):
+        total, listed, _ = await world.ask(where=[assigned(name)], limit=50)
+        assert (total, listed) == (len(right), right), name
+
+
 async def test_a_word_is_not_called_unknown_while_a_ticket_that_may_hold_it_cannot_be_judged(world: World) -> None:
     """The labels of one ticket are not stored, as in a record synced before they were kept."""
     word = {"field": "labels", "in": ["embargx"]}

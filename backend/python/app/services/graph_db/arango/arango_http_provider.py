@@ -292,6 +292,7 @@ from app.services.graph_db.common.record_query_fragments import (
     Dialect,
     fragments_for,
     hierarchy_fragments_for,
+    parents_at_most,
     stamp_prefix,
 )
 from app.services.graph_db.common.record_query_rows import (
@@ -28783,9 +28784,10 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             if condition is not None:
                 entity_vars[f"ent_{i}"], entity_vars[f"ent_{i}_type"] = str(entity["id"]), str(entity["type"])
                 named.append(f"({condition}) ? {{type: @ent_{i}_type, id: @ent_{i}}} : null")
-        hydration = self._record_query_hydration(pushdown.get("facts") or {}, entity_vars)
-        parents = (f"\n                LET parentIds = {hierarchy_fragments_for(Dialect.AQL).parent_ids('r', 'families', 'containment', 'content_types', admitted=admitted)}"
-                   if (pushdown.get("facts") or {}).get("parents") else "")
+        facts = pushdown.get("facts") or {}
+        hydration = self._record_query_hydration(facts, entity_vars)
+        parents = (f"\n                LET parentIds = {hierarchy_fragments_for(Dialect.AQL).parent_ids('r', 'families', 'containment', 'content_types', 'at_most', admitted=admitted)}"
+                   if facts.get("parents") else "")
         rows = await self.execute_query(
             f"""
             FOR rid IN @record_ids
@@ -28797,7 +28799,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             bind_vars={
                 **entity_vars,
                 **({"families": family_type_sets(), "content_types": sorted(CONTENT_TYPES),
-                    "containment": containment_param()} if parents else {}),
+                    "containment": containment_param(), "at_most": parents_at_most(facts)} if parents else {}),
                 "org_id": org_id,
                 "record_ids": list(dict.fromkeys(record_ids)),
                 "person_edges": list(PERSON_EDGES),

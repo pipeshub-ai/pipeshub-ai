@@ -89,6 +89,8 @@ class PushedFacts(TypedDict, total=False):
     # Each row carries ``parentIds``: the records that contain it and that ``inside`` would reach it from (a
     # child's parent, an attachment's page or mail), which the engine admits.
     parents: bool
+    # How many of them at most: ``PARENTS_PER_ROW`` where this is not given.
+    parents_at_most: int
 
 
 class Pushdown(TypedDict, total=False):

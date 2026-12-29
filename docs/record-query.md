@@ -352,25 +352,37 @@ limit:      rows per page (default 20, max 50); cursor
 carries no value for the field: no property, or an empty list. It is never
 unknown, and it is decided by the engine, never pushed into the scan.
 
-**A person by name** is resolved by the tool before the engine runs, as
-`find_records_by_person` resolves one (`people.people_matching`): `me` is the
-user asking, an email or a full name goes through the provider's
-`find_users` and `find_people`, and nodes sharing an email are one person.
-Someone the directory knows by a part of their name ("Ann", with the address
-ann.lee@...) is found by words instead: every word asked must be one of the
-words of their name or address, or the start of one (three letters or more).
-Such a match names the person when no one has the whole name; else, and when it
-is only close (the words written together, as in annlee7@...), it is told
-beside the count and never taken. Every person found is probed for a readable
-record in the condition's role; one without is not named, counted or hinted
-at. How close the name comes is compared after that, among the people the
-asker may be told of: that somebody else has the very name changes no answer.
+**A person by name** is resolved by the tool before the engine runs
+(`ops/people_named.py`). `me` is the user asking. An email, and a name of one or
+two letters, goes through the provider's `find_users` and `find_people` and is
+matched whole. For any other name the directory is read (`find_named_nodes`) and
+compared by words: every word asked must be one of the words of a person's name
+or address, or the start of one (three letters or more), so "Ann" finds someone
+the directory knows as ann.lee@... only. Whoever the name comes closest to is
+meant: those with the very name, else those whose words it holds, else those it
+begins. Whom it comes close to without meaning them, and those whose address has
+its words written together (annlee7@...), is told beside the count and never
+taken. Nodes sharing an email are one person: all accounts of a member, and of
+those outside the organisation each one a readable record names. What another
+record calls the same address is not told and finds nobody, and the id of such a
+node reads as an id that names nothing (`engine._unseen_outsiders`).
+
+Who is meant is the answer of the same world without the records the asker cannot
+read. The people a name could mean are asked about the closest first, a hundred
+at a time, until it is decided, however many of them have no record the asker can
+read in the condition's role (`readable_people`): those are not named, counted or
+hinted at, and how close the name comes is compared among the others alone. A
+record counts here from the moment it is synced, indexed or not, as it does in
+the count. Only time ends the search early (`NAMES_SECONDS`), and the reply then
+says that it could not be decided, never that there is no such person.
+
 One person: the condition takes all their nodes and the result says who
 they are. Several, up to five (`record_words.MAX_COUNTED_PEOPLE`): the
 condition takes them all, and the result gives each one's number, or, where
 the name stands under `any_of` or `not`, says who was taken. More: the reply
 lists them to pick by email (while the install shows emails) or by the id
 shown with namesakes, and the query does not run. None: see the next section.
+`find_records_by_person` resolves a name by its own rule (`people.match_people`).
 
 ### The words of a question
 
@@ -383,7 +395,8 @@ is repeated as one. So the tool (`ops/record_words.py`) answers "I do not know
 - a container, by name or id, that is not among those the asker reaches (with
   the containers there are), and a part of a name that fits several;
 - a source the asker has none of, a record type there is none of, and a role
-  that no record type of these connectors ever carries;
+  nobody has on a readable record of the sources and types asked (with the roles
+  people do have there), which says nothing about the person;
 - a `status`, a priority of the source's own, an item type, label, component,
   release, iteration, milestone, project status or health that no readable
   record has (with the values there are, the most used first). Every status
@@ -398,7 +411,9 @@ A name, a container and a record id are looked at before the query runs; the
 rest when nothing matched, or when the word stands under a `not`, which would
 leave every record in without a word. The word itself is asked for, so the
 stores narrow the read to it; the list of known ones is advice, read for at
-most `ADVICE_SECONDS`, and without numbers when that was too short. A word is
+most `ADVICE_SECONDS`, and without numbers when that was too short. Once the
+time of the question is over nothing more is read: the count stands, and what
+could not be looked at is said. A word is
 known whatever the dates the turn is limited to. What is said to be known
 comes from the containers the asker reaches and from admitted records alone,
 so a word, a name or an id that only records they cannot open hold gives the
@@ -408,7 +423,9 @@ and types the question names, and the reply says so; an id is looked for in
 every source. Where those sources and types hold no record at all, as two
 sources no record can be from, the 0 is one and tells nothing of the words. A
 declared value no record has (priority LOWEST) is a real zero. Beside other words the count stands, and
-"None of the matches has status "Blockd"" names the one without a match. The
+"None of the matches has status "Blockd"" names the one without a match: of the
+matches read, when the count stopped early, and only when each is known not to
+have it. The
 value of an attribute that no readable record holds is said in the total's own
 line, above the values there are.
 
@@ -540,7 +557,9 @@ there are.
   query that names a container or asks for a number per container. Never shown as
   it is (above).
 - `words_without_match`: `{field: [words]}` of the words a query offers as
-  alternatives that no match holds.
+  alternatives that no match holds, no match read when `approximate`.
+- `roles`: for a grouping by person in any role, the roles people have on the
+  matches. For the tool's advice, never shown as it is.
 - `finished`: how many matches of a question on due dates that are over are done
   or cancelled, when it names no state of the work.
 - `value`: the aggregate, over admitted rows only.
@@ -1072,7 +1091,11 @@ mail) and that `inside` would reach it from: a parent of its own family, or,
 for a content record, a parent of no family (a mail, a message). A ticket's
 attached file has no parent, as `inside` on the ticket does not count it. Read
 with the row as ids only (`parentIds`, each parent once, at most
-`PARENTS_PER_ROW`), then admitted. A parent the asker cannot open reads as no
+`PARENTS_PER_ROW`), then admitted. A record that has as many may have more, and
+the ones read may be the ones the asker cannot open, so it is read again for more
+(`parents_at_most`) until all are there; one the deadline leaves no time for is
+left out as any other record not reached, and the count says it stopped. A parent
+the asker cannot open reads as no
 parent. The recall check admits a possible match's parent the same way, and
 the record index never stores the field: one index document serves every
 asker.
@@ -1248,6 +1271,12 @@ It is a bounded hybrid search beside the engine
   connectors itself, a page of each in turn, for at most five seconds and a
   quarter of its time (`known_role_carriers(wait_seconds=...)`); what is left
   then is the worker's, and the answer is "not exact yet".
+  The pairs are noted for all records of a connector, whoever can open them. They
+  decide only whether a missing edge is a fact, for `missing` on a role and in the
+  recall check, so there a record the asker cannot open can still turn "nobody
+  holds it" from unknown into a number of the records they can. No answer lists
+  the pairs or is worded by them: which roles people have is told from admitted
+  records.
   A failed page waits five minutes before a query can queue the connector
   again. Until the set is complete, and when the read fails,
   every hit stays possible: a pending backfill only
@@ -1514,7 +1543,8 @@ questions worse.
   record write stores one, and a record with none is still judged unknown
   wherever another seed reaches it. On PostgreSQL a partial index holds the
   ids of those records alone (`nodes_record_unclassified`, `graph_0056`), the
-  ones with no stored status included.
+  ones with no stored status included. Its condition has a form of its own, so
+  that the planner cannot take it for a statement that asks for one status.
 - **Indexes** back each stored field a query filters on (record org,
   connector, type and timestamps; ticket status, priority and resolved;
   deal amount and close date). They are added per backend with a migration,

@@ -34,15 +34,19 @@ from app.modules.attributes.definition import (
 )
 from app.modules.record_index import lookup as lookup_module
 from app.modules.retrieval import entity_permissions as access_module
-from app.modules.retrieval.entity_permissions import EntityAccessContext
+from app.modules.retrieval.entity_permissions import (
+    EntityAccessContext,
+    EntityAccessError,
+)
 from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query import engine
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
 from app.utils.clock import use_clock, use_monotonic
+from app.utils.error_class import classify_error
 from tests.support.catalog_seal_cases import v1_build
 from tests.support.in_memory_config import InMemoryConfigService
-from tests.support.log_capture import assert_text_free, logged_line
+from tests.support.log_capture import assert_text_free, failure_line, logged_line
 from tests.unit.agents.actions.knowledge_graph.test_record_query_tool import _state
 from tests.unit.modules.attributes.fixtures import v1_store_c2c731c5 as frozen
 from tests.unit.modules.retrieval.test_record_query_attributes import (
@@ -200,6 +204,26 @@ async def test_a_value_that_matched_nothing_lists_the_values_that_exist(world: d
     ok, text = await _find(world, where=[{"field": SEVERITY, "in": ["high"]}])
     assert ok and "Total: 0 " in text
     assert "Values of Severity on records you can open (matched exactly, case included): High (2)" in text
+
+
+async def test_a_value_nobody_has_is_no_confirmed_zero_and_one_that_could_not_be_looked_for_neither(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The count is finished when the value is looked for on its own. A look-up that fails, or for which there is no time, leaves it standing."""
+    asked = [{"field": SEVERITY, "in": ["high"]}]
+    ok, text = await _find(world, where=asked)
+    assert ok and "Total: 0 matching records you can open (not a confirmed zero: no record you can open has the asked value of Severity)" in text.splitlines()
+    run = op.run_record_query
+
+    async def failing(graph: Any, context: Any, query: RecordQuery, **kw: Any) -> Any:  # noqa: ANN401
+        if kw.get("pointers") is False:  # a look-up beside the count
+            raise EntityAccessError("bolt://graph.internal:7687 down")
+        return await run(graph, context, query, **kw)
+
+    monkeypatch.setattr(op, "run_record_query", failing)
+    ok, text = await _find(world, where=asked)
+    assert ok and "Total: 0 matching records you can open (not a confirmed zero: whether any record holds the asked words could not be checked)" in text.splitlines(), text
+    failure_line(caplog.records, "record_query.values_not_checked", classify_error(EntityAccessError("down")), logging.WARNING, "graph.internal")
 
 
 async def test_a_key_used_against_its_type_is_refused_after_one_holder_probe_and_before_the_query(

@@ -11522,7 +11522,10 @@ class IGraphDBProvider(ABC):
           ``contentRev``, ``mimeType`` as stored;
           ``entities``: ``[{type, id}]``, the entities of ``pushdown`` of a
           ``CLASSIFIED_ENTITY_TYPES`` type the record links to, since the
-          scan also passes records not classified yet.
+          scan also passes records not classified yet;
+          ``parentIds``, only with the fact ``parents``: ids of the records that
+          contain it, each once, not yet admitted and in no particular order, at
+          most as many as the fact ``parents_at_most`` (``PARENTS_PER_ROW``).
         A value the graph does not hold is None, never a default.
 
         Raises:

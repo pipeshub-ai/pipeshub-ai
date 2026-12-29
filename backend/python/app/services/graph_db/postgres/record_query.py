@@ -34,6 +34,7 @@ from app.services.graph_db.common.record_query_fragments import (
     Dialect,
     fragments_for,
     hierarchy_fragments_for,
+    parents_at_most,
     sql_edges_at,
     sql_node,
     stamp_prefix,
@@ -105,7 +106,7 @@ _sql = fragments_for(Dialect.SQL)
 _hierarchy = hierarchy_fragments_for(Dialect.SQL)
 _PEOPLE = f"('{CollectionNames.USERS.value}', '{CollectionNames.PEOPLE.value}')"
 # As the predicate of the index graph_0056 builds spells it, so that the planner reads the index.
-_UNDECIDED = "(r.doc->>'extractionStatus' IS NULL OR r.doc->>'extractionStatus' IN (" + ", ".join(f"'{s}'" for s in CLASSIFICATION_UNDECIDED) + "))"
+_UNDECIDED = "coalesce(r.doc->>'extractionStatus', 'NOT_STARTED') IN (" + ", ".join(f"'{s}'" for s in CLASSIFICATION_UNDECIDED) + ")"
 # The type nodes that store a state category.
 _CATEGORISED = f"('{CollectionNames.TICKETS.value}', '{CollectionNames.PROJECTS.value}', '{CollectionNames.PULLREQUESTS.value}')"
 
@@ -604,7 +605,8 @@ class RecordQueryMixin(PgBase):
         columns = [f"{_people_of_row(p, facts)} AS people", f"{_organizations_of_row(p, facts)} AS organizations", f"{_links_of_row(p, facts)} AS links",
                    *(f"{held} AS entity_{i}" for i, (_, held) in enumerate(named))]
         if facts.get("parents"):
-            parents = _hierarchy.parent_ids("r", p.add(_j(family_type_sets())), p.add(containment_param()), p.add(sorted(CONTENT_TYPES)), admitted=admitted)
+            parents = _hierarchy.parent_ids("r", p.add(_j(family_type_sets())), p.add(containment_param()), p.add(sorted(CONTENT_TYPES)), p.add(parents_at_most(facts)),
+                                            admitted=admitted)
             columns.append(f"{parents} AS parents")
         typed = sql_edges_at("e", "from", "r.id", f"e.coll = 'isOfType' AND e.to_coll IN {_TYPED_COLLECTIONS}", joined=f" CROSS JOIN {sql_node('w', 'e.to_coll', 'e.to_id')}")
         sql = f"""/* pipeshub:graph.get_record_query_rows */ SELECT r.id, r.doc, (SELECT jsonb_object_agg(t.coll, t.doc) FROM (SELECT w.coll, w.doc {typed}) t) AS typed,

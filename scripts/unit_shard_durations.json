@@ -318,6 +318,7 @@
   "tests/unit/agents/actions/knowledge_graph/test_find_records_surface.py": 0.007,
   "tests/unit/agents/actions/knowledge_graph/test_find_records_text.py": 0.028,
   "tests/unit/agents/actions/knowledge_graph/test_find_records_turn_dates.py": 0.004,
+  "tests/unit/agents/actions/knowledge_graph/test_find_records_unseen.py": 0.02,
   "tests/unit/agents/actions/knowledge_graph/test_find_records_words.py": 0.1,
   "tests/unit/agents/actions/knowledge_graph/test_find_records_work_items.py": 0.011,
   "tests/unit/agents/actions/knowledge_graph/test_folder_spelling_links.py": 0.005,

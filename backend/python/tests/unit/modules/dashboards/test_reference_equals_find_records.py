@@ -78,6 +78,10 @@ async def _compare(case: t.Case, monkeypatch: pytest.MonkeyPatch) -> None:
         if t.not_known(case.records, case.tile, request, total=len(matched)):
             assert text.startswith("I do not know ") and "Total:" not in text, said
             continue
+        if not matched and t.nobody_in_role(case.records, case.tile, request):
+            assert text.startswith("No record ") and " you can open names anybody as " in text and "Total:" not in text, said
+            continue
+        assert "names anybody as" not in text, said
         # Of a ticket only the state category can be unsaid, when its status maps to none.
         assert ("No state category: " in text) == any(r.kind == "TICKET" for r in undecided), said
         assert f"Total: {result.total} matching records you can open (" in text, said

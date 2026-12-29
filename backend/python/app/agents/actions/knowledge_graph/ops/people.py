@@ -15,8 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import unicodedata
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.listing_citations import cite_listed_records
@@ -49,7 +48,6 @@ from app.modules.retrieval.listing_cursor import (
     check_listing_cursor,
 )
 from app.modules.retrieval.person_identity import (
-    MAX_PERSON_NODES,
     Person,
     Viewer,
     label_for,
@@ -64,8 +62,6 @@ from app.utils.chat_helpers import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
     from app.modules.agents.qna.chat_state import ChatState
 
 logger = logging.getLogger(__name__)
@@ -75,18 +71,8 @@ _MAX_LIMIT = 50
 _DEFAULT_LIMIT = 20
 _MAX_READ_HINT_IDS = 8
 _USER_MATCH_LIMIT = 20
-# Non-members, and people found by the words of a name, are looked at wider than they are shown: the one the user can reach
-# must not be cut by namesakes they cannot.
+# Non-members are fetched wider than they are shown: the one the user can reach must not be cut by namesakes they cannot.
 _PERSON_MATCH_LIMIT = 200
-# The directory read by one word of a name: a page of it, and how many pages one name reads.
-_WORD_PAGE, _WORD_PAGES = 1000, 3
-# How many people a name only comes close to are told, the closest first.
-_NEAR_LIMIT = 5
-# A word of a name shorter than this is matched whole, never as the start of a longer one.
-_MIN_PREFIX = 3
-# How close a name comes to someone: it is theirs as a whole, its words are, theirs or a word of theirs starts with it, or
-# their address holds its words written together. The last names nobody: "danabell@" is Dana Bell's as much as Dan Abell's.
-_WHOLE, _SAME_WORDS, _STARTS, _TOGETHER = range(4)
 NO_FURTHER_RECORDS_MSG = (
     "No further readable records for this person - the previous page was the last."
 )
@@ -230,64 +216,34 @@ async def _caller(state: "ChatState", graph: Any, context: EntityAccessContext) 
     return mine
 
 
-@dataclass(frozen=True)
-class Match:
-    """One person a name matches: their nodes, and the candidate offset of their newest record the user can read (None for
-    the caller). ``near``: the name comes close to them without naming them, so they are told, never taken."""
-
-    group: list[dict[str, Any]]
-    offset: int | None
-    near: bool = False
-
-
 async def match_people(
     state: "ChatState", graph: Any, context: EntityAccessContext, asked: str,  # noqa: ANN401
     *, edge_types: list[str], record_types: list[str] | None = None,
 ) -> list[tuple[list[dict[str, Any]], int | None]]:
-    """The people ``asked`` names as a whole, as ``people_matching`` finds them."""
-    found = await people_matching(state, graph, context, asked, edge_types=edge_types, record_types=record_types, by_words=False)
-    return [(m.group, m.offset) for m in found]
-
-
-async def people_matching(
-    state: "ChatState", graph: Any, context: EntityAccessContext, asked: str,  # noqa: ANN401
-    *, edge_types: list[str], record_types: list[str] | None = None, by_words: bool = True,
-) -> list[Match]:
     """The people ``asked`` names (``me``, a full name or an email; members
     as ``find_users`` matches them, non-members as ``find_people`` does) that
     the user may be shown, each with the candidate offset of their newest
     record by ``edge_types`` the user can read (None for the caller, who is
     always shown). Every match is decided in one batched probe; a match with
     no readable record, or one the probe ran out of time on, is left out and
-    must not be named, counted or hinted at. ``find_records`` resolves a
-    person by name through this too.
-
-    With ``by_words`` someone the directory knows by a part of their name ("Ann" with the address ann.lee@...) is found
-    too, and those the name comes closest to are the ones it names; the others are ``near``. How close it comes is
-    compared among the people shown alone. The lookups give the start of a name only when nobody has the name itself,
-    whoever that is, so what they return does not say it."""
+    must not be named, counted or hinted at. ``find_records`` takes a name the
+    way people talk, by a part of it too (``people_named``)."""
     if asked.casefold() in SELF_NAMES:
-        return [Match(await _caller(state, graph, context), None)]
-    # An address, and a name of one or two letters, is only ever matched whole: by the lookups, and by nothing else.
-    by_words = by_words and "@" not in asked and len(_as_stored(asked)) >= _MIN_PREFIX
-    # Every lookup always runs, so a name that matches only a non-member costs the same as one that matches no one.
+        return [(await _caller(state, graph, context), None)]
+    # Both lookups always run, so a name that matches only a non-member costs the same as one that matches no one.
     # A member's email is a match key only while the install shows emails; an email typed for a non-member stays one.
-    members, outsiders, worded = await asyncio.gather(
+    members, outsiders = await asyncio.gather(
         graph.find_users(
             context.org_id, asked, limit=_USER_MATCH_LIMIT, match_email=Viewer.of_install().shows_member_email,
         ),
         graph.find_people(context.org_id, asked, limit=_PERSON_MATCH_LIMIT),
-        _by_words(graph, context.org_id, asked if by_words else ""),
     )
-    nodes = [*({**u, "collection": CollectionNames.USERS.value} for u in members),
-             *({**p, "collection": CollectionNames.PEOPLE.value} for p in outsiders), *worded]
-    closeness = dict.fromkeys(map(_key, nodes), _WHOLE)
-    if by_words:
-        nodes, closeness = await _closest(graph, context.org_id, asked, nodes)
-    people = _people(list({_key(node): node for node in nodes}.values()))
+    people = _people([
+        *({**u, "collection": CollectionNames.USERS.value} for u in members),
+        *({**p, "collection": CollectionNames.PEOPLE.value} for p in outsiders),
+    ])
     if not people:
         return []
-
     # A group of a member and a Person is probed as its two halves in the same batch, so
     # a member with no readable record of her own is told apart from one who has.
     halves = [
@@ -299,107 +255,20 @@ async def people_matching(
         graph, context, [nodes for pair in halves for nodes in pair],
         edge_types=edge_types, record_types=record_types,
     ))
-    shown: list[tuple[int, Match]] = []
+    shown = []
     for group, pair in zip(people, halves):
-        offsets = [next(starts) for _ in pair]
-        readable = [s for s in offsets if s is not None]
+        found = [next(starts) for _ in pair]
+        readable = [s for s in found if s is not None]
         if not readable:
             continue
-        if len(pair) == 2 and offsets[0] is None:
+        if len(pair) == 2 and found[0] is None:
             # Only the Person's records are readable: she is shown as the non-member she is, never as the member.
             shown_group = [u for u in group if u not in _members(group)]
         else:
             shown_group = group
-        # By the nodes shown: the name of a member who is not must not speak for the Person with their address.
-        if by_what := [closeness[_key(u)] for u in shown_group if _key(u) in closeness]:
-            # Each half's offset counts its own candidates, which are never later than the union's.
-            shown.append((min(by_what), Match(shown_group, min(readable))))
-    # Whom the name means is chosen among the people shown, never before, and so is their order: someone of that very name whom
-    # the user cannot be shown would otherwise turn another into a near one or take their place, and so be hinted at.
-    if by_words:
-        shown.sort(key=lambda one: (one[0], _as_stored(_person(one[1].group).name), min(map(_key, one[1].group))))
-    best = min((how for how, _ in shown), default=_WHOLE)
-    named = [match for how, match in shown if how == best != _TOGETHER]
-    near = [match for how, match in shown if how != best or best == _TOGETHER]
-    return [*named, *(replace(match, near=True) for match in near[:_NEAR_LIMIT])]
-
-
-def _key(node: Mapping[str, Any]) -> tuple[str, str]:
-    return str(node["collection"]), str(node["id"])
-
-
-def _words(text: object) -> list[str]:
-    """The words of a name or of the part of an address before the @: runs of letters and digits, case folded."""
-    folded = unicodedata.normalize("NFC", str(text or "")).casefold()
-    return "".join(c if c.isalnum() else " " for c in folded).split()
-
-
-def _as_stored(text: object) -> str:
-    """A name as the stores compare one: lower case, which is not the case folding of every letter, spaces collapsed."""
-    return " ".join(str(text or "").lower().split())
-
-
-async def _by_words(graph: Any, org_id: str, asked: str) -> list[dict[str, Any]]:  # noqa: ANN401
-    """The nodes whose name or address holds the longest word of ``asked``: everybody its words or its start can name."""
-    if not asked:
-        return []
-    longest = max("".join(c if c.isalnum() else " " for c in asked.lower()).split(), key=len, default="")
-    # Of a name of short words alone the whole of it, else half the directory holds it.
-    fragment = longest if len(longest) >= _MIN_PREFIX else _as_stored(asked)
-    out: list[dict[str, Any]] = []
-    after: tuple[str, str] | None = None
-    for _ in range(_WORD_PAGES):
-        page = await graph.find_named_nodes(org_id, fragment, limit=_WORD_PAGE, after=after)
-        out += ({**node, "collection": node.get("collection") or CollectionNames.USERS.value} for node in page)
-        if len(page) < _WORD_PAGE:
-            break
-        after = (str(page[-1]["collection"]), str(page[-1]["id"]))
-    return out
-
-
-async def _closest(
-    graph: Any, org_id: str, asked: str, nodes: list[dict[str, Any]],  # noqa: ANN401
-) -> tuple[list[dict[str, Any]], dict[tuple[str, str], int]]:
-    """The nodes ``asked`` comes close to, with every other node of those people, and how close it comes to each it comes
-    close to."""
-    emails = Viewer.of_install().shows_member_email
-    closeness: dict[tuple[str, str], int] = {}
-
-    def look(node: dict[str, Any]) -> None:
-        how = _closeness(asked, node, emails=emails)
-        if how is not None:
-            closeness[_key(node)] = min(how, closeness.get(_key(node), how))
-
-    for node in nodes:
-        look(node)
-    kept = sorted({_key(n): n for n in nodes if _key(n) in closeness}.values(), key=lambda n: closeness[_key(n)])[:_PERSON_MATCH_LIMIT]
-    # A record may name the person by another account of the same address, whatever that one is called.
-    accounts = [{"id": n["id"], "collection": n["collection"], "fullName": n.get("name"), "email": n.get("email")}
-                for n in (await graph.get_person_nodes(org_id, [str(n["id"]) for n in kept], limit=MAX_PERSON_NODES) if kept else [])]
-    for node in accounts:
-        look(node)
-    return [*kept, *(n for n in accounts if _key(n) not in {_key(k) for k in kept})], closeness
-
-
-def _closeness(asked: str, node: Mapping[str, Any], *, emails: bool) -> int | None:
-    """How close ``asked`` comes to the person of ``node``, None when it does not. A member's words are those of their name and,
-    while the install shows emails, of their address; a non-member's those of their name alone. With emails hidden a name
-    that holds an address, as connectors store for a person without one, is none."""
-    full, first, last = (str(node.get(k) or "") for k in ("fullName", "firstName", "lastName"))
-    names = [n for n in (full, first, last, f"{first} {last}") if n.strip() and (emails or "@" not in n)]
-    member = node.get("collection") != CollectionNames.PEOPLE.value
-    before_at = str(node.get("email") or "").partition("@")[0] if member and emails else ""
-    text, words, address = _as_stored(asked), _words(asked), _words(before_at)
-    if text in (_as_stored(n) for n in names if n in (full, f"{first} {last}")):
-        return _WHOLE
-    held = {*address, *(w for n in names for w in _words(n))}
-    if words and all(w in held for w in words):
-        return _SAME_WORDS
-    if words and all(w in held or (len(w) >= _MIN_PREFIX and any(h.startswith(w) for h in held)) for w in words) or (
-            len(text) >= _MIN_PREFIX and any(_as_stored(n).startswith(text) for n in (*names, before_at))):
-        return _STARTS
-    together = "".join(words)
-    return _TOGETHER if len(words) > 1 and any(a.startswith(together) for a in address) else None
+        # Each half's offset counts its own candidates, which are never later than the union's.
+        shown.append((shown_group, min(readable)))
+    return shown
 
 
 def _people(users: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
@@ -520,4 +389,4 @@ def _continue_call(
     return f"knowledgegraph__find_records_by_person({', '.join(args)})"
 
 
-__all__ = ["ROLE_EDGES", "SELF_NAMES", "Match", "execute_find_records_by_person", "match_people", "people_matching"]
+__all__ = ["ROLE_EDGES", "SELF_NAMES", "execute_find_records_by_person", "match_people"]

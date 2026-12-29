@@ -904,28 +904,41 @@ def test_the_link_hop_spells_only_a_known_direction(dialect: str) -> None:
         builder.walk_link_hop("p", "c", "lk", "out) DETACH DELETE (p")
 
 
-@pytest.mark.parametrize(("dialect", "families", "containment", "contents"), [
-    ("cypher", "families", "containment", "content"), ("aql", "families", "containment", "content"), ("sql", "$4", "$5", "$6"),
+@pytest.mark.parametrize(("dialect", "families", "containment", "contents", "at_most"), [
+    ("cypher", "families", "containment", "content", "at_most"), ("aql", "families", "containment", "content", "at_most"),
+    ("sql", "$4", "$5", "$6", "$7"),
 ])
-def test_the_parent_read_takes_the_proof(dialect: str, families: str, containment: str, contents: str) -> None:
+def test_the_parent_read_takes_the_proof(dialect: str, families: str, containment: str, contents: str, at_most: str) -> None:
     from app.modules.retrieval.entity_permissions import AdmittedIds
     from app.services.graph_db.common import record_query_fragments as fragments
 
     builder = fragments.hierarchy_fragments_for(fragments.Dialect(dialect))
-    text = builder.parent_ids("rec", families, containment, contents,
+    text = builder.parent_ids("rec", families, containment, contents, at_most,
                               admitted=AdmittedIds.for_system_job("o", ["r1"]))
-    # The relations arrive as the bound parameter, never spelled into the text.
-    assert containment in text and str(fragments.PARENTS_PER_ROW) in text
+    # The relations and the number asked for arrive as bound parameters, never spelled into the text.
+    assert containment in text and at_most in text and str(fragments.PARENTS_PER_ROW) not in text.replace("$5", "")
     assert "PARENT_CHILD" not in text and "ATTACHMENT" not in text
     with pytest.raises(TypeError, match="AdmittedIds"):
-        builder.parent_ids("rec", families, containment, contents, admitted=("r1",))  # type: ignore[arg-type]
+        builder.parent_ids("rec", families, containment, contents, at_most, admitted=("r1",))  # type: ignore[arg-type]
     proof = AdmittedIds.for_system_job("o", ["r1"])
-    for alias, param, relations, content in (("rec) RETURN rec //", families, containment, contents),
-                                             ("rec", f"{families}) RETURN 1 //", containment, contents),
-                                             ("rec", families, "x OR true", contents),
-                                             ("rec", families, containment, f"{contents} OR true")):
+    for alias, param, relations, content, number in (("rec) RETURN rec //", families, containment, contents, at_most),
+                                                     ("rec", f"{families}) RETURN 1 //", containment, contents, at_most),
+                                                     ("rec", families, "x OR true", contents, at_most),
+                                                     ("rec", families, containment, f"{contents} OR true", at_most),
+                                                     ("rec", families, containment, contents, "9 RETURN 1")):
         with pytest.raises(ValueError, match="plain identifier"):
-            builder.parent_ids(alias, param, relations, content, admitted=proof)
+            builder.parent_ids(alias, param, relations, content, number, admitted=proof)
+
+
+def test_a_row_carries_a_few_parents_unless_more_are_asked_for() -> None:
+    from app.modules.retrieval.record_query.pushdown import PushedFacts
+    from app.services.graph_db.common.record_query_fragments import (
+        PARENTS_PER_ROW,
+        parents_at_most,
+    )
+
+    assert parents_at_most(PushedFacts(parents=True)) == PARENTS_PER_ROW
+    assert parents_at_most(PushedFacts(parents=True, parents_at_most=100)) == 100
 
 
 def test_every_dialect_builds_the_family_predicate_the_link_hop_and_the_parent_read() -> None:

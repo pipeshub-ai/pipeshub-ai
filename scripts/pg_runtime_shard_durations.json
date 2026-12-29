@@ -4516,6 +4516,8 @@
   "tests/integration/graph_db/postgres/test_record_query_pg.py::test_the_pairs_of_a_graph_copied_from_another_store_are_read_and_kept": 0.15,
   "tests/integration/graph_db/postgres/test_record_query_pg.py::test_the_records_a_person_cannot_read_are_in_no_total_group_sum_or_row[False]": 1.13,
   "tests/integration/graph_db/postgres/test_record_query_pg.py::test_the_records_a_person_cannot_read_are_in_no_total_group_sum_or_row[True]": 1.52,
+  "tests/integration/graph_db/postgres/test_record_query_plans_pg.py::test_a_page_of_one_status_cannot_take_the_index_of_the_records_not_classified[deferred]": 0.06,
+  "tests/integration/graph_db/postgres/test_record_query_plans_pg.py::test_a_page_of_one_status_cannot_take_the_index_of_the_records_not_classified[queued]": 0.06,
   "tests/integration/graph_db/postgres/test_record_query_plans_pg.py::test_every_read_is_by_a_key": 1.04,
   "tests/integration/graph_db/postgres/test_record_query_reference_pg.py::test_a_hidden_record_leaves_no_trace_in_an_answer[graph-0]": 0.56,
   "tests/integration/graph_db/postgres/test_record_query_reference_pg.py::test_a_hidden_record_leaves_no_trace_in_an_answer[graph-1]": 0.75,

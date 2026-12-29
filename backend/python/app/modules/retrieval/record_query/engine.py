@@ -27,6 +27,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
+from app.config.constants.arangodb import CollectionNames
 from app.models.content_state import ContentState
 from app.models.work_state import StateCategory
 from app.modules.attributes.definition import (
@@ -47,9 +48,15 @@ from app.modules.retrieval.entity_permissions import (
     EntityAccessError,
     admit,
     admitted_node_ids,
+    readable_people,
 )
 from app.modules.retrieval.person_identity import MAX_PERSON_NODES, people_of
-from app.modules.retrieval.record_fields import FIELDS, Store
+from app.modules.retrieval.record_fields import (
+    FIELDS,
+    PERSON_EDGES,
+    ROLE_EDGES,
+    Store,
+)
 from app.modules.retrieval.record_fields import field as field_spec
 from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query import policy
@@ -106,10 +113,16 @@ from app.modules.retrieval.record_query.model import (
     walks_to_parent,
 )
 from app.modules.retrieval.record_query.paging import candidate_key, decode_cursor, page
-from app.modules.retrieval.record_query.pushdown import Pushdown, PushedWalk, pushdown
+from app.modules.retrieval.record_query.pushdown import (
+    Pushdown,
+    PushedFacts,
+    PushedWalk,
+    pushdown,
+)
 from app.modules.retrieval.record_query.relative_time import TimeAnchor
 from app.modules.retrieval.record_query.role_carriers import known_role_carriers
 from app.modules.retrieval.selection_scope import candidate_filters
+from app.services.graph_db.common.record_query_fragments import PARENTS_PER_ROW
 from app.services.graph_db.common.record_query_rows import (
     LINKED_PER_ROW,
     classification_pending,
@@ -125,6 +138,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping, Sequence
 
     from app.modules.retrieval.entity_permissions import EntityAccessContext
+    from app.modules.retrieval.person_identity import Person
     from app.modules.retrieval.record_query.evaluate import Row
     from app.modules.retrieval.record_query.extensions import Walk
     from app.modules.retrieval.record_query.paging import SortKey
@@ -149,6 +163,12 @@ _SERVER_GRACE_SECONDS = 2.0
 SELF_ID = "me"
 # What a question whether anyone holds a role waits, at most, for a connector whose roles are not known yet.
 ROLE_CARRIERS_WAIT_SECONDS = 5.0
+# A record with as many parents as were asked for is asked for this many times more, until it has fewer; one read asks for
+# about so many parents in all.
+_MORE_PARENTS = 20
+_PARENTS_AT_ONCE = 20_000
+# What deciding whether an asked person outside the org may be told of can take, for one who shares an address.
+_OUTSIDERS_SECONDS = 3.0
 # Records one query hands to classification on first use, as one search does.
 MAX_TO_CLASSIFY = 50
 _FIRST_USE_FIELDS = ("_key", "virtualRecordId", "contentRev", "connectorId", "connectorName", "mimeType",
@@ -316,10 +336,13 @@ async def run_record_query(
             except Exception as exc:
                 logger.debug("record query %s: rows failed at window %d", qid, start // window)
                 raise EntityAccessError("Record query failed") from exc
-            if parents is not None:
-                await parents.settle(rows)
+            unread = await parents.settle(rows, proof, deadline=deadline) if parents is not None else frozenset()
             by_id = {str(r.get("_key")): r for r in rows}
             for k in keys:
+                if k.id in unread:
+                    # Not decided, as a candidate the deadline left out: it may have a parent the user can open.
+                    stopped_early = True
+                    continue
                 row = by_id.get(k.id)
                 if row is not None:
                     # Claim maps never travel past this point: only bound keys' resolved values do.
@@ -331,7 +354,7 @@ async def run_record_query(
                             row[ROLE_CARRIERS] = pairs
                 decided[k.id] = without_people(row) if row is not None and not people_and_companies else row
                 admitted_count += row is not None
-            if admitted_count >= scan_cap:
+            if stopped_early or admitted_count >= scan_cap:
                 break
         if stopped_early or admitted_count >= scan_cap or not found.capped:
             break
@@ -656,24 +679,56 @@ def _roles_not_read(query: RecordQuery, admitted: list[Row], carriers: Mapping[s
 
 class ParentAdmission:
     """Each row's parent, kept only once the access check admits it: a parent the user cannot open reads as none.
-    Distinct parent ids are admitted in windows, each once per query."""
+    Distinct parent ids are admitted in windows, each once per query. A row carries a few parents (``PARENTS_PER_ROW``) and
+    not which others there are: of a record that may have more all are read, or some the user cannot open would hide the one
+    they can."""
 
     def __init__(self, graph_provider: IGraphDBProvider, context: EntityAccessContext, window: int) -> None:
         self.graph, self.context, self.window = graph_provider, context, window
         self.readable: dict[str, bool] = {}
         self.proof: AdmittedIds | None = None
 
-    async def settle(self, rows: list[Row]) -> None:
-        new = sorted({str(p) for r in rows for p in r.get("parentIds") or () if str(p) not in self.readable})
+    async def settle(self, rows: list[Row], proof: AdmittedIds, *, deadline: float) -> frozenset[str]:
+        """Sets the parent of each of ``rows``, which ``proof`` admits. Returns the ids of those whose parents were not all
+        looked at before ``deadline``: what such a row says of its parent is not to be used."""
+        parents = {str(r.get("_key")): [str(p) for p in r.pop("parentIds", None) or ()] for r in rows}
+        unread = await self._read_whole(parents, proof, deadline=deadline)
+        new = sorted({p for ids in parents.values() for p in ids if p not in self.readable})
         for start in range(0, len(new), self.window):
+            if start and clock.monotonic() >= deadline:
+                break
             chunk = new[start:start + self.window]
-            proof = await admit(self.graph, self.context, chunk)
-            self.proof = proof if self.proof is None else self.proof.merged(proof)
-            admitted = set(proof.ids)
-            self.readable.update({p: p in admitted for p in chunk})
+            admitted = await admit(self.graph, self.context, chunk)
+            self.proof = admitted if self.proof is None else self.proof.merged(admitted)
+            ids = set(admitted.ids)
+            self.readable.update({p: p in ids for p in chunk})
         for row in rows:
-            ids = [str(p) for p in row.pop("parentIds", None) or ()]
-            row[field_spec("parent").row_name] = min((p for p in ids if self.readable.get(p)), default=None)
+            row[field_spec("parent").row_name] = min((p for p in parents[str(row.get("_key"))] if self.readable.get(p)), default=None)
+        return frozenset(i for i, ids in parents.items() if i in unread or any(p not in self.readable for p in ids))
+
+    async def _read_whole(self, parents: dict[str, list[str]], proof: AdmittedIds, *, deadline: float) -> set[str]:
+        """Asks again, for more each time, for the parents of every record that has as many as were asked for. Returns the
+        records it had no time for."""
+        at_most = PARENTS_PER_ROW
+        full = [i for i, ids in parents.items() if len(ids) >= at_most]
+        while full:
+            at_most *= _MORE_PARENTS
+            at_once = max(1, _PARENTS_AT_ONCE // at_most)
+            for start in range(0, len(full), at_once):
+                left = deadline - clock.monotonic()
+                if left <= 0:
+                    return set(full[start:]) | {i for i in full[:start] if len(parents[i]) >= at_most}
+                try:
+                    rows = await self.graph.get_record_query_rows(
+                        self.context.org_id, admitted=proof.restrict(full[start:start + at_once]),
+                        pushdown=Pushdown(facts=PushedFacts(parents=True, parents_at_most=at_most)),
+                        timeout_seconds=left + _SERVER_GRACE_SECONDS,
+                    )
+                except Exception as exc:
+                    raise EntityAccessError("Record query failed") from exc
+                parents.update({str(r.get("_key")): [str(p) for p in r.get("parentIds") or ()] for r in rows})
+            full = [i for i in full if len(parents[i]) >= at_most]
+        return set()
 
     async def name_groups(self, result: RecordQueryResult, query: RecordQuery, *, deadline: float) -> None:
         """Labels a grouping by parent with each shown parent's name, read with the access check's proof."""
@@ -1065,7 +1120,8 @@ async def resolve_people_and_outsiders(
     ``query`` with each person condition naming every node of the people
     its ids name (``person_identity``), and ``me`` as the user asking. Ids
     are resolved inside the user's org only; one the org does not hold stays
-    as given and matches nothing. A person named as an entity is a person
+    as given and matches nothing, and so does one of somebody outside the org
+    whom only records the user cannot read name (``_unseen_outsiders``). A person named as an entity is a person
     condition in any role, so it names every node of that person too, as
     ``find_records_by_entity`` does."""
     if not any(isinstance(c, PersonCondition) or _person_entity(c) for c in walk_conditions(query.where)):
@@ -1085,14 +1141,15 @@ async def resolve_people_and_outsiders(
     asked = list(dict.fromkeys(i for c in conditions for i in named(c.person.ids)))
     try:
         people = await people_of(graph_provider, context.org_id, asked)
+        unseen = await _unseen_outsiders(graph_provider, context, people, asked)
     except Exception as exc:
         raise EntityAccessError("Record query failed") from exc
     if sum(len(person.nodes) for person in people) >= MAX_PERSON_NODES:
         # The lookup stops at the limit, so a person's other accounts may be missing: refuse rather than count short.
         logger.debug("record query id=%s people: node limit reached asked=%d", query_id, len(asked))
         raise QueryNotRunnable(TOO_MANY_PEOPLE_MSG)
-    mates = {i: person.ids for person in people for i in person.ids}
-    members = {i for person in people if person.member for i in person.ids}
+    mates = {i: person.ids for person in people for i in person.ids if i not in unseen}
+    members = {i for person in people if person.member for i in person.ids if i not in unseen}
     outsiders = [i for i in asked if i != context.user_key and i not in members]
     for cond in conditions:
         ids = named(cond.person.ids)
@@ -1102,6 +1159,24 @@ async def resolve_people_and_outsiders(
         query_id, len(conditions), len(asked), len(people), len(mates),
     )
     return resolved, outsiders
+
+
+async def _unseen_outsiders(
+    graph_provider: IGraphDBProvider, context: EntityAccessContext, people: list[Person], asked: list[str],
+) -> set[str]:
+    """Of the asked ids, those of people outside the org who share their address with others and whom only records the user
+    cannot read name. Such an id stands for nobody else, or it would tell whose address those records hold: it reads as an id
+    that names nothing."""
+    users, outside = CollectionNames.USERS.value, CollectionNames.PEOPLE.value
+    shared = [i for person in people if len(person.nodes) > 1 for collection, i in person.nodes
+              if collection == outside and i in asked and (users, i) not in person.nodes]
+    if not shared:
+        return set()
+    seen, complete = await readable_people(graph_provider, context, [[(outside, i)] for i in shared], edge_types=PERSON_EDGES,
+                                           deadline_seconds=_OUTSIDERS_SECONDS)
+    if not complete:
+        raise TimeoutError("whether a record the user can read names the asked people was not decided")
+    return {i for i, readable in zip(shared, seen, strict=True) if not readable}
 
 
 def _person_entity(cond: Condition) -> bool:
@@ -1168,7 +1243,7 @@ def _result(
         never_carried=dict(sorted(found.never_carried.items())), included_without_value=dict(found.included),
         described=_described(query, matched, top=None if every_described_value else MAX_DESCRIBED_VALUES),
         by_container=_by_container(query, matched), words_without_match=_words_without_match(query.where, matched),
-        finished=_finished(query, matched),
+        finished=_finished(query, matched), roles=_roles(query, matched),
         no_state_category=dict(no_state_category.most_common()),
         no_state_category_unjudged=sum(found.no_state_category.values()),
         rows=[row_view(r, app_names) for r in shown], offset=start, next_cursor=next_cursor, page_stopped=page_stopped,
@@ -1241,9 +1316,17 @@ def _finished(query: RecordQuery, matched: list[Row]) -> int:
     return sum(state_category(row) in _FINISHED for row in matched)
 
 
+def _roles(query: RecordQuery, matched: list[Row]) -> list[str]:
+    if query.group_by is None or not query.group_by.by_person:
+        return []
+    held = {ROLE_OF_EDGE.get(p["role"]) for row in matched for p in row.get("people") or []}
+    return [role for role in ROLE_EDGES if role in held]
+
+
 def _words_without_match(conditions: Iterable[Condition], matched: list[Row]) -> dict[str, list[str]]:
     """Of the words a query offers as alternatives, those no match holds: one of them may be misspelt, and the total does not
-    show it. A condition under a not asks for records without its words, so it tells nothing here."""
+    show it. A match whose value is not known may hold any of them. A condition under a not asks for records without its words,
+    so it tells nothing here."""
     out: dict[str, list[str]] = {}
     for cond in conditions if matched else ():
         if isinstance(cond, AllOf | AnyOf):
@@ -1254,7 +1337,7 @@ def _words_without_match(conditions: Iterable[Condition], matched: list[Row]) ->
                 if word in cond.read_as or word in cond.read_as.values():
                     continue
                 one = cond.model_copy(update={"in_": [word]})
-                if not any(evaluate(one, row).value for row in matched):
+                if all(evaluate(one, row).value is False for row in matched):
                     out.setdefault(cond.field, []).append(word)
     return {name: list(dict.fromkeys(words)) for name, words in out.items()}
 

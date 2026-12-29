@@ -17,6 +17,7 @@ from typing import Any
 
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_types import CONTENT_TYPES, family_of
+from app.services.graph_db.common.record_query_fragments import parents_at_most
 from app.services.graph_db.common.record_query_rows import (
     CandidateKey,
     RecordCandidates,
@@ -148,7 +149,7 @@ class WorkGraph:
         # A parent of no family (a mail) holds content only.
         return [p for p, of in above if of is family or (of is None and node.record_type in CONTENT_TYPES)]
 
-    def _row(self, node: Node, *, parents: bool) -> dict[str, Any]:
+    def _row(self, node: Node, *, parents: int) -> dict[str, Any]:
         ticket = None if node.record_type not in ("TICKET", "CASE") else {
             "status": None, "type": node.item_type, "stateCategory": node.state, "iterationIds": node.iteration_ids,
         }
@@ -162,14 +163,16 @@ class WorkGraph:
                       if node.id in (a, b)],
         }
         if parents:
-            row["parentIds"] = self._parents(node)
+            row["parentIds"] = self._parents(node)[:parents]
         return row
 
     async def get_record_query_rows(self, org_id: str, *, admitted: Any, pushdown: Any, **_: Any) -> list[dict[str, Any]]:  # noqa: ANN401
         self.calls.append("rows")
         admitted.check_org(org_id)
         self.facts_read += list(admitted.ids)
-        parents = bool((pushdown.get("facts") or {}).get("parents"))
+        facts = pushdown.get("facts") or {}
+        # As a store does: a few parents, and no word that there are more.
+        parents = parents_at_most(facts) if facts.get("parents") else 0
         return [self._row(self.nodes[i], parents=parents) for i in admitted.ids if i in self.nodes]
 
 

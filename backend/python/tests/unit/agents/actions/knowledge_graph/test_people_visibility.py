@@ -63,15 +63,15 @@ def _rows(prefix: str, n: int) -> list[dict]:
 
 def _state(users: list[dict], candidates: dict[str, list[dict]], *, readable: tuple[str, ...] = (),
            delay: float = 0.0, capped: bool = False) -> dict:
-    async def build(refs: list[dict], org: str, *, limit_per_entity: int, offset: int, **_: object) -> dict:
+    async def build(refs: list[dict], org: str, *, limit_per_entity: int, offset: int, by_key: bool = False, **_: object) -> dict:
         if delay:
             await asyncio.sleep(delay)
-        return {
-            (ref["type"], ref["id"]): EntityCandidateRows(
-                candidates.get(ref["id"], candidates.get(ref["id"].split(":", 1)[-1], []))[offset:offset + limit_per_entity], capped=capped,
-            )
-            for ref in refs
-        }
+
+        def held(ref: dict) -> list[dict]:
+            rows = candidates.get(ref["id"], candidates.get(ref["id"].split(":", 1)[-1], []))
+            # ``by_key``: in the order of their ids, from where the last window ended.
+            return sorted((r for r in rows if r["_key"] > ref.get("after", "")), key=lambda r: r["_key"]) if by_key else rows
+        return {(ref["type"], ref["id"]): EntityCandidateRows(held(ref)[offset:offset + limit_per_entity], capped=capped) for ref in refs}
 
     graph = entity_graph(build, permitted=readable)
     graph.find_users = AsyncMock(side_effect=lambda org, query, **_: [
@@ -79,7 +79,9 @@ def _state(users: list[dict], candidates: dict[str, list[dict]], *, readable: tu
         if query.casefold() in (u["email"].casefold(), u["fullName"].casefold())
     ])
     graph.find_people = AsyncMock(return_value=[])
-    graph.find_named_nodes = AsyncMock(return_value=[])
+    graph.find_named_nodes = AsyncMock(side_effect=lambda org, text, **_: [
+        {**u, "collection": "users"} for u in users if text in f"{u['fullName']} {u['email']}".lower()
+    ])
     return {"org_id": "org-1", "user_id": "user-1", "user_email": "me@x.io", "graph_provider": graph}
 
 
@@ -252,7 +254,8 @@ def _query_state(users: list[dict], candidates: dict[str, list[dict]], *, readab
 
     graph.get_record_query_candidates = AsyncMock(side_effect=scan)
     graph.get_record_query_rows = AsyncMock(return_value=[])
-    graph.get_person_nodes = AsyncMock(side_effect=lambda org, ids, **_: [n for n in nodes if n["id"] in ids])
+    people_there = [*nodes, *({"id": u["id"], "collection": "users", "name": u["fullName"], "email": u["email"]} for u in users)]
+    graph.get_person_nodes = AsyncMock(side_effect=lambda org, ids, **_: [n for n in people_there if n["id"] in ids])
     state[KNOWLEDGE_GRAPH_POLICY_STATE_KEY] = KnowledgeGraphPolicy(
         mode=KnowledgeGraphMode.FULL, named_entities=True, record_query=True,
     )

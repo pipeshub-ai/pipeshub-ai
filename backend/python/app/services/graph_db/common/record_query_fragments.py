@@ -37,6 +37,7 @@ from app.services.graph_db.common.record_visibility import (
 
 if TYPE_CHECKING:
     from app.modules.retrieval.entity_permissions import AdmittedIds
+    from app.modules.retrieval.record_query.pushdown import PushedFacts
 
 
 class Dialect(str, Enum):
@@ -102,17 +103,18 @@ class HierarchyFragments(Protocol):
         ("out": root to member, "in": member to root, "any")."""
         ...
 
-    def parent_ids(self, alias: str, param: str, relations: str, content: str, *, admitted: AdmittedIds) -> str:
+    def parent_ids(self, alias: str, param: str, relations: str, content: str, at_most: str, *, admitted: AdmittedIds) -> str:
         """Fact fragment: the ids of the records that contain each admitted record ``alias`` over a relation in
         ``relations`` (the bound ``containment.containment_param()``: a child's parent, an attachment's carrier),
-        each once, at most ``PARENTS_PER_ROW``. A parent counts when ``inside`` it would reach the record: it is of
-        the record's own family (``param`` holds the families), or it is of no family (a mail, a message) and the
-        record is content (``content`` holds ``record_types.CONTENT_TYPES``). Ids only, so the engine admits each
-        before it reads anything of it."""
+        each once, as many as ``at_most`` holds (``parents_at_most``). A parent counts when ``inside`` it would reach the
+        record: it is of the record's own family (``param`` holds the families), or it is of no family (a mail, a message)
+        and the record is content (``content`` holds ``record_types.CONTENT_TYPES``). Ids only, so the engine admits each
+        before it reads anything of it. As many ids as were asked for may not be all: the engine then asks for more, since
+        those it holds may be ones the user cannot open."""
         ...
 
 
-# Parents read per row: a record of a tree has one; more says the source wrote a diamond.
+# Parents a row carries unless more are asked for: a record of a tree has one; more says the source wrote a diamond.
 PARENTS_PER_ROW = 5
 _DIRECTIONS = ("out", "in", "any")
 
@@ -121,6 +123,11 @@ _HIERARCHY_KINDS: dict[str, FragmentKind] = {
     "role_missing": FragmentKind.KEYS, "stamp_current": FragmentKind.KEYS,
     "walk_link_hop": FragmentKind.KEYS, "parent_ids": FragmentKind.FACTS,
 }
+
+
+def parents_at_most(facts: PushedFacts) -> int:
+    """How many parents a row read with ``facts`` carries at most."""
+    return int(facts.get("parents_at_most") or PARENTS_PER_ROW)
 
 
 def _direction(direction: str) -> str:
@@ -172,6 +179,10 @@ def _checked(name: str, form: re.Pattern[str] = _IDENTIFIER) -> str:
 _CYPHER_ADMITTED = "UNWIND $<param> AS <alias>_id WITH DISTINCT <alias>_id MATCH (<alias>:Record {id: <alias>_id})"
 _CYPHER_ROLE_MISSING = ("NOT EXISTS { MATCH (<alias>)-[rm:ENTITYRELATIONS]-(rp:User|Person) "
                         "WHERE rm.edgeType IN $<param> AND rp.orgId = $<org_param> }")
+# Each parent once before the limit: one over both relations never hides a second one.
+_CYPHER_PARENTS = ("COLLECT { MATCH (par:Record)-[pr:NODE_RELATION]->(<alias>) WHERE pr.relationshipType IN $<relations> "
+                   "AND par.orgId = <alias>.orgId AND <live> AND (<family> OR (none(fam IN $<param> WHERE par.recordType IN fam) "
+                   "AND <alias>.recordType IN $<content>)) RETURN DISTINCT par.id LIMIT $<at_most> }")
 
 
 def cypher_link_hop(root: str, member: str, edge: str, direction: str) -> str:
@@ -210,16 +221,12 @@ class CypherFragments:
     def walk_link_hop(self, root: str, member: str, edge: str, direction: str) -> str:
         return cypher_link_hop(root, member, edge, direction)
 
-    def parent_ids(self, alias: str, param: str, relations: str, content: str, *, admitted: AdmittedIds) -> str:
+    def parent_ids(self, alias: str, param: str, relations: str, content: str, at_most: str, *, admitted: AdmittedIds) -> str:
         _ids(admitted)
-        alias, param, relations, content = _checked(alias), _checked(param), _checked(relations), _checked(content)
-        # Deduplicated before the limit: a parent over both relations is one entry and never hides a second parent.
-        return (f"reduce(acc = [], pid IN [(par:Record)-[pr:NODE_RELATION]->({alias}) "
-                f"WHERE pr.relationshipType IN ${relations} "
-                f"AND par.orgId = {alias}.orgId AND {cypher_live_record('par')} "
-                f"AND ({self.same_family(alias, 'par', param)} OR (none(fam IN ${param} WHERE par.recordType IN fam) "
-                f"AND {alias}.recordType IN ${content})) | par.id] "
-                f"| CASE WHEN pid IN acc OR size(acc) >= {PARENTS_PER_ROW} THEN acc ELSE acc + pid END)")
+        alias, param, relations, content, at_most = (_checked(name) for name in (alias, param, relations, content, at_most))
+        filled = _CYPHER_PARENTS.replace("<live>", cypher_live_record("par")).replace("<family>", self.same_family(alias, "par", param))
+        return (filled.replace("<alias>", alias).replace("<param>", param).replace("<relations>", relations)
+                .replace("<content>", content).replace("<at_most>", at_most))
 
 
 class AqlFragments:
@@ -258,9 +265,9 @@ class AqlFragments:
         keyword = {"out": "OUTBOUND", "in": "INBOUND", "any": "ANY"}[_direction(direction)]
         return f"FOR {member}, {edge} IN 1..1 {keyword} {root} {CollectionNames.RECORD_LINKS.value}"
 
-    def parent_ids(self, alias: str, param: str, relations: str, content: str, *, admitted: AdmittedIds) -> str:
+    def parent_ids(self, alias: str, param: str, relations: str, content: str, at_most: str, *, admitted: AdmittedIds) -> str:
         _ids(admitted)
-        alias, param, relations, content = _checked(alias), _checked(param), _checked(relations), _checked(content)
+        alias, param, relations, content, at_most = (_checked(name) for name in (alias, param, relations, content, at_most))
         # COLLECT before the limit: a parent over both relations is one entry and never hides a second parent.
         return (f"(FOR par, pr IN 1..1 INBOUND {alias} {CollectionNames.NODE_RELATIONS.value} "
                 f"FILTER pr.relationshipType IN @{relations} "
@@ -268,7 +275,7 @@ class AqlFragments:
                 f"AND {aql_live_record('par')} AND ({self.same_family(alias, 'par', param)} "
                 f"OR (LENGTH(FOR fam IN @{param} FILTER par.recordType IN fam LIMIT 1 RETURN 1) == 0 "
                 f"AND {alias}.recordType IN @{content})) "
-                f"COLLECT parent = par._key LIMIT {PARENTS_PER_ROW} RETURN parent)")
+                f"COLLECT parent = par._key LIMIT @{at_most} RETURN parent)")
 
 
 # A record's node as ``sql_node`` takes its collection.
@@ -364,19 +371,19 @@ class SqlFragments:
         return (f"CROSS JOIN LATERAL ({' UNION ALL '.join(arms)}) {edge} "
                 f"CROSS JOIN {sql_node(member, SQL_RECORDS, f'{edge}.far')}")
 
-    def parent_ids(self, alias: str, param: str, relations: str, content: str, *, admitted: AdmittedIds) -> str:
+    def parent_ids(self, alias: str, param: str, relations: str, content: str, at_most: str, *, admitted: AdmittedIds) -> str:
         """``param`` is a jsonb array of arrays of record types, ``relations`` and ``content`` are text[]. A pair holds one
         containment edge (the row with no ``ekey``), so a parent is one row."""
         _ids(admitted)
         r = _checked(alias)
-        families, kinds, contents = (_checked(p, _SQL_PLACEHOLDER) for p in (param, relations, content))
+        families, kinds, contents, limit = (_checked(p, _SQL_PLACEHOLDER) for p in (param, relations, content, at_most))
         return "ARRAY(SELECT par.id " + sql_edges_at(
             "pr", "to", f"{r}.id",
             f"pr.coll = '{CollectionNames.NODE_RELATIONS.value}' AND pr.ekey = '' AND pr.from_coll = '{CollectionNames.RECORDS.value}' "
             f"AND pr.doc->>'relationshipType' = ANY({kinds}::text[]) AND par.doc->>'orgId' = $1 AND {sql_live_record('par')} "
             f"AND ({self.same_family(r, 'par', families)} OR (NOT EXISTS (SELECT 1 FROM jsonb_array_elements({families}::jsonb) AS fam(types) "
             f"WHERE fam.types ? (par.doc->>'recordType')) AND {r}.doc->>'recordType' = ANY({contents}::text[])))",
-            joined=f" CROSS JOIN {sql_node('par', SQL_RECORDS, 'pr.from_id')}") + f" LIMIT {PARENTS_PER_ROW})"
+            joined=f" CROSS JOIN {sql_node('par', SQL_RECORDS, 'pr.from_id')}") + f" LIMIT {limit})"
 
 
 FRAGMENTS: dict[Dialect, RecordQueryFragments] = {
@@ -412,6 +419,7 @@ __all__ = [
     "SqlFragments",
     "fragments_for",
     "hierarchy_fragments_for",
+    "parents_at_most",
     "sql_edges_at",
     "sql_node",
     "sql_record_link",

@@ -87,6 +87,7 @@ from app.modules.retrieval.record_query.pushdown import (
     pushdown,
 )
 from app.services.graph_db.common import utils as graph_utils
+from app.services.graph_db.common.record_query_fragments import PARENTS_PER_ROW
 from app.services.graph_db.common.record_query_rows import (
     CLASSIFICATION_UNDECIDED,
     CLASSIFIED_ENTITY_TYPES,
@@ -2360,6 +2361,37 @@ async def test_an_attachments_parent_is_its_page_on_every_backend(seeded: Graph)
     groups = {grp.key.removeprefix(prefix): (grp.label, grp.count) for grp in grouped.groups}
     assert groups["P"] == ("P title", 3) and groups["Pc"] == ("Pc title", 1)
     assert all(u.label == policy.NO_READABLE_PARENT for u in grouped.unassigned)
+
+
+@pytest.mark.usefixtures("default_extensions")
+async def test_a_parent_ann_can_open_is_found_among_many_she_cannot_on_every_backend(seeded: Graph) -> None:
+    """A row carries a few parents, and each store takes them in an order of its own. X hangs under one page Ann can open, written between and
+    named between those she cannot; Y under those alone; each over both relations, which is one parent."""
+    g = seeded
+    unseen = [f"{letter}{n:02d}" for letter in ("A", "Z") for n in range(60)]
+    first, last = unseen[::2], unseen[1::2]
+    contains = [(p, "X", rel) for p in (*first, "Mid", *last) for rel in ("PARENT_CHILD", "ATTACHMENT")]
+    await _seed_contained(g, {**dict.fromkeys(unseen, ("page", False)), **dict.fromkeys(("Mid", "X", "Y"), ("page", True))},
+                          contains + [(p, "Y", "PARENT_CHILD") for p in unseen])
+
+    pages = {"field": "record_type", "in": ["WEBPAGE"]}
+    orphans, result = await _inside_where(g, [pages, {"field": "parent", "missing": True}])
+    assert {"Y", "Mid"} <= orphans and "X" not in orphans and not result.approximate
+    _, grouped = await _inside_where(g, [pages], query={"group_by": {"field": "parent"}, "top": 20})
+    assert (_drive_id(g, "Mid"), "Mid title", 1) in [(grp.key, grp.label, grp.count) for grp in grouped.groups]
+    assert not {grp.key for grp in grouped.groups} & {_drive_id(g, n) for n in unseen}
+
+    async def carried(**more: Any) -> dict[str, list[str]]:  # noqa: ANN401
+        rows = await g.graph.get_record_query_rows(
+            g.org, admitted=AdmittedIds.for_system_job(g.org, [_drive_id(g, n) for n in ("X", "Y", "Mid")]),
+            pushdown=Pushdown(facts=PushedFacts(parents=True, **more)), timeout_seconds=30)
+        prefix = f"{g.org}-inside-"
+        return {r["_key"].removeprefix(prefix): sorted(p.removeprefix(prefix) for p in r["parentIds"]) for r in rows}
+
+    few = await carried()
+    assert {n: len(set(ids)) for n, ids in few.items()} == {"X": PARENTS_PER_ROW, "Y": PARENTS_PER_ROW, "Mid": 0} and "Mid" not in few["X"]
+    assert {n: len(ids) for n, ids in (await carried(parents_at_most=100)).items()} == {"X": 100, "Y": 100, "Mid": 0}
+    assert await carried(parents_at_most=2_000) == {"X": sorted([*unseen, "Mid"]), "Y": sorted(unseen), "Mid": []}
 
 
 @pytest.mark.usefixtures("default_extensions")

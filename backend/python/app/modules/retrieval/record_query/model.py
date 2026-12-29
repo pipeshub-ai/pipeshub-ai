@@ -943,8 +943,10 @@ class RecordQueryResult(BaseModel):
     # Of the matches of a question on due dates that are over, those already done or cancelled; 0 for a question that says
     # which states of the work it means.
     finished: int = 0
-    # Words asked beside others in one condition that no match holds, by field.
+    # Words asked beside others in one condition that no match holds, by field: no match read, when the count is approximate.
     words_without_match: dict[str, list[str]] = Field(default_factory=dict)
+    # For a grouping by person in any role: the roles people have on the matches. For code that calls the engine; never rendered.
+    roles: list[str] = Field(default_factory=list)
     rows: list[dict[str, Any]] = Field(default_factory=list)
     # Where ``rows`` starts among the matches, for "records 21-40 of 57".
     offset: int = 0

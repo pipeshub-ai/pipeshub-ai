@@ -51,6 +51,8 @@ RETRY_AFTER_SECONDS = 300.0
 HELD_ELSEWHERE_RETRY_SECONDS = 30.0
 # How long a question that waits looks again whether the process paging the connector is done.
 _HELD_ELSEWHERE_LOOK_SECONDS = 0.25
+# Of a question's wait, what is kept for reading the sets again once its own pages completed one.
+_READ_AGAIN_SHARE = 0.2
 _MAX_LOOP_PAUSE_SECONDS = 5.0
 
 
@@ -73,10 +75,12 @@ async def known_role_carriers(
     """The exact pairs of each connector in ``app_ids`` that has them; one
     left out decides nothing. Never raises: a failed read decides nothing.
     ``wait_seconds``: how long the caller waits for connectors not known yet,
-    paging them itself; 0 leaves them to the worker."""
+    paging them itself and reading what that completed; 0 leaves them to the
+    worker."""
     wanted = sorted({a for a in app_ids if a})
     if not wanted:
         return {}
+    until = clock.monotonic() + wait_seconds
     try:
         stored = await graph.get_role_carriers(org_id, wanted)
     except Exception as exc:  # every hit stays possible
@@ -84,8 +88,9 @@ async def known_role_carriers(
         return {}
     pending = [app_id for app_id, pairs in stored.items() if pairs is None]
     try:
-        if pending and wait_seconds > 0 and await _page_now(graph, org_id, pending, wait_seconds):
-            stored.update(await graph.get_role_carriers(org_id, pending))
+        if pending and wait_seconds > 0 and await _page_now(graph, org_id, pending, until - wait_seconds * _READ_AGAIN_SHARE):
+            async with asyncio.timeout(max(0.0, until - clock.monotonic())):
+                stored.update(await graph.get_role_carriers(org_id, pending))
     except Exception as exc:  # those paged just now stay pending for this question
         logger.info("role carriers: not read again (%s) apps=%d", type(exc).__name__, len(pending))
     finally:
@@ -96,11 +101,11 @@ async def known_role_carriers(
     return {app_id: pairs for app_id, pairs in stored.items() if pairs is not None}
 
 
-async def _page_now(graph: IGraphDBProvider, org_id: str, app_ids: list[str], seconds: float) -> bool:
-    """Pages the backfill of ``app_ids`` in turn, one page each, for at most ``seconds``, so a large connector never keeps a
-    small one waiting; whether any of them is complete now. A page another process holds is waited for. A failed page ends
-    that connector's turns: the worker takes it up."""
-    until, complete, waiting = clock.monotonic() + seconds, False, deque(app_ids)
+async def _page_now(graph: IGraphDBProvider, org_id: str, app_ids: list[str], until: float) -> bool:
+    """Pages the backfill of ``app_ids`` in turn, one page each, ``until`` that time (``clock.monotonic``) at the latest, so a
+    large connector never keeps a small one waiting; whether any of them is complete now. A page another process holds is
+    waited for. A failed page ends that connector's turns: the worker takes it up."""
+    complete, waiting = False, deque(app_ids)
     while waiting and (left := until - clock.monotonic()) > 0:
         app_id = waiting.popleft()
         try:

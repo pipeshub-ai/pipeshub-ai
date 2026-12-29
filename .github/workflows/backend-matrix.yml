@@ -195,6 +195,7 @@ on:
       - 'backend/python/app/agents/actions/knowledge_graph/ops/people_args.py'
       # graph_db/test_find_records_tracker_real_backends.py asks the record query's tool on the stores
       - 'backend/python/app/agents/actions/knowledge_graph/ops/record_query.py'
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/people_named.py'
       - 'backend/python/app/agents/actions/knowledge_graph/ops/record_words.py'
       # graph_db/test_agent_save_overlap_real_backends.py saves one agent twice at the same moment on the stores
       - 'backend/python/app/modules/agents/service/agent_service.py'

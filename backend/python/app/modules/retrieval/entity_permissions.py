@@ -1850,6 +1850,23 @@ async def readable_person_offsets(
     return [found.get((PERSON_ENTITY_TYPE, ref["id"])) for ref in refs]
 
 
+async def readable_people(
+    graph_provider: "IGraphDBProvider",
+    context: EntityAccessContext,
+    people: list[list[tuple[str, str]]],
+    *,
+    edge_types: Iterable[str],
+    deadline_seconds: float,
+) -> tuple[list[bool], bool]:
+    """Which of ``people`` (the ``(collection, id)`` nodes of one email each) are linked by ``edge_types`` to a record the user
+    can read, indexed or not (:func:`probe_any_readable`), and whether everyone was decided. When the time ran out first,
+    somebody told as not readable may be: the caller says so, and takes it for no one's absence."""
+    edges = list(edge_types)
+    refs = [_person_ref(ids, edges) for ids in people]
+    probe = await probe_any_readable(graph_provider, context, refs, deadline_seconds=deadline_seconds)
+    return [(PERSON_ENTITY_TYPE, ref["id"]) in probe.found for ref in refs], probe.complete
+
+
 async def _list_ref_records(
     graph_provider: "IGraphDBProvider",
     context: EntityAccessContext,
@@ -1965,6 +1982,7 @@ __all__ = [
     "get_entity_access_context",
     "list_accessible_entity_records",
     "list_accessible_person_records",
+    "readable_people",
     "readable_person_offsets",
     "search_entities_for_user",
     "with_more_records",

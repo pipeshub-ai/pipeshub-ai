@@ -15,6 +15,10 @@ from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_query import recall
 from app.modules.retrieval.record_query.evaluate import settle
 from app.modules.retrieval.record_query.model import RecordQuery, RecordQueryResult
+from app.services.graph_db.common.record_query_fragments import (
+    PARENTS_PER_ROW,
+    parents_at_most,
+)
 from app.services.graph_db.common.record_query_rows import (
     CandidateKey,
     RecordCandidates,
@@ -55,7 +59,9 @@ class _Graph:
     async def get_record_query_rows(self, org_id: str, *, admitted: Any, **kw: Any) -> list[dict]:  # noqa: ANN401
         record_ids = list(admitted.ids)
         self.reads.append(list(record_ids))
-        return [dict(self.rows[i]) for i in record_ids]
+        at_most = parents_at_most(kw["pushdown"].get("facts") or {})
+        return [{**self.rows[i], **({"parentIds": self.rows[i]["parentIds"][:at_most]} if "parentIds" in self.rows[i] else {})}
+                for i in record_ids]
 
 
 @pytest.fixture
@@ -451,15 +457,27 @@ async def test_a_synced_ticket_with_no_due_date_is_no_possible_match_for_past_du
     assert check.dropped == 3
 
 
-@pytest.mark.parametrize(("missing", "possible"), [(True, ["unreadable_parent", "top"]), (False, ["readable_parent"])])
+@pytest.mark.parametrize(("missing", "possible"), [
+    (True, ["unreadable_parent", "top"]), (False, ["readable_parent", "readable_among_many"]),
+])
 async def test_a_parent_condition_reads_only_a_parent_the_user_can_open(
     readable: set[str], missing: bool, possible: list[str],
 ) -> None:
     rows = [{**_row("readable_parent"), "parentIds": ["epic"]}, {**_row("unreadable_parent"), "parentIds": ["hidden"]},
-            {**_row("top"), "parentIds": []}]
+            {**_row("top"), "parentIds": []},
+            {**_row("readable_among_many"), "parentIds": [*(f"hidden{n}" for n in range(PARENTS_PER_ROW)), "epic"]}]
     readable.update({"epic", *(r["_key"] for r in rows)})
     query = _query([{"field": "parent", "missing": missing}])
     check = await recall.reconcile(_Graph(rows), CONTEXT, _result(query, set()), [r["_key"] for r in rows])
     assert sorted(r["_key"] for r in check.possible) == sorted(possible)
     # A parent the access check refused never reaches the answer.
     assert not any("hidden" in str(r.get("parent")) or "parentIds" in r for r in check.possible)
+
+
+async def test_a_hit_whose_parents_were_not_all_read_in_time_is_neither_a_match_nor_a_miss(readable: set[str]) -> None:
+    """The check then did not run, which the answer says: ``finish_recall`` makes that of any failure."""
+    row = {**_row("many_parents"), "parentIds": [*(f"hidden{n}" for n in range(PARENTS_PER_ROW)), "epic"]}
+    readable.update({"epic", "many_parents"})
+    query = _query([{"field": "parent", "missing": True}])
+    with pytest.raises(TimeoutError):
+        await recall.reconcile(_Graph([row]), CONTEXT, _result(query, set()), ["many_parents"], deadline_seconds=0.0)

@@ -93,12 +93,16 @@ SEVERAL_CONTAINERS = ('"{asked}" fits several containers: {names}. Nothing was c
                       "or with several of them.")
 UNKNOWN_PERSON = 'I do not know a person "{asked}"{role} on the records you can open, so nothing was counted.'
 NEAR_NAMES = "Close to that name: {names}."
+# The time was over before everybody the name could mean was looked at. Never told as one no one has.
+PERSON_UNDECIDED = ('It could not be decided in time whom "{asked}" means, so nothing was counted. This does not say that there is '
+                    "no such person: ask again, or with the email or more of the name.")
 KNOWN_PEOPLE = "Known {role} here, with their number of records: {names}."
-ROLE_NOT_KEPT = "The records here keep no {roles}, so nobody can be found by it. Roles they keep: {kept}."
+NOBODY_IN_ROLE = ("No record {among}you can open names anybody as {roles}, which says nothing about the person asked. Roles people "
+                  "have on them: {held}.")
 
 # --- which people and containers a total counted --------------------------------------------------------------------
 
-SEVERAL_PEOPLE = "{n} people, each counted apart below"
+SEVERAL_PEOPLE = "{n} people, see below"
 PEOPLE_COUNTED = ('The name "{asked}" fits several people and the total counts all of them: {names}. Say so, or ask again '
                   "with the email of one.")
 PEOPLE_NEAR = 'Not in the total, other people with a name like "{asked}": {names}.'
@@ -123,6 +127,7 @@ PAST_DUE_FINISHED = (
 )
 READ_AS = 'The word "{word}" is stored as {field} {value}.'
 WORDS_WITHOUT_MATCH = "None of the matches has {field} {words}."
+WORDS_WITHOUT_MATCH_READ = "None of the matches read before the count stopped has {field} {words}; one of the others may."
 
 # --- breakdowns -----------------------------------------------------------------------------------------------------
 
@@ -221,6 +226,7 @@ __all__ = [
     "MAX_ZERO_GUARD_ROOTS",
     "MIXED_MEMBERSHIP_MSG",
     "NEAR_NAMES",
+    "NOBODY_IN_ROLE",
     "NOTHING_COUNTED",
     "NOT_ALL_READ",
     "OF_THE_ASKED",
@@ -235,9 +241,9 @@ __all__ = [
     "PEOPLE_NEAR",
     "PEOPLE_TAKEN",
     "PERSON_NOT_MEMBER_ZERO",
+    "PERSON_UNDECIDED",
     "READ_AS",
     "ROLES_NOT_READ_YET",
-    "ROLE_NOT_KEPT",
     "ROLE_NOT_WRITTEN",
     "SEVERAL_CONTAINERS",
     "SEVERAL_PEOPLE",
@@ -260,6 +266,7 @@ __all__ = [
     "WORDS_NOT_CHECKED",
     "WORDS_ONLY_RANKING",
     "WORDS_WITHOUT_MATCH",
+    "WORDS_WITHOUT_MATCH_READ",
     "WORD_NOT_CHECKED",
     "TextStep",
     "archived_not_counted",

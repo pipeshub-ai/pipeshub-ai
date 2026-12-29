@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.ops import people as people_op
+from app.agents.actions.knowledge_graph.ops import people_named as named_op
 from app.agents.actions.knowledge_graph.views import _trunc
 from app.config.constants.arangodb import CollectionNames, RecordTypes
 from app.models.entities import RecordType
@@ -25,7 +26,6 @@ from app.modules.retrieval.person_identity import Viewer, labels_for
 from app.modules.retrieval.record_fields import (
     PERSON_EDGES,
     ROLE_EDGES,
-    ROLE_OF_EDGE,
     FieldKind,
 )
 from app.modules.retrieval.record_fields import field as field_spec
@@ -46,7 +46,6 @@ from app.modules.retrieval.record_query.model import (
     walk_conditions,
     walks_to_parent,
 )
-from app.modules.retrieval.record_query.role_carriers import known_role_carriers
 from app.utils import clock
 from app.utils.error_class import log_failure
 
@@ -273,12 +272,12 @@ class People:
 async def resolve_people(
     state: ChatState, context: EntityAccessContext, query: RecordQuery, *, known: Callable[[RecordQuery], Any],
 ) -> tuple[str | None, People]:
-    """Each person condition given by name gets the ids of the person it names, as ``people_matching`` finds them. A name that
+    """Each person condition given by name gets the ids of the person it names, as ``people_named`` finds them. A name that
     fits several takes them all, up to ``MAX_COUNTED_PEOPLE``: the answer then counts each apart (``person_lines``). Returns a
     reply instead of running for more than those, to choose from, and for a name no one has: also inside any_of or not, where
     running it would count the records of the very person who was meant. ``known`` runs the query that lists who holds a
     role, for that reply. A name whose people share no readable record with the asker reads as one no one has."""
-    graph, people = state["graph_provider"], People()
+    graph, people, until = state["graph_provider"], People(), clock.monotonic() + named_op.NAMES_SECONDS
     email = (state.get("user_email") or "").strip()
     # One name in several conditions is one person: resolved once over the edges of every role asked for it.
     by_name: dict[str, list[PersonCondition]] = {}
@@ -296,7 +295,9 @@ async def resolve_people(
         roles = [c.person.role for c in conds]
         edges = list(PERSON_EDGES) if None in roles else list(dict.fromkeys(e for r in roles for e in ROLE_EDGES[r]))
         try:
-            found = await people_op.people_matching(state, graph, context, asked, edge_types=edges)
+            found = await named_op.people_named(state, graph, context, asked, edge_types=edges, until=until)
+        except named_op.PeopleUndecided:
+            return policy.PERSON_UNDECIDED.format(asked=_trunc(asked)), People()
         except ValueError as exc:
             return str(exc), People()
         except EntityAccessError:
@@ -340,7 +341,7 @@ async def _unknown_person(
     })
     try:
         found = await known(holders, all_dates=True, seconds=ADVICE_SECONDS)
-        if not found.groups and role and (reply := await _role_not_kept(state, context, query, found.connector_ids)):
+        if not found.groups and role and (reply := await _nobody_in_role(query, known)):
             return reply
         listed = _known(found, found.groups, query, "{} {}", more=found.other_groups)
     except EntityAccessError as exc:  # the list is advice: the reply stands without it
@@ -386,17 +387,22 @@ async def person_lines(query: RecordQuery, people: People, count: Callable[[Reco
             if beside := people.near.get(asked):
                 lines.append(policy.PEOPLE_BESIDE.format(asked=_trunc(asked), names=_listed([a.label for a in beside])))
             continue
-        counts = []
+        counts: list[tuple[int | None, str]] = []
         for account, _ in apart:
             one = query.model_copy(deep=True)
             for cond in one.where:
                 if isinstance(cond, PersonCondition) and cond.person.name == asked:
                     cond.person.ids = list(account.ids)
             one.group_by, one.describe, one.text, one.cursor, one.limit, one.aggregate = None, [], None, None, 0, type(one.aggregate)()
-            result = await count(one)
-            counts.append((result.total, policy.count_text(result.total, complete=not result.approximate)))
-        taken = [f"{a.label} {n}" for (a, is_taken), (_, n) in zip(apart, counts, strict=True) if is_taken]
-        others = [f"{a.label} {n}" for (a, is_taken), (total, n) in zip(apart, counts, strict=True) if not is_taken and total]
+            try:
+                result = await count(one)
+            except EntityAccessError as exc:  # whom the total counts is said all the same, without their numbers
+                log_failure(logger, "record_query.person_not_counted", exc, level=logging.WARNING, include_error_text=False)
+                counts = [(None, "")] * len(apart)
+                break
+            counts.append((result.total, f" {policy.count_text(result.total, complete=not result.approximate)}"))
+        taken = [f"{a.label}{n}" for (a, is_taken), (_, n) in zip(apart, counts, strict=True) if is_taken]
+        others = [f"{a.label}{n}" for (a, is_taken), (total, n) in zip(apart, counts, strict=True) if not is_taken and total != 0]
         if len(taken) > 1:
             lines.append(policy.PEOPLE_COUNTED.format(asked=_trunc(asked), names="; ".join(taken)))
         if others:
@@ -478,7 +484,7 @@ async def unknown_words(
             result.not_exact.append(said.format(field=name, words=_quoted(missing)))
     if unknown and (reply := await _unknown_values(query, unknown, ask)):
         return reply
-    return None if result.total else await _role_not_kept(state, context, query, result.connector_ids)
+    return None if result.total else await _nobody_in_role(query, ask)
 
 
 async def _without_record(query: RecordQuery, name: str, words: list[_Word], ask: Callable[..., Any]) -> tuple[list[str], bool]:
@@ -571,7 +577,11 @@ async def unheld_values(query: RecordQuery, binding: AttributeBinding, ask: Call
         if isinstance(cond, FieldCondition) and cond.attribute and cond.in_:
             alone = query.model_copy(update={"where": [cond], "group_by": None, "describe": [], "text": None, "cursor": None,
                                              "limit": 0, "aggregate": type(query.aggregate)()})
-            found = await ask(alone, all_dates=True, attributes=binding)
+            try:
+                found = await ask(alone, all_dates=True, attributes=binding)
+            except EntityAccessError as exc:  # the count is finished: it stands, and is not called exact
+                log_failure(logger, "record_query.values_not_checked", exc, level=logging.WARNING, include_error_text=False)
+                return [*out, policy.WORDS_NOT_CHECKED]
             if not found.total and not found.unjudged and not found.approximate:
                 out.append(policy.UNHELD_VALUE.format(label=binding.label(cond.field)))
     return out
@@ -611,25 +621,27 @@ def _unknown_scope(state: ChatState, context: EntityAccessContext, query: Record
 _RECORD_TYPES = frozenset(t.value for kinds in (RecordTypes, RecordType) for t in kinds)
 
 
-async def _role_not_kept(
-    state: ChatState, context: EntityAccessContext, query: RecordQuery, connector_ids: list[str],
-) -> str | None:
-    """The reply for a person asked in a role that no record type of these connectors ever holds: the source keeps no such
-    role, which says nothing about the person."""
-    roles = list(dict.fromkeys(c.person.role for c in walk_conditions(query.where)
-                               if isinstance(c, PersonCondition) and c.person.role and not c.asks_missing))
-    if not roles or not connector_ids:
-        return None
-    kept = await known_role_carriers(state["graph_provider"], context.org_id, connector_ids)
-    if len(kept) < len(connector_ids):
-        return None
-    types = {v for c in _scope_conditions(query) if c.field == "record_type" for v in c.in_ or ()}
-    pairs = [p.split(":", 1) for pairs in kept.values() for p in pairs]
-    held = {ROLE_OF_EDGE[edge] for kind, edge in pairs if edge in ROLE_OF_EDGE and (not types or kind in types)}
-    missing = [r for r in roles if r not in held]
+async def _nobody_in_role(query: RecordQuery, ask: Callable[..., Any]) -> str | None:
+    """The reply for a person asked in a role that nobody has on the records the asker can open: it says nothing about the
+    person. Which roles people have is read from those records alone. What a connector is noted to write (``role_carriers``)
+    comes from all its records, so a reply that listed it, or was worded by it, would tell of one they cannot open."""
+    scope, missing = _same_scope(query), []
+    for cond in walk_conditions(query.where):
+        if not isinstance(cond, PersonCondition) or not cond.person.role or cond.asks_missing or cond.person.role in missing:
+            continue
+        # Most often the person has the role on another record. The stores find that by the person, and need not read all.
+        own = RecordQuery.model_validate({"where": [*scope, cond.model_copy(deep=True)], "limit": 0}) if cond.person.ids else None
+        if own is None or not (await ask(own, all_dates=True, seconds=ADVICE_SECONDS)).total:
+            missing.append(cond.person.role)
     if not missing:
         return None
-    return "\n".join([policy.ROLE_NOT_KEPT.format(roles=", ".join(missing), kept=", ".join(r for r in ROLE_EDGES if r in held) or "none"),
+    held = await ask(RecordQuery.model_validate({"where": scope, "group_by": {"by_person": True}, "top": 1, "limit": 0}),
+                     all_dates=True, seconds=ADVICE_SECONDS)
+    missing = [r for r in missing if r not in held.roles]
+    if not missing or not held.total or held.approximate:
+        return None
+    among = policy.OF_THE_ASKED if scope else ""
+    return "\n".join([policy.NOBODY_IN_ROLE.format(roles=", ".join(missing), among=among, held=", ".join(held.roles) or "none"),
                       policy.NOTHING_COUNTED])
 
 
@@ -661,13 +673,15 @@ def asks(
 ) -> Callable[..., Any]:
     """One more query of the engine (``run``) for the same asker, sources, dates and ``now``, within the question's own
     deadline, or ``seconds`` of it. ``all_dates``: not held to the dates of the turn; ``every_value``: ``describe`` tells every
-    value."""
+    value. Raises ``EntityAccessError`` once the deadline is over: a query with no time left still reads the store."""
     async def ask(
         query: RecordQuery, *, every_value: bool = False, all_dates: bool = False, attributes: AttributeBinding | None = None,
         seconds: float | None = None,
     ) -> RecordQueryResult:
+        left = deadline - clock.monotonic()
+        if left <= 0:
+            raise EntityAccessError("the time of the question is over")
         query.hold_to_turn_window(None if all_dates else turn_window)
-        left = max(0.0, deadline - clock.monotonic())
         return await run(
             state["graph_provider"], context, query, apps=apps, correlation_id=correlation_id, user_id=user_id, anchor=anchor,
             people_and_companies=people_and_companies, pointers=False, every_described_value=every_value, attributes=attributes,

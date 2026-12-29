@@ -6,10 +6,12 @@ Needs a migrated database: PG_CORE_URL (a ``pipeshub_connectors_login`` DSN), PG
 from __future__ import annotations
 
 import json
+import os
 import random
 import re
 from typing import TYPE_CHECKING, Any
 
+import asyncpg
 import pytest
 
 from app.core.db import uow
@@ -62,6 +64,36 @@ async def test_every_read_is_by_a_key(s: Store, monkeypatch: pytest.MonkeyPatch)
             # Bounded by an index of their own: the records not classified yet and, in the typed copy, a connector's records, an organisation's connectors and its waiting changes.
             own = "nodes_record_unclassified" in read.get("Index Name", "") or read.get("Relation Name", "").startswith(("records", "projection_state", "graph_changes", "node_keys"))
             assert read["Node Type"].startswith("Index") and (by_a_key or own), f"{name}\n{json.dumps(read, indent=1)}"
+
+
+@pytest.mark.pg_table_lock  # DROP INDEX, rolled back
+@pytest.mark.parametrize("kind", ["queued", "deferred"])
+async def test_a_page_of_one_status_cannot_take_the_index_of_the_records_not_classified(s: Store, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:  # noqa: F811
+    """That index holds every record such a page asks for, beside all others that wait. A condition it can be proven from makes it one more index for the page: the next one when
+    the page's own is gone, as here, and with some statistics the one the planner preferred."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+    real = uow.Tx.fetch
+
+    async def fetch(self: Any, sql: str, *args: Any) -> Any:  # noqa: ANN401
+        if "extraction_waiting_page" in sql:
+            sent.append((sql, args))
+        return await real(self, sql, *args)
+    monkeypatch.setattr(uow.Tx, "fetch", fetch)
+    await s.graph.get_extraction_waiting_page(s.org, kind, None, 3)
+    [(sql, args)] = sent
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    dropped = con.transaction()
+    try:
+        await dropped.start()
+        await con.execute("DROP INDEX graph.nodes_record_extraction_queued, graph.nodes_record_extraction_deferred")
+        for setting in ("enable_seqscan = off", "ROLE pipeshub_indexing"):
+            await con.execute(f"SET LOCAL {setting}")
+        await con.execute("SELECT set_config('app.org_id', $1, true)", s.org)
+        plan = await con.fetchval("EXPLAIN (FORMAT JSON) " + sql, *args)
+        await dropped.rollback()
+    finally:
+        await con.close()
+    assert "Index Name" in plan and "unclassified" not in plan, plan
 
 
 def _nodes(plan: dict[str, Any]) -> Iterator[dict[str, Any]]:

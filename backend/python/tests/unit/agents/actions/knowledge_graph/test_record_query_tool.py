@@ -24,7 +24,11 @@ from app.modules.agents.privacy.ledger import (
 )
 from app.modules.retrieval.entity_permissions import EntityAccessError
 from app.modules.retrieval.record_query.engine import QueryNotRunnable
-from app.modules.retrieval.record_query.model import Group, RecordQueryResult
+from app.modules.retrieval.record_query.model import (
+    Group,
+    RecordQuery,
+    RecordQueryResult,
+)
 
 
 def _state(mode: KnowledgeGraphMode = KnowledgeGraphMode.FULL, *, record_query: bool = True) -> dict[str, Any]:
@@ -349,24 +353,34 @@ class TestTheCallerAsked:
         monkeypatch.setattr(op, "load_entity_access_context", AsyncMock(
             return_value=MagicMock(org_id="org", row_scopes=(), user_key="u-kim")))
 
+    @staticmethod
+    def _holding(engine: AsyncMock, held: int) -> None:
+        """Nothing matches the question; others have the role, and the caller is on ``held`` records in some role."""
+        async def run(_graph: object, _context: object, query: RecordQuery, **_: object) -> RecordQueryResult:
+            if query.group_by is not None:  # which roles people have at all
+                return RecordQueryResult(total=30, roles=["assignee"])
+            return RecordQueryResult(total=held if query.where[0].person.role is None else 0)
+
+        engine.side_effect = run
+
     async def test_an_empty_listing_names_the_caller_and_the_records_they_hold(self, engine: AsyncMock) -> None:
-        engine.side_effect = [RecordQueryResult(total=0), RecordQueryResult(total=12)]
+        self._holding(engine, 12)
         ok, text = await op.execute_find_records(
             _caller_state(), where=[{"person": {"role": "assignee", "name": "me"}}])
         assert ok
         assert 'Person "me" is you: Kim Lee (kim@acme.example).' in text
         assert op.CALLER_HOLDS_OTHER_MSG.format(n=12) in text
-        held = engine.await_args_list[1].args[2]
+        held = engine.await_args_list[-1].args[2]
         assert [c.model_dump(exclude_none=True) for c in held.where] == [{"person": {"ids": ["me"]}}]
 
     async def test_a_caller_with_no_role_anywhere_is_told_so(self, engine: AsyncMock) -> None:
-        engine.side_effect = [RecordQueryResult(total=0), RecordQueryResult(total=0)]
+        self._holding(engine, 0)
         _ok, text = await op.execute_find_records(
             _caller_state(), where=[{"person": {"role": "assignee", "name": "me"}}])
         assert op.CALLER_HOLDS_NONE_MSG in text
 
     async def test_the_callers_own_email_is_the_caller_not_a_search_for_a_name(self, engine: AsyncMock) -> None:
-        engine.side_effect = [RecordQueryResult(total=0), RecordQueryResult(total=0)]
+        self._holding(engine, 0)
         ok, text = await op.execute_find_records(
             _caller_state(), where=[{"person": {"role": "assignee", "name": "KIM@acme.example"}}])
         assert ok and "No readable records are linked" not in text
@@ -380,7 +394,6 @@ class TestTheCallerAsked:
 
 
 def test_the_callers_own_email_is_no_search_term() -> None:
-    from app.modules.retrieval.record_query.model import RecordQuery
     from app.modules.retrieval.record_query.recall import recall_terms
 
     query = RecordQuery.model_validate({"where": [{"person": {"name": "kim@acme.example", "ids": ["me"]}}]})

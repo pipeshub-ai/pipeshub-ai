@@ -7,8 +7,10 @@ name, and one ticket of a team, a person, a status, a label and a priority word 
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import json
+import logging
 import re
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
@@ -16,9 +18,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.agents.actions.knowledge_graph.ops import people as people_op
+from app.agents.actions.knowledge_graph.ops import people_named, record_words
 from app.agents.actions.knowledge_graph.ops import record_query as op
-from app.agents.actions.knowledge_graph.ops import record_words
 from app.config.constants.arangodb import CollectionNames
 from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.entity_permissions import (
@@ -33,7 +34,9 @@ from app.services.graph_db.common.record_query_rows import (
     WalkEdge,
     bounded_walk,
 )
-from tests.support.log_capture import assert_text_free
+from app.utils import clock
+from app.utils.error_class import classify_error
+from tests.support.log_capture import assert_text_free, failure_line
 from tests.unit.agents.actions.knowledge_graph.test_find_records_surface import (
     FIND_RECORDS,
     _build,
@@ -120,6 +123,9 @@ class Tracker:
         # has so many pages left.
         self.unread_pages: dict[str, int] = {}
         self.scans = 0
+        # How many people were asked about at a time, and whether the time for it is over before all are decided.
+        self.asked_about: list[int] = []
+        self.slow = False
 
     def _failing(self, step: str) -> None:
         if step in self.fail:
@@ -175,8 +181,10 @@ class Tracker:
         return [_person(i) for i in (exact or starts)[:limit]]
 
     async def find_named_nodes(self, org_id: str, text: str, *, limit: int, after: Any = None) -> list[dict[str, Any]]:  # noqa: ANN401
-        return [{**_person(i), "collection": OUTSIDERS if i.startswith("p-") else "users"} for i, (full, email) in PEOPLE.items()
-                if text in f"{full} {email}".lower()]
+        """A page of the directory: by collection, then id."""
+        self._failing("directory")
+        found = sorted((OUTSIDERS if i.startswith("p-") else "users", i) for i, (full, email) in PEOPLE.items() if text in f"{full} {email}".lower())
+        return [{**_person(i), "collection": c} for c, i in found if after is None or (c, i) > after][:limit]
 
     async def get_person_nodes(self, org_id: str, ids: list[str], *, limit: int = 200) -> list[dict[str, Any]]:
         """Every account with an address of those asked, too."""
@@ -185,8 +193,10 @@ class Tracker:
                 for i, (name, email) in PEOPLE.items() if email.lower() in addresses][:limit]
 
     async def get_role_carriers(self, org_id: str, app_ids: list[str]) -> dict[str, frozenset[str] | None]:
+        """The pairs a sync noted as it wrote the people of every record, whoever may open it."""
         self._failing("roles")
-        return {a: None if self.unread_pages.get(a) else frozenset({"TICKET:ASSIGNED_TO"}) for a in app_ids}
+        return {a: None if self.unread_pages.get(a) else frozenset(
+            f"{r['recordType']}:{p['role']}" for r in self.rows if r["connectorId"] == a for p in r["people"]) for a in app_ids}
 
     async def backfill_role_carriers(self, org_id: str, app_id: str, *, limit: int) -> bool | None:
         self.unread_pages[app_id] -= 1
@@ -220,15 +230,17 @@ def tracker(monkeypatch: pytest.MonkeyPatch) -> Tracker:
     async def admitted(_provider: object, _context: object, keys: Any) -> frozenset[str]:  # noqa: ANN401
         return frozenset(k for k in keys if k in graph.readable)
 
-    async def offsets(_graph: object, _context: object, people: list[list[tuple[str, str]]], *, edge_types: list[str], **_: Any) -> list[int | None]:  # noqa: ANN401
-        def reaches(nodes: list[tuple[str, str]]) -> bool:
-            return any(p["role"] in edge_types and (p["collection"], p["id"]) in nodes
-                       for r in graph.rows if r["_key"] in graph.readable for p in r["people"])
-        return [0 if reaches(nodes) else None for nodes in people]
+    async def readable_people(
+        _graph: object, _context: object, people: list[list[tuple[str, str]]], *, edge_types: list[str], **_: Any,  # noqa: ANN401
+    ) -> tuple[list[bool], bool]:
+        graph.asked_about.append(len(people))
+        on_readable = {(p["collection"], p["id"]) for r in graph.rows if r["_key"] in graph.readable for p in r["people"] if p["role"] in edge_types}
+        return [any(node in on_readable for node in nodes) for nodes in people], not graph.slow
 
     monkeypatch.setattr(engine, "admitted_node_ids", admitted)
     monkeypatch.setattr(access_module, "admitted_node_ids", admitted)
-    monkeypatch.setattr(people_op, "readable_person_offsets", offsets)
+    monkeypatch.setattr(people_named, "readable_people", readable_people)
+    monkeypatch.setattr(engine, "readable_people", readable_people)
     monkeypatch.setattr(op, "load_entity_access_context", AsyncMock(return_value=CONTEXT))
     monkeypatch.setattr(op, "cite_listed_records", AsyncMock(return_value={}))
     monkeypatch.setattr(op, "remember_record_ids", MagicMock())
@@ -336,6 +348,31 @@ async def test_a_word_beside_known_ones_that_no_match_has_is_named(tracker: Trac
     assert "Total: 2 matching records you can open (exact)" in text and 'None of the matches has status "Blockd".' in text
     text = await tell(tracker, {"any_of": [field("status", "Todo"), field("labels", "apis")]})
     assert listed(text) == {1, 5} and 'None of the matches has labels "apis".' in text
+
+
+async def test_a_word_no_match_has_so_far_is_not_said_to_be_on_none(tracker: Tracker, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The count stopped after the matches it could read: a later one may have the word."""
+    run = op.run_record_query
+
+    async def capped(graph: Any, context: Any, query: RecordQuery, **kw: Any) -> Any:  # noqa: ANN401
+        return await run(graph, context, query, **kw, scan_cap=2, window=1, candidate_ceiling=2)
+
+    asked = field("source_status", "Done", "Todo", "Canceled")
+    assert "None of the matches" not in await tell(tracker, asked)
+    monkeypatch.setattr(op, "run_record_query", capped)
+    text = await tell(tracker, asked)
+    assert text.startswith("Total: at least 1 ")
+    assert 'None of the matches read before the count stopped has source_status "Todo", "Canceled"; one of the others may.' in text
+    assert "None of the matches has" not in text
+
+
+async def test_a_word_is_not_said_to_be_on_no_match_while_one_of_them_may_hold_it(tracker: Tracker) -> None:
+    """Ticket 1 matches by its priority, and its labels are not stored."""
+    either = {"any_of": [field("priority", "HIGHEST"), field("labels", "secrets")]}
+    assert 'None of the matches has labels "secrets".' in await tell(tracker, either)
+    tracker.rows[0]["ticket"]["labels"] = None
+    text = await tell(tracker, either)
+    assert listed(text) == {1} and "None of the matches" not in text
 
 
 async def test_what_is_known_does_not_depend_on_the_dates_of_the_turn(tracker: Tracker) -> None:
@@ -457,9 +494,11 @@ async def test_a_word_check_that_failed_leaves_no_exact_zero_and_no_store_text(
     assert_text_free(caplog.records, "graph.internal")
 
 
-@pytest.mark.parametrize("where", [field("status", "Parked"), assignee("Zoe")], ids=["a word", "a person"])
+@pytest.mark.parametrize(("where", "event"), [
+    (field("status", "Parked"), "record_query.known_values_not_read"), (assignee("Zoe"), "record_query.known_people_not_read"),
+], ids=["a word", "a person"])
 async def test_a_list_of_known_ones_that_cannot_be_read_is_left_out_and_its_failure_logged_without_text(
-    tracker: Tracker, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, where: dict[str, Any],
+    tracker: Tracker, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, where: dict[str, Any], event: str,
 ) -> None:
     run = op.run_record_query
 
@@ -471,9 +510,49 @@ async def test_a_list_of_known_ones_that_cannot_be_read_is_left_out_and_its_fail
     monkeypatch.setattr(op, "run_record_query", failing)
     text = await tell(tracker, where)
     assert text.startswith("I do not know ") and "Total:" not in text and "Known assignees" not in text and "Todo" not in text
-    assert [r.getMessage().split(" | ")[0] for r in caplog.records if "not_read" in r.getMessage()] in (
-        ["record_query.known_values_not_read"], ["record_query.known_people_not_read"])
-    assert_text_free(caplog.records, "graph.internal")
+    failure_line(caplog.records, event, classify_error(EntityAccessError("down")), logging.WARNING, "graph.internal")
+    assert [r.getMessage() for r in caplog.records if getattr(r, "error_type", None)] == [event]
+
+
+@pytest.mark.parametrize(("where", "said"), [
+    (field("status", "Parked"), "Total: 0 matching records you can open (not a confirmed zero: whether any record holds the asked words could not be checked)"),
+    ({"not": field("status", "Parked")}, "Total: 9 matching records you can open (not confirmed: whether any record holds the words under not could not be checked; "),
+    (field("state_category", "open"), "Total: 0 matching records you can open (exact)"),
+])
+async def test_what_is_beside_the_count_starts_nothing_once_the_time_is_over(
+    tracker: Tracker, monkeypatch: pytest.MonkeyPatch, where: dict[str, Any], said: str,
+) -> None:
+    """The count used up the time of the question. Each look-up beside it then still read the store for a moment, one after
+    the other; what it could not look at is said."""
+    run, scans = op.run_record_query, []
+
+    async def slow(graph: Any, context: Any, query: RecordQuery, **kw: Any) -> Any:  # noqa: ANN401
+        scans.append(kw["deadline_seconds"])
+        result = await run(graph, context, query, **kw)
+        now = clock.monotonic()
+        monkeypatch.setattr(record_words.clock, "monotonic", lambda: now + 3_600)
+        return result
+
+    monkeypatch.setattr(op, "run_record_query", slow)
+    assert said in await tell(tracker, where)
+    assert len(scans) == 1
+
+
+async def test_the_people_of_a_name_are_told_when_there_is_no_time_to_count_each(tracker: Tracker, monkeypatch: pytest.MonkeyPatch) -> None:
+    run, first = op.run_record_query, True
+
+    async def slow(graph: Any, context: Any, query: RecordQuery, **kw: Any) -> Any:  # noqa: ANN401
+        nonlocal first
+        if not first:
+            raise EntityAccessError("no time left")
+        first = False
+        return await run(graph, context, query, **kw)
+
+    monkeypatch.setattr(op, "run_record_query", slow)
+    text = await tell(tracker, assignee("Dana"))
+    assert text.startswith("Total: 2 ") and 'Person "Dana" is 2 people, see below.' in text
+    assert re.search(r'^The name "Dana" fits several people and the total counts all of them: Dana [^;]+; Dana [^;]+\. ', text, re.M), text
+    assert not re.search(r"Dana [^;.]*\) \d", text)
 
 
 async def test_a_word_under_a_not_that_could_not_be_checked_leaves_no_exact_number(
@@ -611,6 +690,9 @@ async def test_a_full_name_that_fits_one_account_names_the_other_beside_the_coun
     ("Dana Fox", [("Dana Fox", "d.f@x.io")]),
     ("Dana Fox", [("Dana Foxworth", f"foxworth{n}@x.io") for n in range(6)]),  # nearer than danafox7@, and enough to fill the list
     ("Dana Fox", [("Dana", f"danafox{n}@x.io") for n in range(10, 20)]),
+    # More than any number of people a look at the readable ones could stop at, and more than a page of the directory.
+    ("Lee Ann", [("Lee Ann", f"l{n}@x.io") for n in range(1200)]), ("Dana Fox", [("Dana Foxworth", f"foxworth{n}@x.io") for n in range(1200)]),
+    ("Benedict", [("Benedict Rao", f"benedict{n}@x.io") for n in range(1200)]),
     # The stores give the start of a name only when nobody has the name itself, whoever that is.
     ("Dan", [("Dan", "d@x.io")]), ("Ann Le", [("Ann Le", "a.le@x.io")]), ("sam.t", [("sam.t", "s.t@x.io")]), ("Sam", [("Sam Sam", "sam@x.io")]),
 ])
@@ -639,6 +721,110 @@ async def test_a_person_the_asker_cannot_see_moves_nobody_they_can(
     assert [await tell(tracker, where) for where in questions] != without
 
 
+def _many(monkeypatch: pytest.MonkeyPatch, count: int, name: str, address: str) -> None:
+    """So many more people in the directory, none of whom holds a ticket the asker can open."""
+    for n in range(count):
+        monkeypatch.setitem(PEOPLE, f"u-m{n:04}", (name.format(n), address.format(n)))
+
+
+async def test_everybody_of_a_name_is_counted_however_many_unseen_ones_stand_between(tracker: Tracker, monkeypatch: pytest.MonkeyPatch) -> None:
+    _many(monkeypatch, 350, "Dana", "m{}@x.io")
+    monkeypatch.setitem(PEOPLE, "u-zdana", ("Dana", "last@x.io"))  # after all of them
+    tracker.rows[9]["people"][0].update(id="u-zdana", name="Dana", email="last@x.io")
+    text = await tell(tracker, assignee("Dana"))
+    assert listed(text) == {7, 8, 10} and "Dana (last@x.io) 1" in text
+    assert tracker.asked_about == [100, 100, 100, 53]
+
+
+async def test_a_name_many_people_share_is_asked_back_without_looking_at_all_of_them(tracker: Tracker, monkeypatch: pytest.MonkeyPatch) -> None:
+    _many(monkeypatch, 350, "Kim Vale", "m{}@x.io")
+    tracker.rows[9]["people"] = [{"role": "ASSIGNED_TO", "id": f"u-m{n:04}", "collection": "users", "name": "Kim Vale", "email": f"m{n}@x.io"} for n in range(350)]
+    text = await tell(tracker, assignee("kim"))
+    assert text.startswith('Several people match "kim":') and text.count("Kim Vale (m") == 20 and "Total:" not in text
+    assert tracker.asked_about == [100]
+
+
+async def test_a_word_every_address_holds_is_not_what_the_directory_is_read_by(tracker: Tracker, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The name of the company, which stands in every address, is a part of somebody's name as well."""
+    _many(monkeypatch, 2500, "Somebody {}", "m{}@taylorworks.io")
+    read, pages = tracker.find_named_nodes, []
+
+    async def counted(org_id: str, text: str, **kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        pages.append(text)
+        return await read(org_id, text, **kw)
+
+    monkeypatch.setattr(tracker, "find_named_nodes", counted)
+    assert listed(await tell(tracker, assignee("Sam Taylor"))) == {2, 3} and pages == ["taylor", "sam"]
+    pages.clear()
+    assert listed(await tell(tracker, assignee("Taylor"))) == {2, 3} and pages == ["taylor"] * 3  # with one word there is no other way
+
+
+@pytest.mark.parametrize("asked", ["Ann Lee", "ann", "Zoe Unseen", "sam.taylor@x.io"])
+async def test_a_search_for_a_person_that_ran_out_of_time_never_says_there_is_no_such_person(
+    tracker: Tracker, monkeypatch: pytest.MonkeyPatch, asked: str,
+) -> None:
+    monkeypatch.setitem(PEOPLE, "u-zoe", ("Zoe Unseen", "zoe@x.io"))
+    told = {}
+    for where in (assignee(asked), {"not": assignee(asked)}, {"any_of": [assignee(asked), field("priority", "HIGH")]}):
+        tracker.slow = True
+        text = told[json.dumps(where)] = await tell(tracker, where)
+        assert text == (f'It could not be decided in time whom "{asked}" means, so nothing was counted. This does not say that there is no such '
+                        "person: ask again, or with the email or more of the name.")
+        tracker.slow = False
+        assert await tell(tracker, where) != text
+
+    async def stuck(*_: Any, **__: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        await asyncio.sleep(60)
+        return []
+
+    monkeypatch.setattr(people_named, "NAMES_SECONDS", 0.05)
+    monkeypatch.setattr(tracker, "find_users" if "@" in asked else "find_named_nodes", stuck)
+    assert await tell(tracker, assignee(asked)) == told[json.dumps(assignee(asked))]
+
+
+async def test_who_only_comes_close_does_not_hold_up_an_answer(tracker: Tracker, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Dana Fox is found among the first asked about. The time is over while those who only come close are looked at."""
+    _many(monkeypatch, 250, "Dana Foxworth", "m{}@x.io")
+    asked_of = people_named.readable_people
+
+    async def slower_and_slower(*args: Any, **kw: Any) -> tuple[list[bool], bool]:  # noqa: ANN401
+        found, decided = await asked_of(*args, **kw)
+        return found, decided and len(tracker.asked_about) < 2
+
+    monkeypatch.setattr(people_named, "readable_people", slower_and_slower)
+    text = await tell(tracker, assignee("Dana Fox"))
+    assert listed(text) == {7} and text.startswith("Total: 1 matching records you can open (exact)") and "other people with a name like" not in text
+
+
+async def test_a_part_of_the_people_of_one_name_is_never_told_as_all_of_them(tracker: Tracker, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two people called Dana are found among the first asked about. More of that very name follow when the time is over."""
+    _many(monkeypatch, 250, "Dana", "m{}@x.io")
+    asked_of = people_named.readable_people
+
+    async def slower_and_slower(*args: Any, **kw: Any) -> tuple[list[bool], bool]:  # noqa: ANN401
+        found, decided = await asked_of(*args, **kw)
+        return found, decided and len(tracker.asked_about) < 3
+
+    monkeypatch.setattr(people_named, "readable_people", slower_and_slower)
+    monkeypatch.setitem(PEOPLE, "u-dana", ("Dana", "dana.fox@x.io"))
+    text = await tell(tracker, assignee("Dana"))
+    assert text.startswith('It could not be decided in time whom "Dana" means') and len(tracker.asked_about) == 3
+
+
+async def test_an_outsider_shown_in_place_of_an_unseen_member_stands_where_their_own_name_does(
+    tracker: Tracker, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The member with the very name comes first and is not shown. Whoever has their address outside is, further away than the
+    other person of the very name."""
+    monkeypatch.setitem(PEOPLE, "u-1kim", ("Kim Stone", "kim@x.io"))
+    monkeypatch.setitem(PEOPLE, "p-kim", ("Kim Stoneham", "kim@x.io"))
+    monkeypatch.setitem(PEOPLE, "u-9kim", ("Kim Stone", "stone@x.io"))
+    for n, (who, where) in enumerate((("p-kim", OUTSIDERS), ("u-9kim", "users")), start=4):
+        tracker.rows[n]["people"] = [{"role": "ASSIGNED_TO", "id": who, "collection": where, "name": PEOPLE[who][0], "email": PEOPLE[who][1]}]
+    text = await tell(tracker, assignee("Kim Stone"))
+    assert listed(text) == {6} and 'other people with a name like "Kim Stone": Kim Stoneham' in text
+
+
 async def test_the_name_of_an_unseen_member_does_not_speak_for_the_outsider_with_their_address(
     tracker: Tracker, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -651,6 +837,34 @@ async def test_the_name_of_an_unseen_member_does_not_speak_for_the_outsider_with
     without = await tell(tracker, assignee("Kim Ston"))
     monkeypatch.setitem(PEOPLE, "u-kim", ("Kim Ston", "kim@x.io"))
     assert await tell(tracker, assignee("Kim Ston")) == without
+
+
+def _named_only_by_an_unseen_ticket(tracker: Tracker, monkeypatch: pytest.MonkeyPatch, who: str, name: str, address: str) -> None:
+    monkeypatch.setitem(PEOPLE, who, (name, address))
+    unseen = next(r for r in tracker.rows if r["_key"] == HIDDEN)
+    unseen["people"].append({"role": "ASSIGNED_TO", "id": who, "collection": OUTSIDERS, "name": name, "email": address})
+
+
+@pytest.mark.parametrize("named", ["a member", "a member without a name", "somebody outside"])
+async def test_what_an_unseen_record_calls_an_address_is_not_told_and_finds_nobody(
+    tracker: Tracker, monkeypatch: pytest.MonkeyPatch, named: str,
+) -> None:
+    """Dana holds a ticket the asker can open. A record they cannot open has her address under the name Night Heron."""
+    if named == "a member without a name":
+        monkeypatch.setitem(PEOPLE, "u-dana", ("", "dana.fox@x.io"))
+        tracker.rows[6]["people"][0]["name"] = None
+    if named == "somebody outside":
+        monkeypatch.delitem(PEOPLE, "u-dana")
+        monkeypatch.setitem(PEOPLE, "p-dana", ("Dana", "dana.fox@x.io"))
+        tracker.rows[6]["people"][0].update(id="p-dana", collection=OUTSIDERS)
+    people = [assignee(name) for name in ("dana.fox@x.io", "Dana", "Dana Fox", "Night Heron", "Heron")]
+    people += [{"person": {"role": "assignee", "ids": ids}} for ids in (["p-heron"], ["p-heron", "u-sam"], ["u-dana"])]
+    questions = [asked for person in people for asked in (person, {"not": person})]
+    before = [await tell(tracker, asked) for asked in questions]
+    _named_only_by_an_unseen_ticket(tracker, monkeypatch, "p-heron", "Night Heron", "dana.fox@x.io")
+    assert [await tell(tracker, asked) for asked in questions] == before
+    assert listed(before[0]) == {7} and before[8].startswith('I do not know a person "Heron"')
+    assert before[10].startswith('I do not know the id "p-heron"')
 
 
 async def test_a_person_is_found_when_the_tickets_name_another_account_of_theirs(tracker: Tracker, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -724,11 +938,61 @@ async def test_a_sum_per_container_is_refused_and_not_guessed(tracker: Tracker) 
     assert not ok and text.startswith("group_by container counts records")
 
 
-async def test_a_role_the_source_does_not_keep_is_said_and_not_blamed_on_the_person(tracker: Tracker) -> None:
-    for name in ("Ann Lee", "Zoe"):
-        text = await tell(tracker, {"person": {"role": "reporter", "name": name}})
-        assert text.startswith("The records here keep no reporter, so nobody can be found by it. Roles they keep: assignee.")
+ANN_OR_ZOE = ({"name": "Ann Lee"}, {"name": "Zoe"}, {"ids": ["u-ann"]})
+
+
+async def test_a_role_nobody_has_is_said_and_not_blamed_on_the_person(tracker: Tracker) -> None:
+    for who in ANN_OR_ZOE:
+        text = await tell(tracker, {"person": {"role": "reporter", **who}})
+        assert text.startswith("No record you can open names anybody as reporter, which says nothing about the person asked. "
+                               "Roles people have on them: assignee.")
         assert is_no_count(text)
+    text = await tell(tracker, field("source", "Jira"), {"person": {"role": "reporter", "ids": ["u-ann"]}})
+    assert text.startswith("No record of the asked source or type that you can open names anybody as reporter, ")
+
+
+@pytest.mark.parametrize("role", ["reviewer", "reporter"])
+async def test_a_role_only_an_unseen_record_names_reads_as_one_nobody_has(tracker: Tracker, role: str) -> None:
+    """What a connector writes is noted for all its records together. An answer that listed it, or was worded by it, told that
+    a ticket the asker cannot open has a reviewer."""
+    questions = [{"person": {"role": role, **who}} for who in ANN_OR_ZOE]
+    before = [await tell(tracker, asked) for asked in questions]
+    unseen = next(r for r in tracker.rows if r["_key"] == HIDDEN)
+    unseen["people"].append({**unseen["people"][0], "role": "REVIEWED_BY"})
+    assert "TICKET:REVIEWED_BY" in (await tracker.get_role_carriers("org", [LINEAR]))[LINEAR]
+    assert [await tell(tracker, asked) for asked in questions] == before
+    tracker.readable.add(HIDDEN)
+    assert "Roles people have on them: assignee, reviewer." in await tell(tracker, {"person": {"role": "reporter", "name": "Zoe"}})
+
+
+async def test_whether_somebody_has_the_role_is_asked_of_their_own_records_first(tracker: Tracker, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 0 for somebody who has the role elsewhere is one. To see that, the records of the whole source need not be read."""
+    run, asked = op.run_record_query, []
+
+    async def noted(graph: Any, context: Any, query: RecordQuery, **kw: Any) -> Any:  # noqa: ANN401
+        asked.append((len(query.where), bool(query.group_by)))
+        return await run(graph, context, query, **kw)
+
+    monkeypatch.setattr(op, "run_record_query", noted)
+    assert is_an_exact_zero(await tell(tracker, assignee("Dana"), field("item_type", "BUG")))
+    assert not any(grouped for _, grouped in asked)
+    asked.clear()
+    assert is_an_exact_zero(await tell(tracker, {"person": {"role": "assignee", "ids": ["u-dana"]}}, field("source", "Linear")))
+    assert [grouped for _, grouped in asked].count(True) == 1  # nothing of hers there: does anybody have the role in Linear?
+
+
+async def test_a_role_is_not_said_to_be_nobodys_when_not_every_record_was_read(tracker: Tracker, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = op.run_record_query
+
+    async def stopped(graph: Any, context: Any, query: RecordQuery, **kw: Any) -> Any:  # noqa: ANN401
+        result = await run(graph, context, query, **kw)
+        result.approximate = query.group_by is not None
+        return result
+
+    monkeypatch.setattr(op, "run_record_query", stopped)
+    text = await tell(tracker, {"person": {"role": "reporter", "name": "Zoe"}})
+    assert text.startswith('I do not know a person "Zoe" as reporter on the records you can open') and "names anybody" not in text
+    assert is_an_exact_zero(await tell(tracker, {"person": {"role": "reporter", "ids": ["u-ann"]}}))
 
 
 @pytest.fixture
