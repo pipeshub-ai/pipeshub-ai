@@ -5324,6 +5324,15 @@ class TestSystemFilesAreNotStored:
         assert self._stored_names(tx_store) == ["~$x"]
 
     @pytest.mark.asyncio
+    async def test_metadata_update_of_existing_records_only_adds_nothing(self) -> None:
+        proc, tx_store = self._proc_and_store()
+
+        await proc.on_record_metadata_update(_make_record(record_name="Report.docx"), existing_only=True)
+
+        tx_store.batch_upsert_records.assert_not_awaited()
+        proc.messaging_producer.send_messages.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_metadata_update_of_a_lock_file_writes_nothing(self) -> None:
         proc, tx_store = self._proc_and_store()
 
@@ -5854,6 +5863,27 @@ class TestOnRecordMetadataUpdateAndDelete:
         assert written.indexing_status == ProgressStatus.COMPLETED.value
         assert written.storage_document_id == "live-doc"
         proc.messaging_producer.send_message.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_metadata_update_of_existing_records_only_keeps_the_stored_checksum(self) -> None:
+        """The caller's checksum is from before an indexing run stored a new one."""
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+        existing = _make_record(external_revision_id="rev-1")
+        existing.md5_hash = "from-indexing"
+        existing.size_in_bytes = 200
+        existing.indexing_status = ProgressStatus.COMPLETED.value
+        tx_store.get_record_by_external_id.return_value = existing
+
+        record = _make_record(external_revision_id="rev-1")
+        record.md5_hash = "read-before-indexing"
+        record.size_in_bytes = 100
+
+        await proc.on_record_metadata_update(record, existing_only=True)
+
+        written = tx_store.batch_upsert_records.await_args.args[0][0]
+        assert (written.md5_hash, written.size_in_bytes) == ("from-indexing", 200)
 
     @pytest.mark.asyncio
     async def test_metadata_update_keeps_caller_supplied_md5(self):

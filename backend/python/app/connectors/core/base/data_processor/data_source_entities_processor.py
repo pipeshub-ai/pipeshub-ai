@@ -5349,10 +5349,17 @@ class DataSourceEntitiesProcessor:
             record.take_from_stored("storage_document_id", existing_record.storage_document_id)
 
     @retry_on_deadlock()
-    async def on_record_metadata_update(self, record: Record, *, content_follows: bool = False) -> None:
+    async def on_record_metadata_update(
+        self, record: Record, *, existing_only: bool = False, content_follows: bool = False,
+    ) -> None:
         """Persist source-metadata changes (timestamps, name, url) for an existing record.
 
         Leaves the indexing lifecycle untouched — see ``_preserve_indexing_state``.
+
+        ``existing_only``: for a caller refreshing a record it read earlier, without
+        new content. Nothing is written when the record is no longer stored (purged
+        since), instead of adding it with no indexing event, and the checksum and size
+        stay as stored now, as indexing may have written them since that read.
 
         ``content_follows``: the content changed too and ``on_record_content_update`` is called next; it alone
         stores the new content's revision and checksums.
@@ -5367,6 +5374,11 @@ class DataSourceEntitiesProcessor:
             await tx_store.lock_stored_records([record], self.org_id or record.org_id)
             existing_record = await tx_store.get_record_by_external_id(connector_id=record.connector_id,
                                                                    external_id=record.external_record_id)
+            if existing_only:
+                if existing_record is None:
+                    return
+                record.take_from_stored("md5_hash", existing_record.md5_hash)
+                record.take_from_stored("size_in_bytes", existing_record.size_in_bytes)
             if content_follows:
                 await self._keep_stored_content(record, tx_store)
             processed_record, process_moves = await self._process_record(
