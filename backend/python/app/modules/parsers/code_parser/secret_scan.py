@@ -11,6 +11,7 @@ Pure functions -- no I/O.
 """
 from __future__ import annotations
 
+import codecs
 import math
 import re
 from collections import Counter
@@ -20,10 +21,17 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-__all__ = ["MAX_SCAN_BYTES", "RedactionResult", "redact_secrets", "redact_secrets_bytes"]
+__all__ = ["MAX_SCAN_BYTES", "RedactionResult", "looks_binary", "redact_secrets", "redact_secrets_bytes"]
 
 # Above the largest file a pushed repository sends (a 10 MB request); a caller must not index a larger file unscanned.
 MAX_SCAN_BYTES = 16 * 1024 * 1024
+# UTF-32 LE first: its byte-order mark starts with UTF-16 LE's.
+_WIDE_BOMS = (
+    (codecs.BOM_UTF32_LE, "utf-32-le"), (codecs.BOM_UTF32_BE, "utf-32-be"),
+    (codecs.BOM_UTF16_LE, "utf-16-le"), (codecs.BOM_UTF16_BE, "utf-16-be"),
+)
+# A removed key block keeps every character any reader counts as a line break (a lone CR too), as it was.
+_NOT_A_LINE_BREAK = re.compile(r"[^\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
 
 
 class _KeyBlock:
@@ -193,7 +201,7 @@ def redact_secrets(text: str) -> RedactionResult:
             kinds.append(kind)
             # A removed key block (handed in as its text) keeps its line breaks, so the lines after it keep their
             # numbers; every other rule matches within one line.
-            return f"«REDACTED:{kind}»" + ("\n" * _m.count("\n") if isinstance(_m, str) else "")
+            return f"«REDACTED:{kind}»" + (_NOT_A_LINE_BREAK.sub("", _m) if isinstance(_m, str) else "")
         text = rule.sub(sub, text)
 
     def url_sub(m: re.Match[str]) -> str:
@@ -210,15 +218,25 @@ def redact_secrets(text: str) -> RedactionResult:
     return RedactionResult(text, len(kinds), tuple(sorted(set(kinds))))
 
 
+def looks_binary(content: bytes) -> bool:
+    """What git calls binary (a NUL in the first 8000 bytes), except UTF-16/32 text with a byte-order mark, which every
+    text reader decodes; the scan reads that text too, so it never marks text it could not read as scanned."""
+    return not content.startswith(tuple(bom for bom, _ in _WIDE_BOMS)) and b"\x00" in content[:8000]
+
+
 def redact_secrets_bytes(content: bytes) -> tuple[bytes, RedactionResult]:
-    """Redact text in any ASCII-compatible encoding; binary or oversized content is returned unchanged.
+    """Redact text in any ASCII-compatible encoding, or UTF-16/32 with a byte-order mark (written back in it);
+    binary or oversized content is returned unchanged.
 
     Bytes that are not UTF-8 (a Latin-1 ``é`` in a comment) round-trip through
     ``surrogateescape`` untouched, so one of them does not exempt the file.
     """
-    if len(content) > MAX_SCAN_BYTES or b"\x00" in content[:8000]:
+    if len(content) > MAX_SCAN_BYTES or looks_binary(content):
         return content, RedactionResult("", 0)
-    result = redact_secrets(content.decode("utf-8", errors="surrogateescape"))
+    bom, codec = next(((bom, codec) for bom, codec in _WIDE_BOMS if content.startswith(bom)), (b"", "utf-8"))
+    # A damaged wide file is read as the text readers read it (``decode_text`` replaces bad bytes).
+    errors = "replace" if bom else "surrogateescape"
+    result = redact_secrets(content[len(bom):].decode(codec, errors=errors))
     if not result.count:
         return content, result
-    return result.text.encode("utf-8", errors="surrogateescape"), result
+    return bom + result.text.encode(codec, errors=errors), result

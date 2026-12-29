@@ -154,6 +154,7 @@ from app.modules.parsers.code_parser.routing import (
 from app.modules.parsers.code_parser.secret_scan import (
     MAX_SCAN_BYTES,
     RedactionResult,
+    looks_binary,
     redact_secrets_bytes,
 )
 from app.modules.parsers.encryption import raise_if_password_protected_office
@@ -1618,8 +1619,8 @@ class EventProcessor:
         ``scanned`` is the pre-dedup judgement of the same text: its redaction is reused, so the file is scanned once.
         None for a file too large to scan: it is not indexed, never indexed unscanned."""
         raw = content.encode("utf-8") if isinstance(content, str) else content
-        # Binary (a NUL in the head, as the scanner checks) is left as it is at any size, not refused as too large.
-        if len(raw) > MAX_SCAN_BYTES and b"\x00" not in raw[:8000]:
+        # Binary (as the scanner and the readers judge it) is left as it is at any size, not refused as too large.
+        if len(raw) > MAX_SCAN_BYTES and not looks_binary(raw):
             return None
         if scanned is not None and scanned.result is not None and scanned.raw == raw:
             redacted, result = scanned.redacted, scanned.result
@@ -3887,7 +3888,8 @@ class EventProcessor:
                 rev=content_rev,
                 node_vrid=keep_old_copy.pending_of(doc) or doc.get("virtualRecordId"),
                 force_reindex=bool(event_data.get("forceReindex")),
-            ):
+            ) and not (scans_for_secrets and doc.get("secretsRedacted") is None):
+                # A record that must be scanned and was not (blocks stored before the scan applied to it) is parsed again.
                 checkpoint = await self.processor.load_checkpoint(embed_marker[EMBED_VRID], org_id, content_rev)
             # The id this run found, against the ones it mints below.
             found_virtual_record_id = virtual_record_id
@@ -4151,9 +4153,14 @@ class EventProcessor:
                 redacted = await self._redact_code_secrets(doc, record_name, file_content, scanned=judged)
                 judged.raw = judged.redacted = judged.result = None  # used: the copies are not held through the parse
                 if redacted is None:
-                    await self.processor._mark_record(record_id, ProgressStatus.FILE_TYPE_NOT_SUPPORTED, reason=FILE_TOO_LARGE)
-                    yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
-                    yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                    # Refused like any repository file: the copy it had indexed before (maybe never scanned) goes too.
+                    async for event in self.processor._skip_code_file(
+                        record_name, record_id, size_bytes, SkipCause.TOO_LARGE.value, FILE_TOO_LARGE,
+                        org_id=org_id, virtual_record_id=virtual_record_id,
+                    ):
+                        if event.event == IndexingEvent.PARSING_COMPLETE:
+                            file_content = None
+                        yield event
                     return
                 file_content = redacted
 

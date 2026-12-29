@@ -284,3 +284,34 @@ def test_a_token_written_against_a_key_block_does_not_keep_the_block() -> None:
     result = redact_secrets(text)
     assert "MIIEowIBAAKCAQEA7Yt0aQ" not in result.text and "private-key" in result.kinds
     assert result.text.count("\n") == text.count("\n")
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+def test_a_removed_key_block_keeps_its_line_endings(ending: str) -> None:
+    """A file saved with CR-only (or CRLF) line ends keeps its line count past a removed key block."""
+    text = ending.join(["first = 1", *_PEM.split("\n"), "last = 2", ""])
+    out = redact_secrets(text).text
+    assert "MIIEowIBAAKCAQEA7Yt0aQ" not in out
+    assert out.splitlines() == ["first = 1", "«REDACTED:private-key»", "", "", "last = 2"]
+
+
+@pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"])
+def test_utf16_and_utf32_text_with_a_byte_order_mark_is_scanned(codec: str) -> None:
+    """Every text reader decodes these, so the scan reads them too and writes the result back in the same encoding."""
+    import codecs
+
+    from app.modules.parsers.code_parser.secret_scan import looks_binary
+    from app.modules.parsers.text_decoding import decode_text
+
+    bom = {"utf-16-le": codecs.BOM_UTF16_LE, "utf-16-be": codecs.BOM_UTF16_BE,
+           "utf-32-le": codecs.BOM_UTF32_LE, "utf-32-be": codecs.BOM_UTF32_BE}[codec]
+    text = "first = 1\n" + _PEM + "\naws_key = 'AKIAIOSFODNN7EXAMPLE'\nlast = 2\n"
+    raw = bom + text.encode(codec)
+    assert not looks_binary(raw)
+    out, result = redact_secrets_bytes(raw)
+    assert result.count == 2 and out.startswith(bom)
+    read = decode_text(out)
+    assert "MIIEowIBAAKCAQEA7Yt0aQ" not in read and "AKIAIOSFODNN7EXAMPLE" not in read
+    assert read.splitlines()[-1] == "last = 2" and len(read.splitlines()) == len(text.splitlines())
+    clean = bom + "x = 1\n".encode(codec)
+    assert redact_secrets_bytes(clean)[0] is clean

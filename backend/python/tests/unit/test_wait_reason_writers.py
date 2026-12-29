@@ -127,7 +127,6 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('events/events.py', 'dict', 'None'): 2,
     ('events/events.py', 'dict', 'RETRY_SCHEDULED'): 1,
     ('events/events.py', 'dict', "record.get('reason')"): 1,
-    ('events/events.py', 'keyword', 'FILE_TOO_LARGE'): 1,  # code too large to scan for secrets: FILE_TYPE_NOT_SUPPORTED, final
     ('events/events.py', 'keyword', "'duplicate'"): 1,
     ('events/events.py', 'keyword', "'metadata_file'"): 1,
     ('events/events.py', 'keyword', "'not_admitted'"): 1,
