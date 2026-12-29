@@ -49,7 +49,8 @@ class Problem:
 def source_removal_left(rows: int) -> list[Problem]:
     """A removed custom source's rows name the files still to be deleted, and the copy leaves these rows out."""
     return [Problem("custom_source_removal", f"{rows} rows of custom sources are left: once a source is deleted the application removes them, and the files they name, "
-                    "while it runs; copy when none is left")] if rows else []
+                    "while it runs and the source takes writes; set read-only mode after that. If they stay, check that the file storage can be reached "
+                    "and that the connector's removal has finished (customSourceRemoval in the log)")] if rows else []
 
 
 class SourceGraphReader(Protocol):
