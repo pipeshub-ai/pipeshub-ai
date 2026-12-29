@@ -310,7 +310,7 @@ class TestCreateSyncPoint:
         assert result["plain"] == "data"
 
     @pytest.mark.asyncio
-    async def test_a_write_that_lost_to_another_writer_runs_again_in_a_transaction_of_its_own(self):
+    async def test_a_write_that_lost_to_another_writer_runs_again_in_a_transaction_of_its_own(self) -> None:
         """Two first writers of one point conflict on ArangoDB, and the loser's transaction is gone with its write."""
         provider, tx_store = _make_data_store_provider()
         provider.__class__ = GraphDataStore
@@ -323,7 +323,7 @@ class TestCreateSyncPoint:
         assert tx_store.update_sync_point.await_count == provider.transaction.call_count == 2
 
     @pytest.mark.asyncio
-    async def test_any_other_failed_write_is_raised_at_once(self):
+    async def test_any_other_failed_write_is_raised_at_once(self) -> None:
         provider, tx_store = _make_data_store_provider()
         provider.__class__ = GraphDataStore
         provider.is_transient_error = is_write_conflict
