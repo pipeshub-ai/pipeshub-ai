@@ -297,7 +297,11 @@ export class LiveSources implements SourceAccess {
   holdsBack(size: number): void {
     if (!this.isPaused) return;
     this.heldBack += size;
-    if (this.heldBack - this.letGo <= MAX_PAUSED) return;
+    if (this.heldBack - this.letGo > MAX_PAUSED) this.leaveOut();
+  }
+
+  /** What waits is left out, and all that comes before the run's end; a run that goes on after all shows no word again. */
+  leaveOut(): void {
     this.isLeftOut = true;
     this.stop();
     this.goOn();

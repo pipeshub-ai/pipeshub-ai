@@ -31,6 +31,7 @@ import { JournalTail, JournalTailSubscription } from '../ports/journal-tail';
 import { LiveBus, LiveBusSubscription } from '../ports/live-bus';
 import {
   AGUI,
+  AGUI_CUSTOM,
   Audience,
   formatSseFrame,
   LiveDelta,
@@ -123,6 +124,23 @@ const TERMINAL_EVENTS = new Set([
   'run.failed',
   'run.quarantined',
 ]);
+
+/** Whether the run waits at an approval after `events`, suspended; `before`: whether it did before them. */
+const parkedAfter = (
+  events: readonly JournalEvent[],
+  runId: string,
+  before = false,
+): boolean =>
+  events.reduce((parked, { type, runId: of, data }) => {
+    if (of !== runId) return parked;
+    if (type === 'run.suspended') return data?.['reason'] === 'approval';
+    return (
+      parked &&
+      type !== 'run.resumed' &&
+      type !== 'run.claimed' &&
+      !TERMINAL_EVENTS.has(type)
+    );
+  }, before);
 
 export interface FrameSink {
   /** False when Node's socket buffer is full; `pending` says by how much. */
@@ -384,7 +402,9 @@ class RunStream implements StreamHandle {
    * and for a run still going as its answer is written (`live`); null for any other view.
    */
   private owner: OwnerRecords | null = null;
-  /** What the owner of a run still going can open of the sources its answer names; null for any other view. */
+  /** The run is suspended at an approval, by its journal: no frame says so while nothing of the answer is sent. */
+  private parked = false;
+  /** What the asker of a run still going can open of the sources its answer names; null for any other view. */
   private readonly live: LiveSources | null;
   /** Whether this stream's reader may see the run's measurement frames; null until a journal read carries one. */
   private measurementFrames: boolean | null = null;
@@ -439,7 +459,9 @@ class RunStream implements StreamHandle {
     const { orgId, actorId: userId, sessionId } = request.run;
     const { ownSources: check, ownBrought } = this.deps;
     this.live =
-      check !== null && request.audience === 'owner' && !this.ownerChecked()
+      check !== null &&
+      request.audience !== 'shared' &&
+      !TERMINAL_RUN_STATUSES.has(request.run.status)
         ? new LiveSources(
             (recordIds, again) =>
               check({ orgId, userId, recordIds, ...(again && { again }) }),
@@ -564,7 +586,8 @@ class RunStream implements StreamHandle {
 
   /**
    * While no check can say what is open, nothing more of the running answer is sent: what comes waits here, in order,
-   * for one that can, for a source lost, for more than may wait, or for the run's end, which is looked for meanwhile.
+   * for one that can, for a source lost, for more than may wait, or for the run's end, which is looked for meanwhile,
+   * as is the card a stream ends at that can't show it.
    */
   private async passes(): Promise<void> {
     const { live } = this;
@@ -582,6 +605,8 @@ class RunStream implements StreamHandle {
             )
           )
             live.end();
+          else if (this.handsOff && parkedAfter(events, runId, this.parked))
+            live.leaveOut();
         })
         .catch((error: unknown) => {
           this.journalUnread(error);
@@ -641,6 +666,22 @@ class RunStream implements StreamHandle {
    */
   private sayLost(): void {
     if (this.owner === null) return;
+    const { audience } = this.request;
+    if (audience !== 'owner') {
+      // The bot drops the words it posted as it does those of a failed model call; who reads the end alone has none.
+      if (audience !== 'shared' && AUDIENCE_VIEWS[audience].retractions)
+        this.sendState([
+          {
+            frame: {
+              type: AGUI.CUSTOM,
+              name: AGUI_CUSTOM.MESSAGE_DISCARDED,
+              value: {},
+            },
+            held: [],
+          },
+        ]);
+      return;
+    }
     this.sendState([
       {
         frame: {
@@ -784,7 +825,7 @@ class RunStream implements StreamHandle {
   }
 
   /**
-   * The owner of a run still going: what its answer names is asked about before a frame names it, again when a reply
+   * The asker of a run still going: what its answer names is asked about before a frame names it, again when a reply
    * ends, and afresh before the frames that end the run. A journal read from its start (`reread`) repeats what the tools read, so
    * that counts too. All it read or was given is watched beside that, cited or not, and the first words after a result
    * wait for a check from after it. The stream's first read is `held` until all journals are read and a check says all of it is open. A job's
@@ -818,6 +859,7 @@ class RunStream implements StreamHandle {
       if (Array.isArray(cited) || TERMINAL_EVENTS.has(event.type)) ended = true;
       if (event.type === 'model.response') replied = true;
     }
+    this.parked = parkedAfter(events, runId, this.parked);
     this.childJournals.spawnedBy(events, runId);
     if (batch.brings || reread) await this.watchChildren(live, batch);
     const isFirst = reread && !ended && !this.opened;
@@ -1353,7 +1395,10 @@ class RunStream implements StreamHandle {
     else await this.follow(busCursor, livebus);
   }
 
-  /** Says why nothing of the answer shows, and waits: for a check that answers (`onOpen`, `onLost`), or the run's end. */
+  /**
+   * Says why nothing of the answer shows, and waits: for a check that answers (`onOpen`, `onLost`), the run's end, or
+   * the card a stream ends at that can't show it.
+   */
   private hold(): void {
     this.sayUnconfirmed(true);
     const { orgId, runId } = this.request.run;
@@ -1364,7 +1409,9 @@ class RunStream implements StreamHandle {
         const ended = events.some(
           (event) => event.runId === runId && TERMINAL_EVENTS.has(event.type),
         );
+        this.parked = parkedAfter(events, runId);
         if (ended) await this.release();
+        else await this.handOffIfAwaiting();
       });
     };
     this.tailSub = this.deps.tail.watch(orgId, runId, look);
@@ -1387,6 +1434,7 @@ class RunStream implements StreamHandle {
   }
 
   private sayUnconfirmed(is: boolean): void {
+    if (this.request.audience !== 'owner') return;
     const path = '/answerHidden';
     this.sendState([
       {
@@ -1418,10 +1466,11 @@ class RunStream implements StreamHandle {
       run.runId,
       () => this.projector.journalSeq,
       (events) => {
-        this.enqueue(
-          async () => this.take(await this.decided(events, false)),
-          events,
-        );
+        this.enqueue(async () => {
+          // As `pull`: a step before this one may have read further, and what these say of the run is old then.
+          if ((events.at(-1)?.seq ?? 0) <= this.projector.journalSeq) return;
+          await this.take(await this.decided(events, false));
+        }, events);
       },
     );
     this.tailSub = this.deps.tail.watch(run.orgId, run.runId, (seq) => {
@@ -1715,13 +1764,20 @@ class RunStream implements StreamHandle {
       this.congested = true;
   }
 
+  /** Whether this audience can't show a card. */
+  private get handsOff(): boolean {
+    const { audience } = this.request;
+    return audience !== 'owner' && AUDIENCE_VIEWS[audience].handsOff;
+  }
+
   /** D-MCP-ASK, D-SLACK-ASK: an audience that cannot show a card ends its stream where the run waits on one. */
   private async handOffIfAwaiting(): Promise<boolean> {
-    const audience = this.request.audience;
+    // A withheld answer's card is in no frame.
+    const isParked = this.silent && this.parked && this.live?.lost !== true;
     if (
-      audience === 'owner' ||
-      !AUDIENCE_VIEWS[audience].handsOff ||
-      !this.projector.awaitingApproval
+      !this.handsOff ||
+      this.projector.terminal !== null ||
+      !(this.projector.awaitingApproval || isParked)
     ) {
       return false;
     }
