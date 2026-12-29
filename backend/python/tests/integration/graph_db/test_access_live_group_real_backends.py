@@ -1165,6 +1165,7 @@ def _one_write_outlasts_the_horizon(g: Any, monkeypatch: pytest.MonkeyPatch) -> 
     """The real horizon of a Neo4j whose transactions may last 15 minutes and whose marks wait 50 ms."""
     monkeypatch.setattr(type(g), "_reap_horizon_ms", _NEO4J_HORIZON)
     monkeypatch.setattr(type(g), "_transaction_limit_ms", _NEO4J_LIMIT)
+    monkeypatch.setattr(type(g), "_REAP_CLOCK_SLACK_MS", 1)      # one clock here
     monkeypatch.setattr(g.client, "_transaction_timeout", 900.0)
     monkeypatch.setenv("NEO4J_REAP_HORIZON_SECONDS", "0.05")
 

@@ -23726,7 +23726,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
 
     #: Seconds a reaper's mark waits, unless NEO4J_REAP_HORIZON_SECONDS names another wait (``_reap_horizon_ms``).
     _REAP_HORIZON_SECONDS = 120.0
-    #: A mark carries the clock of the process that set it, an open transaction's age is the server's (``_reap_cutoff_ms``).
+    #: Added to every wait that ends with the last transaction open at the mark: a mark carries the clock of the process that set it, the sweep
+    #: its own, and how long a transaction lasts is the server's (``_reap_cutoff_ms``).
     _REAP_CLOCK_SLACK_MS = 5_000
     #: Seconds the question about open transactions may take, the wait for a second connection beside the caller's included.
     _REAP_QUESTION_SECONDS = 5.0
@@ -23863,13 +23864,12 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 rows = await asyncio.wait_for(self.client.execute_query(
                     "SHOW TRANSACTIONS YIELD elapsedTime, currentQuery WHERE NOT currentQuery STARTS WITH 'SHOW TRANSACTIONS' "
                     "RETURN max(elapsedTime.milliseconds) AS oldest"), self._REAP_QUESTION_SECONDS)
-                if (oldest := rows[0]["oldest"]) is not None:
-                    horizon = min(limit, max(horizon, oldest + self._REAP_CLOCK_SLACK_MS))
+                horizon = min(limit, max(horizon, rows[0]["oldest"] or 0))
             except Exception as e:
                 error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False, level=logging.WARNING,
                                         op="_reap_cutoff_ms", step="open_transactions")
                 horizon = limit
-        return now - horizon
+        return now - horizon - (self._REAP_CLOCK_SLACK_MS if limit else 0)
 
     async def check_connector_name_exists(
         self,

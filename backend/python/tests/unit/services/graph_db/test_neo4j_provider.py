@@ -5704,10 +5704,8 @@ class TestPersonMigrationAndReaper:
         assert mocked._reap_horizon_ms() == want
 
     @pytest.mark.parametrize(("oldest", "waits"), [
-        (None, 120_000), (30_000, 120_000), (119_000, 124_000), (500_000, 505_000), (899_000, 900_000), (2_000_000, 900_000),
-        (RuntimeError("no such command"), 900_000),
-    ], ids=["none is open", "a young one", "one the clocks may differ about", "one open at the mark", "one about to end", "one without a limit",
-            "the server cannot say"])
+        (None, 125_000), (30_000, 125_000), (500_000, 505_000), (899_000, 904_000), (2_000_000, 905_000), (RuntimeError("no such command"), 905_000),
+    ], ids=["none is open", "a young one", "one open at the mark", "one about to end", "one without a limit", "the server cannot say"])
     async def test_a_mark_an_open_transaction_is_older_than_is_not_swept(self, mocked, monkeypatch, oldest, waits) -> None:
         monkeypatch.delenv("NEO4J_REAP_HORIZON_SECONDS", raising=False)
         mocked.client._transaction_timeout = 900.0
@@ -5725,12 +5723,12 @@ class TestPersonMigrationAndReaper:
             await asyncio.sleep(3600)
 
         mocked.client.execute_query.side_effect = no_connection_is_free
-        assert await asyncio.wait_for(mocked._reap_cutoff_ms(10_000_000), 5) == 10_000_000 - 900_000
+        assert await asyncio.wait_for(mocked._reap_cutoff_ms(10_000_000), 5) == 10_000_000 - 905_000
 
     async def test_where_no_transaction_outlasts_the_horizon_the_server_is_not_asked(self, mocked, monkeypatch) -> None:
         monkeypatch.delenv("NEO4J_REAP_HORIZON_SECONDS", raising=False)
         mocked.client._transaction_timeout = 120.0
-        assert await mocked._reap_cutoff_ms(10_000_000) == 10_000_000 - 120_000
+        assert await mocked._reap_cutoff_ms(10_000_000) == 10_000_000 - 125_000
         mocked.client.execute_query.assert_not_awaited()
 
     @pytest.mark.parametrize(("env", "want"), [(None, 600_000), ("30", 30_000), ("0", 0)])
