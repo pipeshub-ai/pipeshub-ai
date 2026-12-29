@@ -84,6 +84,31 @@ async def test_an_edge_postgresql_cannot_store_is_refused_alone(bad: dict) -> No
     assert [e["to_id"] for e in edges] == ["b"]      # the rest of the page is written
 
 
+@pytest.mark.parametrize(("coll", "accepted"), [("mentionsEntity", True), ("isOfType", True), ("permission", False), ("belongsTo", False), ("inheritPermissions", False),
+                                                ("nodeRelations", False), ("authenticatedAs", False)])
+@pytest.mark.parametrize("to", ["records/b", "records/\ud800"])
+async def test_a_refused_edge_counts_as_a_refused_node_and_one_the_access_check_reads_is_never_accepted(
+        coll: str, accepted: bool, to: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    stage, jobs = _stage(1, 1, monkeypatch)
+    edge = edge_row(coll, {"_from": "records/a", "_to": to, "v": "\x00"})
+    stream = Stream(EDGE, coll)
+    jobs._written.add(stream.name)
+    monkeypatch.setattr(stage.s.reader, "page", AsyncMock(return_value=Page([edge], None)))
+    monkeypatch.setattr(stage.s.reader, "streams", AsyncMock(return_value=[stream]))
+    monkeypatch.setattr(stage.s.reader, "count", AsyncMock(return_value=1))
+    monkeypatch.setattr(stage_mod.PgGraphWriter, "write", AsyncMock(return_value=[(edge.ident, "no")]))
+    code, report = await stage.bulk()
+    assert (code, report["ok"], report["refused"], report["unaccepted"]) == (3, False, 1, 1)
+    accept = frozenset((e["row"], e["diff"], e["digest"]) for e in report["refused_rows"])
+    code, report = await stage.bulk(accept=accept)
+    assert (code, report["unaccepted"]) == ((0, 0) if accepted else (3, 1))
+    pg = SimpleNamespace(census=AsyncMock(return_value={}))
+    assert not (await verify(stage.s.reader, pg))["ok"]
+    report = await verify(stage.s.reader, pg, accept=accept)
+    assert report["ok"] is accepted and report["unexplained"] == (0 if accepted else 1)
+    assert [(d["diff"], d["accepted"]) for d in report["diffs"]] == [("missing", accepted)]
+
+
 def test_an_edge_takes_the_key_the_postgres_writer_gives_it() -> None:
     grant = edge_row("permission", {"_key": "k", "_from": "users/u1", "_to": "records/r1", "type": "USER", "role": "READER"})
     assert (grant.kind, grant.coll, grant.key) == (EDGE, "permission", ("users", "u1", "records", "r1", "USER"))

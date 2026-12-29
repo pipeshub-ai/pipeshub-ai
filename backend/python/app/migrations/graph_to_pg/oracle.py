@@ -6,17 +6,16 @@ The second read is bounded: a collection with many differing buckets is reported
 """
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from typing import TYPE_CHECKING, Any
 
-import msgspec
-
 from app.core.org_context import for_org
-from app.migrations.graph_to_pg.model import Fold, Row, bucket, digest, entry
+from app.migrations.graph_to_pg.model import EDGE, Fold, Row, bucket, digest, entry
 from app.migrations.graph_to_pg.pg import JOB
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Iterable
+    from collections.abc import AsyncIterator, Callable, Collection, Iterable
 
     from app.migrations.graph_to_pg.pg import PgGraphReader
     from app.migrations.graph_to_pg.ports import SourceGraphReader
@@ -85,6 +84,16 @@ def _classify(ident: str, want: list[int], got: list[int]) -> tuple[str, list[tu
     return "changed", [entry(ident, "changed", *sorted(want), *sorted(got))]
 
 
+# The access check reads these edges, and not only to admit: one can also keep the nodes below a granted record out. So the copy is never exact without one.
+_ACCESS_EDGES = frozenset({"authenticatedAs", "belongsTo", "inheritPermissions", "nodeRelations", "permission"})
+
+
+def covered(e: tuple[str, str, str], accept: Collection[tuple[str, str, str]]) -> bool:
+    """Whether the accept list covers this entry. Nothing covers a missing edge the access check reads."""
+    kind, coll = ident_coll(e[0])
+    return e in accept and not (e[1] == "missing" and kind == EDGE and coll in _ACCESS_EDGES)
+
+
 async def verify(reader: SourceGraphReader, pg: PgGraphReader, *, accept: frozenset[tuple[str, str, str]] = frozenset(),
                  page: int = PAGE) -> dict[str, Any]:
     """``ok`` only when every collection holds the same rows on both sides, but for the differences ``accept`` names (``model.entry``)."""
@@ -120,7 +129,7 @@ async def verify(reader: SourceGraphReader, pg: PgGraphReader, *, accept: frozen
             what, entries = found
             coll = ident_coll(ident)
             explained.add((coll, b if b is not None else b2))
-            ok = all(e in accept for e in entries)
+            ok = all(covered(e, accept) for e in entries)
             unexplained += not ok
             per_coll[coll] += 1
             if per_coll[coll] <= DIFFS_PER_COLL or (ok and entries):
@@ -140,7 +149,7 @@ async def verify(reader: SourceGraphReader, pg: PgGraphReader, *, accept: frozen
 
 
 def ident_coll(ident: str) -> tuple[str, str]:
-    kind, coll, *_ = msgspec.json.decode(ident)
+    kind, coll, *_ = json.loads(ident)      # msgspec refuses the escape of an unpaired surrogate
     return kind, coll
 
 

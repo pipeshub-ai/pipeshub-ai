@@ -153,7 +153,7 @@ class GraphStage:
     def _unaccepted(progress: dict[str, Any], accept: Accept) -> int:
         """Refused rows not covered by ``accept``, re-judged on every run: those past the kept ones count as not covered."""
         kept = progress["refused"]
-        return progress["refused_count"] - len(kept) + sum(1 for i, d, *_ in kept if (i, "missing", d) not in accept)
+        return progress["refused_count"] - len(kept) + sum(1 for i, d, *_ in kept if not oracle.covered((i, "missing", d), accept))
 
     async def bulk(self, *, workers: int = 4, stop_after: int | None = None, accept: Accept = frozenset()) -> tuple[int, dict[str, Any]]:
         jobs = self.s.jobs
