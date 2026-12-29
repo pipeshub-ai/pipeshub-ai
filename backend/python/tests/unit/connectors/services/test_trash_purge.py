@@ -865,6 +865,23 @@ class TestPageFailures:
         assert broker.deleted() == ["bad"]
         assert kv.outbox() == {}
 
+    async def test_draining_an_interrupted_page_removes_the_blocks_of_what_went(self, clean_env) -> None:
+        """A process that stopped after the purge committed may not have run its block delete; the drain runs the guarded one."""
+        graph, kv, broker = _Graph(), _KV(), _Broker()
+        graph.trash("a", days_ago=20)
+        broker.accept = False
+        assert await _purger(graph, kv, broker).tick() == Outcome.PAUSED
+        [(key, entry)] = kv.outbox().items()
+        graph.trash("restored", days_ago=20)
+        kv.values[key] = {**entry, "items": {**entry["items"], "restored": entry["items"]["a"]}}
+        graph.block_deletes.clear()
+
+        broker.accept = True
+        assert await _purger(graph, kv, broker).tick() == Outcome.FINISHED
+        # Only the record that is gone: a record still there keeps its blocks.
+        assert graph.block_deletes[0] == (["a"], {"only_if_record_gone": True, "raise_edge_errors": True})
+        assert kv.outbox() == {}
+
     async def test_a_malformed_outbox_entry_is_dropped(self, clean_env) -> None:
         graph, kv = _Graph(), _KV()
         kv.values[f"{OUTBOX_DIRECTORY}junk"] = "not a page"
