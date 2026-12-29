@@ -71,6 +71,7 @@ from app.models.source_dates import (
     parse_origin,
     upload_origin,
 )
+from app.modules.indexing.conversation_redaction import connector_container_ids
 from app.services.cache.invalidation_hooks import notify_kb_records_changed, notify_principals_changed
 from app.services.graph_db.common.cascade_retry import CASCADE_ATTEMPTS
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
@@ -938,8 +939,7 @@ class KnowledgeBaseService:
                     return {"success": False, "code": 409, "reason": REPLACED_KB_EXISTS_REASON}
 
             requester_key = user.get('id') or user.get('_key')
-            user_name = user.get('fullName') or f"{user.get('firstName', '')} {user.get('lastName', '')}".strip() or 'Unknown'
-            self.logger.info(f"✅ Found user: {user_name} (key: {requester_key})")
+            self.logger.info(f"✅ Found user (key: {requester_key})")
 
             created_by = user_id
             owner_key = requester_key
@@ -1542,6 +1542,7 @@ class KnowledgeBaseService:
                 # Before the graph rows go: nothing can list the records after.
                 redaction_keys = await record_redaction_intent(
                     self.config_service, org_id=org_id, connector_id=kb_id, record_ids=paid_result_record_ids,
+                    container_ids=await connector_container_ids(self.graph_provider, kb_id),
                 )
             except Exception:
                 if restore_status is not _KEEP_STATUS:

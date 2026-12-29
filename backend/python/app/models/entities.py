@@ -571,7 +571,9 @@ SOURCE_ATTRIBUTES_WRITE = False
 #: The connectors whose values reach ``sourceAttributes`` through the claim writer once ``attr_rev.ATTR_REV_WRITE`` is on: their
 #: upsert records only the source version, and the claim writer merges the values after it commits. Any other connector's upsert
 #: keeps writing the map itself, so turning the switch on loses none of its values.
-CLAIM_WRITING_CONNECTORS = frozenset({Connectors.JIRA, Connectors.LINEAR, Connectors.ZENDESK})
+CLAIM_WRITING_CONNECTORS = frozenset({
+    Connectors.JIRA, Connectors.LINEAR, Connectors.NOTION, Connectors.ZENDESK, Connectors.GITHUB,
+})
 
 
 def writes_claims(connector: object) -> bool:

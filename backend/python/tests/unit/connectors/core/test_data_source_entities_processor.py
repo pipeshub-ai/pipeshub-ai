@@ -68,6 +68,7 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.graph_db.common.record_visibility import RecordVisibility
+from tests.support.log_capture import assert_not_logged_mock
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -468,7 +469,7 @@ class TestLinkRecordToGroupSharedNotFound:
         tx_store = _make_tx_store()
         record = _make_record()
         record.id = "rec-1"
-        record.shared_with_me_record_group_ids = ["shared-ext-group"]
+        record.shared_with_me_record_group_ids = ["0S:ana@acme.example"]  # the id Google Drive gives one
         record.inherit_permissions = True
 
         # shared_with_me group lookup returns None
@@ -479,7 +480,8 @@ class TestLinkRecordToGroupSharedNotFound:
         proc.logger.warning.assert_called()
         # Verify the warning message contains the expected text
         warning_calls = [str(c) for c in proc.logger.warning.call_args_list]
-        assert any("shared-ext-group" in w for w in warning_calls)
+        assert any("rec-1" in w for w in warning_calls)
+        assert_not_logged_mock(proc.logger, "ana@acme.example")
 
 
 # ===========================================================================
@@ -594,7 +596,7 @@ class TestOnNewRecordGroupsAdvanced:
 
         rg = RecordGroup(
             external_group_id="ext-g1",
-            name="Test Group",
+            name="Gmail - ana@acme.example",
             group_type="DRIVE",
             connector_name=ConnectorsEnum.GOOGLE_MAIL,
             connector_id="conn-1",
@@ -602,6 +604,7 @@ class TestOnNewRecordGroupsAdvanced:
 
         await proc.on_new_record_groups([(rg, [])])
 
+        assert_not_logged_mock(proc.logger, "ana@acme.example")
         # Should create 2 edges: org relation + app relation
         assert tx_store.batch_create_edges.call_count >= 2
 

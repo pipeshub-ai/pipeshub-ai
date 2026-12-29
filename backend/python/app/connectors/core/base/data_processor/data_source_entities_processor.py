@@ -394,6 +394,15 @@ def _record_events_topic(count: int) -> str:
     return Topic.RECORD_EVENTS_PRIORITY.value if small else Topic.RECORD_EVENTS.value
 
 
+#: Set by a connector whose re-index is not to take a single grant away once a sync has run (:meth:`_removal_transaction`).
+removals_refused_after_a_sync: contextvars.ContextVar[bool] = contextvars.ContextVar("removals_refused_after_a_sync", default=False)
+
+
+def current_reindex_stamp() -> SyncStamp | None:
+    """The stamp the writes of the re-index running here are bound to (:func:`unless_synced_since`); None outside one."""
+    return _REINDEX_STAMP.get()
+
+
 @contextlib.asynccontextmanager
 async def unless_synced_since(graph_provider: IGraphDBProvider, connector_id: str) -> AsyncIterator[SyncStamp]:
     """Inside this block, every connector write (:meth:`DataSourceEntitiesProcessor._sync_transaction`) commits only while no
@@ -527,6 +536,8 @@ _RECORDS_PER_TRANSACTION = 100
 # Records one content-state read or write covers: a large space is stated in bounded statements, and since only
 # changed states are written, a run stopped part way picks up where it stopped.
 CONTENT_STATE_BATCH = 1_000
+# People linked per transaction by on_new_app_users, for the same reason: thousands of them outlast the timeout.
+_PEOPLE_PER_TRANSACTION = 500
 # A slice runs in a real transaction even where they are off by default (NEO4J_EXPLICIT_TRANSACTIONS=false), so a
 # timeout rolls it back whole and it can be written again; its timeouts are classified with the same mode.
 _SLICE_EXPLICIT = True
@@ -1322,6 +1333,11 @@ class DataSourceEntitiesProcessor:
                 if stamp is not None:
                     await stamp.check(tx_store)
         await self._run_link_work(link_work, trigger="delete")
+
+    def _removal_transaction(self) -> contextlib.AbstractAsyncContextManager[TransactionStore]:
+        """The transaction that takes one grant away. An older removal only leaves fewer readers, so it is applied after a
+        sync too, unless the connector asks otherwise (``removals_refused_after_a_sync``)."""
+        return self._delete_transaction() if removals_refused_after_a_sync.get() else self.data_store_provider.transaction()
 
     async def _run_link_work(self, work: LinkWork, *, trigger: str) -> None:
         """The link work a committed transaction owes: handed to the enclosing collector (a slice runs it once it
@@ -2134,8 +2150,8 @@ class DataSourceEntitiesProcessor:
                 # it once the connector has synced the group. Until then it holds
                 # none of the group's access, which hides rather than exposes it.
                 self.logger.warning(
-                    "Record %s is not placed in group %s: its group is not stored and the record has no record_group_type",
-                    record.external_record_id, record.external_record_group_id,
+                    "Record %s is not placed in its group: the group is not stored and the record has no record_group_type",
+                    record.external_record_id,
                 )
                 # Nor does it keep a group id it came with: that may be the group
                 # it is leaving (see _leaves_for_unstored_group).
@@ -2985,7 +3001,7 @@ class DataSourceEntitiesProcessor:
                     if shared_with_me_record_group.id not in attached_group_ids:
                         moved = True
                 else:
-                    self.logger.warning(f"Shared with me record group with external ID {external_group_id} not found in database")
+                    self.logger.warning(f"A shared with me record group of record {record.id} is not found in database")
             if prunes_shared:
                 left_group_ids = attached_group_ids - listed_group_ids - {None}
                 if left_group_ids:
@@ -3492,8 +3508,8 @@ class DataSourceEntitiesProcessor:
                     )
                     if user is None:
                         self.logger.warning(
-                            "User with source id %s for connector %s not found; record %s gets no grant from it",
-                            permission.external_id, record.connector_id, record.id,
+                            "A user named by source id for connector %s is not found; record %s gets no grant from it",
+                            record.connector_id, record.id,
                         )
                         continue
                     from_id, from_collection = user.id, CollectionNames.USERS.value
@@ -3512,7 +3528,7 @@ class DataSourceEntitiesProcessor:
                     from_id = user_group.id
                     from_collection = CollectionNames.GROUPS.value
                 else:
-                    self.logger.warning(f"User group with external ID {permission.external_id} not found in database")
+                    self.logger.warning(f"A user group granted record {record.id} is not found in database")
                     continue
             elif permission.entity_type == EntityType.ROLE.value:
                 user_role = None
@@ -3786,8 +3802,8 @@ class DataSourceEntitiesProcessor:
                                 membership_moved = True
                         else:
                             self.logger.warning(
-                                "Shared with me record group with external ID %s not found in database",
-                                external_group_id,
+                                "A shared with me record group of record %s is not found in database",
+                                record.id,
                             )
                     if record.shared_groups_complete:
                         unlisted_group_ids = attached_group_ids - listed_group_ids
@@ -4206,6 +4222,17 @@ class DataSourceEntitiesProcessor:
                     "queuedAtTimestamp": get_epoch_timestamp_in_ms(),
                     "md5Checksum": None,
                 }
+            if replace_permissions and not await self.skips_permission_writes(record.connector_id):
+                # Its access is written anew below. On Neo4j without transactions the restore commits on its own, so
+                # what the record had goes first: a save that ends here leaves it to nobody until the next one.
+                await tx_store.replace_edges_to(
+                    existing_record.id, CollectionNames.RECORDS.value, [], CollectionNames.PERMISSION.value
+                )
+                # Not of a record that may have an access group: _apply_access_group takes the old one off with its place in
+                # the list, and a later save that cannot read the group keeps the stored one (_keep_access_group).
+                if record.access_group_external_id is None and await self._drop_inherit_edges(tx_store, existing_record.id) \
+                        and narrowed_connectors is not None:
+                    narrowed_connectors.add(record.connector_id)
             restored = await tx_store.restore_records([restore], existing_record.delete_batch_id)
             if restored != [existing_record.id]:
                 raise RuntimeError(f"Could not bring record {existing_record.id} back from the trash")
@@ -4556,9 +4583,10 @@ class DataSourceEntitiesProcessor:
             if current_status == ProgressStatus.QUEUED.value:
                 self.logger.debug(f"Record {record_id} already has status {current_status}, skipping reset")
                 return
-            # Only the status and the clock the stranded sweep ages it from: re-upserting the whole stored document would make strict validation see every legacy key.
+            # Only the status, the clock the stranded sweep ages it from and the reason: re-upserting the whole stored document would make strict validation see every legacy key.
+            # The old reason goes: a queued record shows its reason, and an earlier attempt's would read as why it waits now.
             await tx_store.batch_update_nodes(
-                [{"_key": record_id, "indexingStatus": ProgressStatus.QUEUED.value, "queuedAtTimestamp": get_epoch_timestamp_in_ms()}],
+                [{"_key": record_id, "indexingStatus": ProgressStatus.QUEUED.value, "queuedAtTimestamp": get_epoch_timestamp_in_ms(), "reason": None}],
                 CollectionNames.RECORDS.value,
             )
             self.logger.debug(f"Reset record {record_id} status from {current_status} to QUEUED")
@@ -6878,7 +6906,7 @@ class DataSourceEntitiesProcessor:
                 for record_group, permissions in record_groups:
                     record_group.org_id = self.org_id
 
-                    self.logger.debug(f"Processing record group: {record_group.name}")
+                    self.logger.debug(f"Processing record group: {record_group.id}")
                     existing_record_group = await tx_store.get_record_group_by_external_id(
                         connector_id=record_group.connector_id,
                         external_id=record_group.external_group_id
@@ -7064,7 +7092,7 @@ class DataSourceEntitiesProcessor:
                         self._note_full_sync_seen(
                             record_group.connector_id, CollectionNames.RECORD_GROUPS.value, parent_record_group.id
                         )
-                        self.logger.debug(f"Creating BELONGS_TO edge for RecordGroup '{record_group.name}' to parent '{parent_record_group.name}'")
+                        self.logger.debug(f"Creating BELONGS_TO edge for RecordGroup {record_group.id} to parent {parent_record_group.id}")
 
                         # Define the edge document from child to parent RecordGroup
                         parent_relation = {
@@ -7154,7 +7182,7 @@ class DataSourceEntitiesProcessor:
                                 from_id = user_group.id
                                 from_collection = CollectionNames.GROUPS.value
                             else:
-                                self.logger.warning(f"Could not find group with external_id {permission.external_id} for RecordGroup permission.")
+                                self.logger.warning(f"Could not find a group for a permission of record group {record_group.id}.")
 
                         elif permission.entity_type == EntityType.ROLE:
                             user_role = None
@@ -7336,7 +7364,6 @@ class DataSourceEntitiesProcessor:
             )
         return bool(edges)
 
-    @retry_on_deadlock()
     async def on_new_app_users(self, users: list[AppUser]) -> None:
         _note_people_phase()
         try:
@@ -7350,10 +7377,15 @@ class DataSourceEntitiesProcessor:
             graph = await self._account_graph(users[0].connector_id) if directory else None
 
             async def link() -> None:
-                async with self.data_store_provider.transaction() as tx_store:
-                    await tx_store.batch_upsert_app_users(users, self.org_id)
-                    if graph:
-                        await graph.upsert(tx_store, users)
+                # In the order of the addresses, as every connector does it: two that link the same people wait for each other instead of
+                # each holding somebody the other needs next (a deadlock). A link only adds, so a stop in between leaves people unlinked
+                # until the next sync, never one linked wrongly. The accounts go last and together: two of them with one address have to
+                # be judged in one step.
+                people = sorted(users, key=lambda u: u.email.lower())
+                for start in range(0, len(people), _PEOPLE_PER_TRANSACTION):
+                    await self._link_people(people[start:start + _PEOPLE_PER_TRANSACTION])
+                if graph:
+                    await self._link_people(users, graph)
 
             if not directory:
                 await link()
@@ -7367,6 +7399,16 @@ class DataSourceEntitiesProcessor:
         except Exception as e:
             self._log_failure(f"Transaction on_new_users failed: {str(e)}", e)
             raise e
+
+    @retry_on_deadlock()
+    async def _link_people(self, users: list[AppUser], accounts: SourceAccountGraph | None = None) -> None:
+        """One transaction of ``on_new_app_users``, with tries of its own: another connector that links the same people can be met in
+        every part, and tries counted for the whole list ran out."""
+        async with self.data_store_provider.transaction() as tx_store:
+            if accounts:
+                await accounts.upsert(tx_store, users)
+            else:
+                await tx_store.batch_upsert_app_users(users, self.org_id)
 
     async def withdraw_reported_unusable(self, connector_id: str, source_ids: set[str]) -> None:
         """Withdraw the stored links of the accounts the source reported unusable (disabled, suspended, invited) on the
@@ -7920,11 +7962,15 @@ class DataSourceEntitiesProcessor:
         to_id = user_group.id
         to_collection = CollectionNames.GROUPS.value
 
-        for member in members:
-            resolved = await self._account_principal(tx_store, user_group.connector_id, member.source_user_id)
+        accounts = [await self._account_principal(tx_store, user_group.connector_id, m.source_user_id) for m in members]
+        # One read for all members looked up by address: the transaction remembers each, and the lookups below find them there.
+        by_address = [m.email for m, account in zip(members, accounts, strict=True) if m.email and not account]
+        await tx_store.get_users_by_emails(by_address, raise_on_error=True, org_id=self.org_id)
+        for member, account in zip(members, accounts, strict=True):
+            resolved = account
             if not resolved and member.email:
                 resolved = await self._resolve_principal(
-                    member.email, tx_store, account=(user_group.connector_id, member.source_user_id)
+                    member.email.lower(), tx_store, account=(user_group.connector_id, member.source_user_id)
                 )
 
             if not resolved:
@@ -8101,6 +8147,19 @@ class DataSourceEntitiesProcessor:
                 node_id, node_collection, raise_on_error=raise_on_error
             )
 
+    async def org_has_permission_to_node(self, node_id: str, node_collection: str) -> bool:
+        """Whether a grant to this processor's whole organisation is stored on the node. A failed read raises."""
+        async with self.data_store_provider.transaction() as tx_store:
+            edges = await tx_store.get_edges_to_node(
+                f"{node_collection}/{node_id}", CollectionNames.PERMISSION.value, raise_on_error=True
+            )
+        # Each graph store names an edge's source in its own way, as in ``has_stored_permissions``.
+        return any(
+            (edge.get("_from") or f"{edge.get('from_collection')}/{edge.get('from_id')}")
+            == f"{CollectionNames.ORGS.value}/{self.org_id}"
+            for edge in edges
+        )
+
     async def get_roles_on_record(self, record_id: str) -> tuple[dict[str, str], dict[str, str]]:
         """The role of each permission edge into a record from a person (by lowercased email: a user, the source account
         a grant is written on where the connector keeps its accounts in the graph, or a Person an external collaborator is
@@ -8154,7 +8213,7 @@ class DataSourceEntitiesProcessor:
         source-account setting cannot be read, the user's and the Person's go first (``SourceAccountModeUnread``)."""
         if await self.skips_permission_writes(connector_id):
             return
-        async with self.data_store_provider.transaction() as tx_store:
+        async with self._removal_transaction() as tx_store:
             user = await tx_store.get_user_by_email(email, raise_on_error=True, org_id=self.org_id)
             person = await tx_store.get_person_by_email(email, self.org_id, raise_on_error=True)
             graph, unread = await self._account_graph_for_removal(connector_id)
@@ -8187,7 +8246,7 @@ class DataSourceEntitiesProcessor:
             raise unread
         if graph is None:
             return
-        async with self.data_store_provider.transaction() as tx_store:
+        async with self._removal_transaction() as tx_store:
             held = [key for collection, key in await self._grant_holders(tx_store, record_id) if collection == ACCOUNTS]
             edges = [
                 _grant_edge(ACCOUNTS, account.get("_key") or account.get("id"), record_id)
@@ -9289,7 +9348,7 @@ class DataSourceEntitiesProcessor:
             ):
                 # deleting the group now would drop grants nobody received; the next sync retries
                 self.logger.warning(
-                    f"Kept group '{group.name}' ({group.id}): its permissions were not all moved to the user"
+                    f"Kept group {group.id}: its permissions were not all moved to the user"
                 )
                 return
 
@@ -9387,7 +9446,7 @@ class DataSourceEntitiesProcessor:
                 )
                 if not record_group:
                     self.logger.warning(
-                        f"Cannot delete record group: Group with external ID {external_group_id} not found."
+                        f"Cannot delete a record group of connector {connector_id}: it is not found."
                     )
                     return False
                 group_ids, record_ids, shared = await self._collect_group_subtree(tx_store, record_group.id)
@@ -9443,7 +9502,7 @@ class DataSourceEntitiesProcessor:
             if self._must_propagate(e, None):
                 raise
             self.logger.error(
-                f"Failed to delete record group with external ID {external_group_id}: {str(e)}",
+                f"Failed to delete a record group of connector {connector_id}: {str(e)}",
                 exc_info=True
             )
             return False
@@ -9746,7 +9805,8 @@ class DataSourceEntitiesProcessor:
                         dropped |= {PARSE_NOW_STATUS: None, "reason": None, "indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value}
                     else:
                         # A stored parse-now copy is served by id too: it waits for the new copy like search does.
-                        dropped |= {"indexingStatus": ProgressStatus.NOT_STARTED.value, "queuedAtTimestamp": now,
+                        # The old reason goes too: a queued record shows its reason, and an earlier attempt's would read as why it waits now.
+                        dropped |= {"indexingStatus": ProgressStatus.NOT_STARTED.value, "queuedAtTimestamp": now, "reason": None,
                                     PARSE_NOW_STATUS: ProgressStatus.QUEUED.value, **run_reference(stored, WriteKind.QUEUE, now)}
                     updates.append((record_id, dropped, {name: stored.get(name) for name in ("virtualRecordId", "indexingStatus")}))
                 if updates:
@@ -9849,7 +9909,7 @@ class DataSourceEntitiesProcessor:
         has no edge; a failed read of it raises, so nothing is left unremoved."""
         if await self.skips_permission_writes(connector_id):
             return
-        async with self.data_store_provider.transaction() as tx_store:
+        async with self._removal_transaction() as tx_store:
             group = await tx_store.get_user_group_by_external_id(connector_id, group_external_id, raise_on_error=True)
             if group is None:
                 return
@@ -9879,7 +9939,7 @@ class DataSourceEntitiesProcessor:
                 stored = await tx_store.get_record_by_key(record_id, raise_on_error=True)
             connector_id = (stored or {}).get("connectorId")
         await self.limit_if_licence_lapsed([connector_id])
-        async with self.data_store_provider.transaction() as tx_store:
+        async with self._removal_transaction() as tx_store:
             # A user who could not be read is not a user who is not there: returning
             # here on a failed read would leave the permission in place unreported.
             user = await tx_store.get_user_by_email(user_email, raise_on_error=True, org_id=self.org_id)
@@ -10129,6 +10189,28 @@ class DataSourceEntitiesProcessor:
                 connector_id, CollectionNames.APPS.value,
                 CollectionNames.USER_APP_RELATION.value,
             )
+
+    @retry_on_deadlock()
+    async def remove_open_access_from_record_group(
+        self, connector_id: str, external_group_id: str, *, readers_too: bool = False,
+    ) -> None:
+        """Take the organization's own grant off one of the connector's record groups: the source says it is no longer
+        open to everyone, and not who may read it instead. With ``readers_too`` every other grant goes with it where none
+        of them is above read; otherwise they all stay. A failed read or write raises. Unlicensed
+        (``skips_permission_writes``), nothing goes."""
+        if await self.skips_permission_writes(connector_id):
+            return
+        groups, grants = CollectionNames.RECORD_GROUPS.value, CollectionNames.PERMISSION.value
+        async with self._drop_access_after({connector_id}), self.data_store_provider.transaction() as tx_store:
+            group = await tx_store.get_record_group_by_external_id(connector_id, external_group_id)
+            if group is None:
+                return
+            if readers_too:
+                held = await tx_store.get_edges_to_node(f"{groups}/{group.id}", grants, raise_on_error=True)
+                if all(edge.get("role") == PermissionType.READ.value for edge in held or []):
+                    await self._write_permission_edges(tx_store, group.id, groups, [], replace=True)
+                    return
+            await tx_store.delete_edge(self.org_id, CollectionNames.ORGS.value, group.id, groups, grants)
 
     async def get_nodes_by_filters(
         self,

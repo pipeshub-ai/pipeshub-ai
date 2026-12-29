@@ -658,7 +658,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 raise DrupalWikiSyncError("Drupal Wiki data source is not initialized")
 
             self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, "Drupal Wiki", self.connector_id, self.logger
+                self.config_service, "Drupal Wiki", self.connector_id, self.logger, required=True
             )
             self._failures = []
             self._space_problems = {}

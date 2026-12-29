@@ -28,6 +28,7 @@ from tests.integration.graph_db.sync_point_contract import (
     assert_a_full_sync_prep_keeps_a_lasting_sync_point,
     assert_a_null_clears_a_sync_point_field,
     assert_a_repository_a_released_version_refused_for_its_size_is_listed_as_owed,
+    assert_every_kind_of_note_is_stored,
     assert_exactly_one_concurrent_creator_wins,
 )
 
@@ -277,6 +278,10 @@ async def test_a_sync_point_is_created_once_merged_cleared_and_removed(pg_db) ->
 
 async def test_a_field_written_as_none_reads_back_absent_as_on_every_store(pg_db) -> None:
     await assert_a_null_clears_a_sync_point_field(bound(pg_db), "cleared")
+
+
+async def test_every_kind_of_note_a_connector_keeps_is_stored_as_on_every_store(pg_db) -> None:
+    await assert_every_kind_of_note_is_stored(bound(pg_db), "noted")
 
 
 async def test_of_concurrent_first_claims_of_a_sync_point_exactly_one_creates_it_as_on_every_store(pg_db) -> None:

@@ -53,11 +53,14 @@ with the same environment and network:
 
 ```bash
 docker compose stop pipeshub-ai
-docker compose run --rm --no-deps -u 1000:1000 -w /app/python pipeshub-ai python -m app.config.recover_main list
+docker compose run --rm --no-deps -u 1000:1000 -w /app/python --entrypoint python pipeshub-ai -m app.config.recover_main list
 ```
 
-Run each command below the same way, then `docker compose start pipeshub-ai`. Reports go to standard output and logs to
-standard error.
+Keep `--entrypoint python`: without it the container starts the whole app instead of `recover`. Run each command below the
+same way, then `docker compose start pipeshub-ai`. Reports go to standard output and logs to standard error.
+
+Keep `KV_STORE_TYPE` and the store's connection settings as the services last ran with them. `recover` opens the store they
+name; it does not check, as the services do at start, that it is the one this install used before.
 
 With a PostgreSQL key-value store (`KV_STORE_TYPE=postgres`), run `recover` with the **Node API's login**: set
 `PG_CORE_URL` (and `PG_RUNTIME_SERVICE`) to the Node API's values in the environment of the command above (`-e` on `docker compose run`). When the
@@ -81,6 +84,7 @@ record); run the command again with the Node API's login. In shadow mode (the de
    the new key, `--old-key-lost` says you know.
 3. `regenerate --yes` moves every unreadable start-up value the services create again to quarantine
    (`/recovery/quarantine/<time>/...`, the original stored bytes, untouched) and prints what each one breaks.
+   Let it finish: a run that is interrupted can leave a migration marker unwritten, and running it again does not write it.
    `/services/secretKeys` is replaced by an empty entry in the same write that takes the old value away. The
    services create them again on their next start: new signing secrets mean **every session ends**, API and service
    tokens and messages signed with the old ones stop working, Knowledge Hub cursors and signed URLs expire, and

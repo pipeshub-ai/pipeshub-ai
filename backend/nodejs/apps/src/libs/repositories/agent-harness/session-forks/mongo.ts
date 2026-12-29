@@ -7,7 +7,10 @@ import {
 } from '../../conversation';
 import { withTheirOwners } from '../../conversation/hand-overs/rows';
 import type { Tx } from '../../uow';
-import { cameWithThreadText } from '../../../utils/thread-text';
+import {
+  cameWithThreadText,
+  holdsThreadText,
+} from '../../../utils/thread-text';
 import { takenOver } from '../chat-session-repository/mongo';
 import { parseTurnLabel } from '../../../../modules/agent-harness/domain/turn-labels';
 import { ClientSession, Types } from 'mongoose';
@@ -52,7 +55,10 @@ import {
   ForkSource,
   SessionForkStore,
 } from '../../../../modules/agent-harness/ports/session-forks';
-import { withMemoryWord } from '../../../../modules/enterprise_search/utils/viewer-redaction';
+import {
+  isEmptied,
+  withMemoryWord,
+} from '../../../../modules/enterprise_search/utils/viewer-redaction';
 
 type Json = Record<string, unknown>;
 
@@ -211,6 +217,8 @@ export function sourceMessage(
       ),
     }),
     ...(message['copied'] === true ? { copied: true } : {}),
+    ...(isEmptied(message) && { emptied: true as const }),
+    ...(holdsThreadText(message) && { holdsThread: true as const }),
   };
 }
 
