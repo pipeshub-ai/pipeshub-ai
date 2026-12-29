@@ -321,7 +321,7 @@ for _arg in "$@"; do
   _prev_arg="$_arg"
 done
 # v1.2.3, as releases are tagged, names the image 1.2.3.
-[[ ! "$_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-slim)?$ ]] || _version="${_version#v}"
+[[ ! "$_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?(-slim)?$ ]] || _version="${_version#v}"
 
 saved_image_tag() { # -> IMAGE_TAG in the install's .env, unquoted
   sed -n 's/^IMAGE_TAG=//p' "$DEST/.env" 2>/dev/null | tail -1 | tr -d "\r\042\047" || true

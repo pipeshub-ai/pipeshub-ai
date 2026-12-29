@@ -250,13 +250,14 @@ echo "== Root wrapper: PIPESHUB_REF override wins =="
 )
 
 echo "== Root wrapper: --version on a new install brings that release's files =="
-for named in 1.2.3 1.2.3-slim 2.0.0-rc.4-slim; do
+for named in 1.2.3 1.2.3-slim 2.0.0-rc.4-slim v2.0.0-rc.4-slim; do
   (
     work="$TMP_ROOT/new-$named"; mkdir -p "$work"; cp "$ROOT_INSTALLER" "$work/install.sh"
     bindir="$TMP_ROOT/bin-new-$named"; make_fake_curl "$bindir"; unset PIPESHUB_REF PIPESHUB_DIR
     export FAKE_INNER="$TMP_ROOT/fake_inner.sh" CURL_LOG="$TMP_ROOT/curl_new-$named.log" RELEASE_JSON='{"tag_name":"v9.9.9"}'
     out="$(cd "$work" && PATH="$bindir:$PATH" bash ./install.sh --version "$named" 2>&1)"
-    check "a new install of $named uses its own files" "$out" "PIPESHUB_INSTALL_REF=v${named%-slim}"
+    release="${named%-slim}"
+    check "a new install of $named uses its own files" "$out" "PIPESHUB_INSTALL_REF=v${release#v}"
     check_exact "and none of the latest release's ($named)" "$(grep -c '/v9.9.9/' "$CURL_LOG" || true)" "0"
   )
 done
