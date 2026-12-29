@@ -746,6 +746,7 @@ class UnlistedScope:
             return pass_folder_filter(item, tracked)
         if not (parents := item.get("parents")):      # not shown to this user, which says nothing about where it is
             return None if file_id in tracked else False
+        self._parents.pop(file_id, None)      # a folder may have moved since an item below it was placed
         above: list[str] = []
         folder_id: str | None = parents[0]
         while folder_id and folder_id not in tracked:
@@ -776,9 +777,12 @@ class UnlistedScope:
     async def forget(
         self, folder_id: str, tracked: Optional[set], processor: DataSourceEntitiesProcessor, connector_id: str
     ) -> None:
-        """A folder kept in the selection has left it, and what is stored below it with it."""
+        """A folder kept in the selection has left it, and what is stored, or was read by id, below it with it."""
         if folder_id in self._unproven:
-            left = self._unproven & ({folder_id} | await _stored_folders_below({folder_id}, processor, connector_id))
+            left = {folder_id} | await _stored_folders_below({folder_id}, processor, connector_id)
+            while more := {f for f, parent in self._parents.items() if parent in left} - left:
+                left |= more
+            left &= self._unproven
             self._unproven -= left
             tracked -= left
 

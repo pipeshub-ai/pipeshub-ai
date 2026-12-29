@@ -1034,11 +1034,12 @@ class GoogleDriveIndividualConnector(BaseConnector):
                     self._sync_ledger.fail_item(file_id)
                     self._note_unread_child(entry, e)
                 else:
-                    if item and not self._unlisted_scope.proves(item, self._tracked_folder_ids):
-                        files.extend(await self._apply_folder_scope_to_change(item, set()))      # it may have left
-                    elif item:
-                        files.append(item)
-                        if item.get("mimeType") == MimeTypes.GOOGLE_DRIVE_FOLDER.value:      # it may be owed a listing
+                    if item:
+                        found = [item]
+                        if not self._unlisted_scope.proves(item, self._tracked_folder_ids):
+                            found = await self._apply_folder_scope_to_change(item, set())      # it may have left
+                        files.extend(found)
+                        if found == [item] and item.get("mimeType") == MimeTypes.GOOGLE_DRIVE_FOLDER.value:      # it may be owed a listing
                             for below in await self._list_below(item, set()):
                                 stored = await self.data_entities_processor.get_record_by_external_id(
                                     self.connector_id, below["id"])
@@ -1859,7 +1860,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
                             await self.data_entities_processor.on_new_records(batch_records)
                             batch_records = []
                             await asyncio.sleep(0)
-                await self._keep_unread_children(sync_point_key)
+            await self._keep_unread_children(sync_point_key)
 
             # Get next page token
             next_page_token = changes_response.get("nextPageToken")
@@ -2552,7 +2553,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
                     )
             if files:
                 await self._consume_files(files, user_id, user_email, drive_id)
-                await self._keep_unread_children(sync_key)
+            await self._keep_unread_children(sync_key)
             next_token = response.get("nextPageToken")
             new_start = response.get("newStartPageToken")
             if isinstance(next_token, str) and next_token:

@@ -17,6 +17,7 @@ from test_drive_individual_sync_behaviour import Harness as PersonalDrive
 from test_drive_workspace_sync_behaviour import (  # noqa: F401
     Workspace,
     no_pacing_delays,
+    restart,
     stopped_sync,
 )
 
@@ -796,6 +797,50 @@ async def test_an_item_whose_folder_cannot_be_read_waits_while_the_selection_is_
     await drive.harness.sync()
     await drive.harness.sync()
     assert drive.stored("f") == [then == "stayed"] and not drive.harness.incomplete
+
+
+async def test_an_item_that_waits_is_kept_when_its_page_brings_nothing_to_store(selection: Callable[..., Selection]) -> None:
+    """It is all that changed, and the feed moves on after five runs, so only the list of waiting items still names it."""
+    drive = selection()
+    drive.world.folder("inner", "inner", parent="picked", owner=drive.owner)
+    drive.world.add_item("f", "f.txt", parent="inner", owner=drive.owner)
+    await drive.harness.sync()
+    assert drive.stored("f") == [True]
+
+    unlisted(drive, "inner", (500, "backendError"))
+    drive.http.fail("GET", "/drive/v3/files/box", 500, "backendError")
+    drive.world.move("f", "box")
+    for _ in range(7):
+        await drive.harness.sync()
+        assert drive.harness.incomplete and drive.stored("f") == [True], "nobody can tell where it is"
+        await restart(drive.harness)
+    drive.http.clear_faults()
+    for _ in range(2):
+        await drive.harness.sync()
+    assert drive.stored("f") == [False] and not drive.harness.incomplete
+
+
+@pytest.mark.parametrize("then", ["stays", "leaves"])
+async def test_a_folder_owed_a_listing_is_listed_though_the_folder_above_it_could_not_be(
+    selection: Callable[..., Selection], then: str,
+) -> None:
+    drive = selection("f")
+    await drive.harness.sync()
+    unlisted(drive, "box", (500, "backendError"))
+    drive.world.move("box", "picked")
+    await drive.harness.sync()
+    assert drive.stored("box", "f") == [True, False] and drive.harness.incomplete
+
+    drive.http.clear_faults()
+    unlisted(drive, "picked", (500, "backendError"))
+    if then == "leaves":
+        drive.world.move("box", "elsewhere")
+    for _ in range(2):
+        await drive.harness.sync()
+        assert drive.harness.incomplete and drive.stored("box", "f") == [then == "stays"] * 2
+    drive.http.clear_faults()
+    await drive.harness.sync()
+    assert not drive.harness.incomplete and drive.stored("box", "f") == [then == "stays"] * 2
 
 
 async def test_the_first_sync_waits_until_every_selected_folder_can_be_listed(selection: Callable[..., Selection]) -> None:

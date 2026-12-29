@@ -2032,6 +2032,45 @@ async def test_a_refusal_takes_a_grant_only_once_somebody_opens_the_item(drives:
     assert _people(ws, "f") == before - {CAROL} and not _owed(ws)
 
 
+@pytest.mark.parametrize("beaten_at", ["the check", "a later write"])
+async def test_a_refused_sharing_stays_one_when_a_sync_ran_beside_the_reindex(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, beaten_at: str,
+) -> None:
+    """What the re-index leaves to the next run is the same question: refused to everybody, the grants stay."""
+    ws = drives  # noqa: F811
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(CAROL)])
+    await ws.sync()
+    before = _people(ws, "f")
+    assert CAROL in before
+    _refuse_sharing(ws)
+    ws.http.fail("GET", "/drive/v3/files/f", 403, "insufficientFilePermissions", when=lambda r: r.identity == CAROL)
+    connector, change = ws.connector, ws.connector._change_owed_checks
+
+    async def beaten(**kwargs: object) -> None:
+        if kwargs.get("unless_synced", True):
+            raise ReindexSuperseded("a sync ran")
+        await change(**kwargs)
+
+    with monkeypatch.context() as patched:
+        if beaten_at == "the check":
+            patched.setattr(connector, "_change_owed_checks", beaten)
+        else:
+            patched.setattr(connector, "_drop_grants_the_drive_keeps_out", AsyncMock(side_effect=ReindexSuperseded("a sync ran")))
+        with pytest.raises(ReindexSuperseded):
+            await connector.reindex_records([ws.records.records["f"]])
+    assert len(_owed(ws)) == 1
+
+    ws.http.fail("GET", "/drive/v3/files/f", 403, "insufficientFilePermissions")
+    for _ in range(2):
+        await ws.sync()
+        assert _people(ws, "f") == before and len(_owed(ws)) == 1
+    ws.http.clear_faults()
+    ws.world.files["f"].perms[:] = []
+    _refuse_sharing(ws)
+    await ws.sync()
+    assert _people(ws, "f") == before - {CAROL} and not _owed(ws)
+
+
 @pytest.mark.parametrize("can_share", [False, None])
 async def test_who_may_not_share_an_item_has_nobody_asked(drives: Workspace, monkeypatch: pytest.MonkeyPatch, can_share: bool | None) -> None:
     ws = drives  # noqa: F811

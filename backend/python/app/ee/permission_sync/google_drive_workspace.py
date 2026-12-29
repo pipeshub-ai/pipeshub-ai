@@ -1639,7 +1639,8 @@ class GoogleDriveWorkspacePermissionsMixin:
     async def _owe_check_of_refused_write(self, file_id: str) -> None:
         """A sync, or a pass that links new users, has run beside this re-index, so what it asked about a file whose list
         nobody can read is not written. That run may not have met the file, and no feed may report it again: the next run
-        asks Drive anew who can open it. A plain check: who can't be asked stays. None is owed for another file, whose
+        asks Drive anew who can open it. A plain check, where who can't be asked stays, or the one owed for a sharing Drive
+        refused (`_note_refused_sharing`), which this asking met. None is owed for another file, whose
         list a sync reads when it changes (a member who has left a group must not cost the group its grant there), nor
         when a sync has stored the file's list since the asking began. Its entry differs from the one before it, which it
         replaces: a check answered meanwhile must not take it off the list too.
@@ -1648,7 +1649,8 @@ class GoogleDriveWorkspacePermissionsMixin:
         asked, stored = self._notes.holders_asked, self._list_stored_by_sync(file_id)
         if file_id not in asked or (stored is not None and stored is not asked[file_id]):
             return
-        entry = self._checks_to_list[file_id] = f"{file_id}::{secrets.token_hex(4)}"
+        noted = self._checks_to_list.get(file_id, "").endswith(f":{SHARING_REFUSED}") or file_id in self._notes.sharing_refused
+        entry = self._checks_to_list[file_id] = f"{file_id}::{secrets.token_hex(4)}{f':{SHARING_REFUSED}' if noted else ''}"
         try:
             await self._change_owed_checks(owed={entry}, unless_synced=False)
         except Exception as e:
@@ -1845,8 +1847,9 @@ class GoogleDriveWorkspacePermissionsMixin:
         AUDIENCE_PROBES members of each group, picked at random. With ``named`` (as `get_roles_on_record` answers) only
         those people and groups are asked about, and a refusal takes a person's grant only once somebody asked opens the
         item (as in `_ask_holders_again`): it does not say the item is gone. Until then it raises, so the check stays
-        listed. Without ``named`` a person whom Google refuses the item loses their own grant like one who gets the 404. For a group, a refusal or other error on a member's check decides nothing: a group whose asked
-        members all failed to answer is undecided. Every holder and group is tried; then the first failure, or an
+        listed. Without ``named`` a person whom Google refuses the item loses their own grant like one who gets the 404.
+        For a group, a refusal or other error on a member's check decides nothing: a group whose asked members all failed
+        to answer is undecided. Every holder and group is tried; then the first failure, or an
         undecided group, raises, so the item, change or parked item is read again rather than taken as kept. A group the
         directory will not list keeps its grant.
 
