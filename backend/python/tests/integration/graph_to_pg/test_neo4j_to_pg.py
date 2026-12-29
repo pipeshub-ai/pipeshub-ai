@@ -226,6 +226,20 @@ async def test_a_connector_whose_records_name_people_and_an_old_knowledge_base_a
     await assert_worked_connector_is_copied(rig)
 
 
+async def test_an_app_that_kept_a_closed_setting_of_its_record_group_is_refused_by_the_fields_name(rig: Neo4jRig, capsys) -> None:
+    await save_worked_connector(rig.source, rig.org)
+    for n, setting in enumerate(("accessRule: 'RESTRICTED'", "accessOnly: true", "isDeletedAtSource: true")):
+        await rig.cypher(f"MATCH (a:App {{id: 'kb-old'}}) CREATE (b:App) SET b = a {{.*, id: 'kb-{n}', {setting}}}")
+    code, report = await rig.run(capsys, "preflight")
+    said = " ".join(p["detail"] for p in report["problems"])
+    assert code == 3 and all(f"'{f}'" in said for f in ("accessRule", "accessOnly", "isDeletedAtSource")) and "RESTRICTED" not in json.dumps(report), report
+    await rig.mode(True)
+    code, report = await rig.run(capsys, "bulk", "--offline")
+    assert code == 3 and {json.loads(r["row"])[2] for r in report["refused_rows"]} == {"kb-0", "kb-1", "kb-2"}, report
+    assert await rig.pg(lambda tx: tx.fetchval("SELECT count(*) FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id IN ('kb-0', 'kb-1', 'kb-2')",
+                                               rig.org)) == 0
+
+
 async def test_a_node_postgresql_refuses_is_named_with_its_reason_by_preflight_and_by_bulk_and_its_value_by_neither(rig: Neo4jRig, capsys) -> None:
     await rig.cypher("CREATE (:App {id: 'bad', orgId: $org, name: 'Drive', type: 'Drive', appGroup: 'x', scope: 'team', isActive: true, "
                      "createdAtTimestamp: 'sk-live-0123456789'})", org=rig.org)

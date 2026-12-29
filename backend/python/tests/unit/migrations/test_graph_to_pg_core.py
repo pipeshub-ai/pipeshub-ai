@@ -31,7 +31,8 @@ from app.migrations.graph_to_pg.model import (
     node_row,
 )
 from app.migrations.graph_to_pg.oracle import _classify, verify
-from app.migrations.graph_to_pg.ports import Page, Stream
+from app.migrations.graph_to_pg.pg import refusal
+from app.migrations.graph_to_pg.ports import Page, Problem, Stream, UnknownShape
 from app.migrations.graph_to_pg.stage import (
     KEYS_SHOWN,
     PAGE,
@@ -52,6 +53,23 @@ def test_a_node_is_kept_as_the_provider_stores_it() -> None:
 def test_a_node_without_a_string_key_is_refused(key: object) -> None:
     with pytest.raises(ValueError, match="string key"):
         node_row("records", {"_key": key, "recordName": "Q3"})
+
+
+@pytest.mark.parametrize(("field", "opened", "closed"), [
+    ("accessRule", "OPEN", "RESTRICTED"), ("accessOnly", False, True), ("isDeletedAtSource", False, True), ("isInternal", False, True), ("hideWeburl", False, True)])
+def test_a_record_group_field_left_on_an_app_goes_only_while_it_closes_nothing(field: str, opened: object, closed: object) -> None:
+    app = {"_key": "kb", "name": "n", "type": "KB", "appGroup": "g", "scope": "personal", "isActive": True, "createdAtTimestamp": 1}
+    for value in (opened, None):
+        row = node_row("apps", {**app, field: value})
+        assert field not in row.doc and refusal(row) is None
+    reason = refusal(node_row("apps", {**app, field: closed}))
+    assert reason is not None and f"'{field}'" in reason and "RESTRICTED" not in reason
+    assert node_row("recordGroups", {"_key": "g", field: opened}).doc == {"id": "g", field: opened}      # only an app loses it
+
+
+@pytest.mark.parametrize("value", [float("nan"), "a\x00b", "\ud800"])
+def test_a_value_postgresql_cannot_store_is_a_refusal_too(value: object) -> None:
+    assert "cannot store" in (refusal(node_row("groups", {"_key": "g", "v": value})) or "")
 
 
 def test_an_edge_takes_the_key_the_postgres_writer_gives_it() -> None:
@@ -212,6 +230,24 @@ async def test_the_progress_stays_in_its_budget_and_is_saved_after_each_write(mo
     code, report = await stage.bulk(workers=4)
     assert (code, report["refused"], report["unaccepted"], len(report["refused_rows"])) == (3, 120, 120, REFUSED_KEPT)
     assert jobs.saves >= 60 and all(st["done"] for st in jobs.progress["streams"].values())
+
+
+async def test_a_job_whose_refusals_have_no_reason_yet_goes_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    stage, jobs = _stage(3, 2, monkeypatch)
+    await stage.bulk()
+    jobs.progress["refused"] = [e[:2] for e in jobs.progress["refused"]]      # as an earlier build kept them
+    code, report = await stage.bulk()
+    assert (code, report["unaccepted"], [e["reason"] for e in report["refused_rows"]]) == (3, 2, [None, None])
+
+
+async def test_an_unknown_shape_is_a_problem_no_accept_list_covers(monkeypatch: pytest.MonkeyPatch) -> None:
+    stage, _ = _stage(2, 0, monkeypatch)
+    held = entry("r", "collapsed", 1)
+    monkeypatch.setattr(stage.s.reader, "preflight", AsyncMock(return_value=[Problem("collapsed", "two rows become one", (held,))]))
+    monkeypatch.setattr(stage.s.reader, "page", AsyncMock(side_effect=[UnknownShape("a node in 2 collections"), Page([], None)]))
+    code, report, _ = await stage.preflight(frozenset({held}), nodes=True)
+    assert code == 3 and [(p["code"], p["accepted"]) for p in report["problems"]] == [("collapsed", True), ("unknown_shape", False)]
+    assert stage.s.reader.page.await_count == 2      # the other collections are still checked
 
 
 async def test_a_later_accept_list_judges_the_refusals_again(monkeypatch: pytest.MonkeyPatch) -> None:

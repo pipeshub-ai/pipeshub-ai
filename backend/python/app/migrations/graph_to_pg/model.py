@@ -15,7 +15,6 @@ import msgspec
 
 from app.config.constants.arangodb import CollectionNames
 from app.migrations.graph_to_pg.ports import Problem
-from app.schema.node_schema_registry import get_node_schema
 from app.services.graph_db.postgres.base import _edge, _ekey
 
 if TYPE_CHECKING:
@@ -30,11 +29,17 @@ PG_EDGE_COLL = {"recordLinks": "nodeRelations", **dict.fromkeys(LINK_REF_TYPES, 
 _MOD = 1 << 256
 _APPS = CollectionNames.APPS.value
 # Which person roles a connector's records carry, and how far that was worked out: derived from the person edges, which are copied. PostgreSQL's
-# writers do not keep the set up to date, so a copied one that says it is complete would become wrong; without one it is worked out again.
+# writers do not keep the set up to date, so a copied one that says it is complete would become wrong; without one it counts as not known.
 _ROLE_CARRIERS = "roleCarrier"
-# Neo4j turned an old knowledge base's record group into its app by changing the label, so fields of a record group can still be on it; the
-# other stores wrote a new app without them.
-_ONLY_GROUP_FIELDS = frozenset(get_node_schema(CollectionNames.RECORD_GROUPS.value)["properties"]) - frozenset(get_node_schema(_APPS)["properties"])
+# Neo4j turned an old knowledge base's record group into its app by changing the label, so these fields of a record group can still be on it;
+# the other stores wrote a new app without them. One that can close or hide something is left out only while it does not: with any other value
+# it stays, and PostgreSQL's schema refuses the app by the field's name.
+_GROUP_FIELDS = frozenset({"attrRev", "changedAt", "lastSyncedCommit", "repoKey", "sourceAttributes"})
+_GROUP_FIELDS_OPEN: dict[str, Any] = {"accessRule": "OPEN", "accessOnly": False, "hideWeburl": False, "isDeletedAtSource": False, "isInternal": False}
+
+
+def _left_out_of_app(field: str, value: object) -> bool:
+    return field.startswith(_ROLE_CARRIERS) or field in _GROUP_FIELDS or (field in _GROUP_FIELDS_OPEN and value == _GROUP_FIELDS_OPEN[field])
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,7 +70,7 @@ def node_row(coll: str, doc: dict[str, Any]) -> Row:
     if not isinstance(key, str) or not key:
         raise ValueError(f"{coll}: a node without a string key")
     if coll == _APPS:
-        doc = {k: v for k, v in doc.items() if not k.startswith(_ROLE_CARRIERS) and k not in _ONLY_GROUP_FIELDS}
+        doc = {k: v for k, v in doc.items() if not _left_out_of_app(k, v)}
     return Row(NODE, coll, (key,), {**_stored(doc), "id": key})
 
 

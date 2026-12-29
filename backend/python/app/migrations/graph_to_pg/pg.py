@@ -5,6 +5,7 @@ source holds), edges through ``batch_create_edges`` (the application's edge writ
 """
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Any
 
 import msgspec
@@ -13,6 +14,7 @@ from app.core.org_context import for_org, org_of
 from app.migrations.graph_to_pg.model import EDGE, NODE, Row
 from app.schema.node_validator import SchemaValidationError
 from app.services.graph_db.postgres.base import _VALIDATOR, _check_type_edge
+from app.services.graph_db.postgres.graph_import import _NOT_JSONB, _bad_text
 
 if TYPE_CHECKING:
     from app.core.db import KernelDB, Tx
@@ -31,12 +33,16 @@ _PAGE_EDGES = """/* pipeshub:graph_to_pg.page_edges */ SELECT e.from_coll, e.fro
 
 
 def refusal(row: Row) -> str | None:
-    """Why the schema of a node's collection refuses it, as ``import_nodes`` would; it names the field and the rule, never the value."""
+    """Why ``import_nodes`` would refuse a node for what it holds; it names the field and the rule, never the value."""
     try:
         _VALIDATOR.validate_node(row.coll, row.doc)
     except SchemaValidationError as e:
         return str(e)
-    return None
+    try:
+        json.dumps(row.doc, allow_nan=False, default=str)
+    except ValueError:
+        return f"{row.coll}: {_NOT_JSONB}"
+    return f"{row.coll}: {_NOT_JSONB}" if _bad_text(row.doc) else None
 
 
 class PgGraphWriter:
