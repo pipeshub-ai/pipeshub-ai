@@ -503,6 +503,22 @@ class TestSyncedItems:
             "We couldn't read this ticket from the source:"
         )
 
+    @pytest.mark.parametrize("record_type", [*sorted(ue._SYNCED_FILE_TYPES), *sorted(ue._SYNCED_ITEM_KINDS), None])
+    @pytest.mark.parametrize("reason", [ue.UNREADABLE_FILE, ue.FILE_TOO_LARGE, ue.PASSWORD_PROTECTED, ue.PROCESSING_TIMED_OUT])
+    def test_the_sender_of_a_pushed_item_is_told_to_send_it(self, reason: str, record_type: str | None) -> None:
+        # Nothing is synced from a source that sends its items, and its sender has no Reindex.
+        pushed = ue.for_synced_item(reason, record_type, "CRM", Connectors.CUSTOM_SOURCE.value)
+        assert pushed != reason and "send" in pushed.lower()
+        for word in ("next sync", "Reindex", "upload", "CRM", "\u2014"):
+            assert word not in pushed
+
+    def test_a_pushed_file_that_failed_to_index_says_to_send_it_again(self) -> None:
+        reason = ue.to_user_reason(
+            _wrapped(DocumentProcessingError("x"), MemoryError()),
+            record=_synced(RecordTypes.FILE.value, Connectors.CUSTOM_SOURCE.value), source="CRM",
+        )
+        assert reason.startswith("This file is too large to index,") and "send those" in reason
+
     def test_other_reasons_are_unchanged(self) -> None:
         for reason in (ue.TEMPORARY_PROBLEM, ue.GENERIC_FAILURE, ue.EMBEDDING_NOT_CONFIGURED):
             assert ue.for_synced_item(reason, RecordTypes.PULL_REQUEST.value, "GitHub") == reason

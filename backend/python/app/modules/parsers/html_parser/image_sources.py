@@ -2,14 +2,13 @@
 
 One function decides what an ``<img>`` points at, so a check made before storing
 a document and the extraction made when it is indexed cannot disagree about
-which URLs are in it. Only ``bs4`` is imported, so a worker process can use it
+which URLs are in it. Only the standard library is imported, so a worker process can use it
 without loading the HTML converter.
 """
 from __future__ import annotations
 
+from html.parser import HTMLParser
 from typing import TYPE_CHECKING
-
-from bs4 import BeautifulSoup
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -29,7 +28,20 @@ def img_source(img_tag: Tag) -> str:
     return src
 
 
+class _Images(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self.sources: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "img":
+            self.sources.append(img_source({name: value or "" for name, value in attrs}))
+
+
 def iter_img_sources(html_content: str) -> Iterator[str]:
     """The source of every ``<img>`` of ``html_content``, in order, empty ones included."""
-    for img_tag in BeautifulSoup(html_content, "html.parser").find_all("img"):
-        yield img_source(img_tag)
+    # The tokenizer BeautifulSoup reads with, without building its tree: nested tags made that seconds of CPU.
+    parser = _Images()
+    parser.feed(html_content)
+    parser.close()
+    yield from parser.sources

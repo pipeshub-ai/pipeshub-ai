@@ -17,7 +17,10 @@ from app.config.constants.arangodb import Connectors, OriginTypes
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
-from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+from app.connectors.core.base.data_store.graph_data_store import (
+    GraphDataStore,
+    GraphTransactionStore,
+)
 from app.core.org_context import for_org
 from app.models.entities import (
     AppUserGroup,
@@ -166,21 +169,44 @@ async def only_the_listed_person_opens_it(graph: Any, drop: Callable[[list[str]]
 
 
 async def deleted_after_the_slice_was_read(graph: Any, drop: Callable[[list[str]], Awaitable[object]], monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN401
-    """The record is stored (under another external id) when its slice is read and gone at its turn: it is made again there, for its source's
-    list."""
+    """The record is stored (under another external id) when the save looks its slice up and gone before the save locks it: it is made again,
+    for its source's list. Once it is locked, a delete on a store that locks rows waits for the save (``a_delete_at_its_turn_waits``)."""
     async with world(graph) as a:
         key, (coll, edge) = a.w.replaced, a.edge("person")
         await graph.batch_create_edges([edge], coll)
-        handle, dropped = a.processor._process_record, []
+        lock, dropped = GraphTransactionStore._lock_rows, []
 
-        async def gone_at_its_turn(record: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
-            if record.id == key and not dropped:
+        async def gone_before_the_lock(store: GraphTransactionStore, orgs: dict[str, str]) -> None:
+            if key in orgs and not dropped:
                 dropped.append(key)
                 await drop([key])
-            return await handle(record, *args, **kwargs)
-        monkeypatch.setattr(a.processor, "_process_record", gone_at_its_turn)
+            await lock(store, orgs)
+        monkeypatch.setattr(GraphTransactionStore, "_lock_rows", gone_before_the_lock)
         await a.processor.on_new_records([(a.record(f"{a.w.conn}-parent"), a.listed(a.now)), (a.record(key, external_record_id="renamed"), a.listed(a.now))])
         assert dropped == [key]
+        assert await a.opens(a.now, key) == {key}
+        assert await a.opens(a.before, key) == set()
+
+
+async def a_delete_at_its_turn_waits(graph: Any, drop: Callable[[list[str]], Awaitable[object]], monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN401
+    """On a store that locks what a save has read until it commits: a delete made at the record's turn finishes after the commit, and the next
+    save of that id opens the record to its source's list only."""
+    async with world(graph) as a:
+        key, (coll, edge) = a.w.replaced, a.edge("person")
+        await graph.batch_create_edges([edge], coll)
+        handle, deletes = a.processor._process_record, []
+
+        async def deleted_at_its_turn(record: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            if record.id == key and not deletes:
+                deletes.append(asyncio.create_task(drop([key])))
+                finished, _ = await asyncio.wait(deletes, timeout=1)
+                assert not finished, "the delete did not wait for the save"
+            return await handle(record, *args, **kwargs)
+        monkeypatch.setattr(a.processor, "_process_record", deleted_at_its_turn)
+        await a.processor.on_new_records([(a.record(f"{a.w.conn}-parent"), a.listed(a.now)), (a.record(key, external_record_id="renamed"), a.listed(a.now))])
+        await asyncio.wait_for(deletes[0], 30)
+        assert await graph.get_document(key, R) is None
+        await a.processor.on_new_records([(a.record(key, external_record_id="renamed"), a.listed(a.now))])
         assert await a.opens(a.now, key) == {key}
         assert await a.opens(a.before, key) == set()
 

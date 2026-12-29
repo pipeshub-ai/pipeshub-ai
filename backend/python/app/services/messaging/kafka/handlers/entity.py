@@ -42,6 +42,7 @@ from app.connectors.core.base.data_processor.storage_cleanup import StorageClean
 from app.connectors.core.base.data_store.graph_data_store import (
     GraphDataStore,
     ensure_written,
+    retry_on_deadlock,
 )
 from app.connectors.core.base.event_service.event_service import BaseEventService
 from app.connectors.core.base.user_access import delete_user_everywhere
@@ -213,6 +214,8 @@ class EntityEventService(BaseEventService):
         self.logger = logger
         self.graph_provider = graph_provider
         self.graph_data_store = GraphDataStore(logger, graph_provider)
+        # What retry_on_deadlock asks whether a failure is worth another attempt.
+        self.data_store_provider = self.graph_data_store
         self._link_state: dict[str, dict] = {}
         self.app_container = app_container
         # Erasure never reads the publications flag (C-14 rule), so no configuration is needed here.
@@ -719,6 +722,7 @@ class EntityEventService(BaseEventService):
             # letting a failed adoption bubble up would make Kafka redeliver forever while
             # the person still has no user.
             await self._adopt_existing_person(payload["email"], user_key, payload["orgId"])
+            await self._open_custom_sources(org_id, payload["userId"])
 
             if existed and payload.get("restored") is True:
                 await self._allow_answers(org_id, payload["userId"])
@@ -1026,47 +1030,63 @@ class EntityEventService(BaseEventService):
                 "isActive": False,
                 "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
             }
+            # An older release wrote accounts without the mark that tells them from a connector's stub (is_account_node):
+            # whoever gets the address next must not be given what this one had.
+            node = await self.graph_provider.get_document(existing_user_id, CollectionNames.USERS.value, raise_on_error=True)
+            if node and node.get("userId") == user_id and not node.get("kind"):
+                user_data["kind"] = "human"
 
             # Batch upsert user with isActive = False
             await self.graph_provider.batch_upsert_nodes(
                 [user_data], CollectionNames.USERS.value
             )
-            # At once, before any awaited cleanup: until it moves, a scope read before the delete is still served.
-            await notify_principals_changed(org_id)
-            if user_id:
-                await self._stop_running_answers(org_id, user_id)
-            await self._unlink_source_accounts(existing_user_id)
-            await notify_principals_changed(org_id)      # again, for what the unlink changed
-            self.logger.info("Soft-deleted graph user %s", existing_user_id)
-            # A failed skill erasure (its files' storage unreachable) must not keep the user's credentials: the
-            # cleanup below runs first, and the failure is raised after it, so the event is redelivered.
             skills_failed: Exception | None = None
-            # A suspended user may come back with their skills; an heir takes them over (_after_user_deactivated).
-            if payload.get("reason") != "suspend" and not _heir_of(payload):
-                try:
-                    # Skills may be stamped under the graph key (REST) or the user id (run time).
-                    erased, reassigned = await erase_skill_author(
-                        self.graph_provider, org_id, [existing_user_id, payload.get("userId")],
-                    )
-                    self.logger.info(
-                        "Skills of deleted graph user %s: erased=%s, passed to the org=%s",
-                        existing_user_id, erased, reassigned,
-                    )
-                except Exception as e:
-                    error_class.log_failure(
-                        # Its class's level: the skill records are gone before the files, so a redelivery finds nothing
-                        # left to purge and this line is the last record of files left in storage.
-                        self.logger, "entity_event.step_failed", e, step="erase_skill_author", target_user_id=user_id,
-                    )
-                    skills_failed = e
-            if payload.get("userId"):
-                await self._remove_mcp_data("user", payload["orgId"], payload["userId"])
-                await self._remove_personal_toolsets("user", payload["orgId"], payload["userId"])
-                await self._remove_api_toolset_data(payload["orgId"], payload["userId"])
-                await self._remove_personal_oauth_apps(org_id, user_id)
-            await self._after_user_deactivated(payload, existing_user_id)
-            if skills_failed is not None:
-                raise skills_failed
+            closing_failed: Exception | None = None
+            try:
+                # At once, before any awaited cleanup: until it moves, a scope read before the delete is still served.
+                await notify_principals_changed(org_id)
+                if user_id:
+                    await self._stop_running_answers(org_id, user_id)
+                await self._unlink_source_accounts(existing_user_id)
+                await notify_principals_changed(org_id)      # again, for what the unlink changed
+                self.logger.info("Soft-deleted graph user %s", existing_user_id)
+                # A failed skill erasure (its files' storage unreachable) must not keep the user's credentials: the
+                # cleanup below runs first, and the failure is raised after it, so the event is redelivered.
+                # A suspended user may come back with their skills; an heir takes them over (_pass_on).
+                if payload.get("reason") != "suspend" and not _heir_of(payload):
+                    try:
+                        # Skills may be stamped under the graph key (REST) or the user id (run time).
+                        erased, reassigned = await erase_skill_author(
+                            self.graph_provider, org_id, [existing_user_id, payload.get("userId")],
+                        )
+                        self.logger.info(
+                            "Skills of deleted graph user %s: erased=%s, passed to the org=%s",
+                            existing_user_id, erased, reassigned,
+                        )
+                    except Exception as e:
+                        error_class.log_failure(
+                            # Its class's level: the skill records are gone before the files, so a redelivery finds nothing
+                            # left to purge and this line is the last record of files left in storage.
+                            self.logger, "entity_event.step_failed", e, step="erase_skill_author", target_user_id=user_id,
+                        )
+                        skills_failed = e
+                if payload.get("userId"):
+                    await self._remove_mcp_data("user", payload["orgId"], payload["userId"])
+                    await self._remove_personal_toolsets("user", payload["orgId"], payload["userId"])
+                    await self._remove_api_toolset_data(payload["orgId"], payload["userId"])
+                    await self._remove_personal_oauth_apps(org_id, user_id)
+                await self._after_user_deactivated(payload, existing_user_id)
+            finally:
+                # Last: a store that is busy must not keep what is served from a cache, or the credentials. And also when
+                # one of them could not be removed. A return through this release closes the doors to custom sources
+                # first; one through an older release does not. A suspension leaves them: whoever the directory brings back under the
+                # same id keeps what they had.
+                if user_id and payload.get("reason") != "suspend":
+                    closing_failed = await self._close_custom_sources(org_id, user_id)
+            await self._pass_on(payload, existing_user_id, org_id)
+            for failed in (skills_failed, closing_failed):
+                if failed is not None:
+                    raise failed
             return True
 
         except SchemaValidationError:
@@ -1134,7 +1154,7 @@ class EntityEventService(BaseEventService):
     async def _after_user_deactivated(self, payload: dict, user_key: str) -> None:
         """What a delete or a suspend adds to the deactivation (``reason``; an event without one, from an older sender,
         adds nothing). Suspend: the personal connectors stop. Delete: also the user's
-        per-user connections to the org's connectors go, and what they own passes to the heir. Each step can run
+        per-user connections to the org's connectors go (``_pass_on`` does the rest). Each step can run
         again, and a failure raises so the event is redelivered."""
         reason = payload.get("reason")
         if reason not in ("delete", "suspend") or not payload.get("userId"):
@@ -1150,6 +1170,25 @@ class EntityEventService(BaseEventService):
             self.app_container.config_service(), await org_connector_ids(self.graph_provider, org_id), user_id,
         )
         self.logger.info("Deleted user %s: %d per-user connection(s) removed", user_key, removed)
+
+    async def _close_custom_sources(self, org_id: str, user_id: str) -> Exception | None:
+        """Closes what the account could open in custom sources; ``process_event`` drops what was cached meanwhile. Answers
+        the failure: what is left to do for the account goes on, and the caller raises it after that."""
+        try:
+            await self.graph_provider.close_push_doors(org_id, [user_id])
+        except Exception as e:
+            error_class.log_failure(
+                self.logger, "entity_event.step_failed", e, level=logging.WARNING, step="close_push_doors", target_user_id=user_id,
+            )
+            return e
+        return None
+
+    async def _pass_on(self, payload: dict, user_key: str, org_id: str) -> None:
+        """What a deleted user owns passes to the heir. Each step can run again, and a failure raises so the event is
+        redelivered."""
+        if payload.get("reason") != "delete" or not payload.get("userId"):
+            return
+        user_id = payload["userId"]
         heir = _heir_of(payload)
         if heir:
             heir_doc = await self.graph_provider.get_user_by_user_id(heir, org_id=org_id, raise_on_error=True) or {}
@@ -1533,6 +1572,19 @@ class EntityEventService(BaseEventService):
             error_class.log_failure(self.logger, "entity_event.failed", e, level=logging.WARNING)  # message.end is the ERROR if dead-lettered
             raise
 
+    async def _open_custom_sources(self, org_id: str, user_id: str) -> None:
+        """Give the new account what custom sources list for its address, unless it is on hold. The janitor's pass does
+        what fails here."""
+        from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+        from app.connectors.sources.custom_source.doors import doors_for, has_source
+
+        try:
+            store = GraphDataStore(self.logger, self.graph_provider)
+            if await has_source(store, org_id):
+                await doors_for(store, self.app_container.config_service()).settle(org_id, [user_id])
+        except Exception as e:
+            error_class.log_failure(self.logger, "entity_event.step_failed", e, level=logging.WARNING, step="open_custom_sources")
+
     async def _adopt_existing_person(self, email: str, user_key: str, org_id: str) -> None:
         """Move a pre-existing Person's collaborator edges onto the new user.
 
@@ -1542,11 +1594,16 @@ class EntityEventService(BaseEventService):
         see docs/external-user-support-plan.md, D4.
         """
         try:
-            mode = await self.graph_provider.migrate_person_to_user(email, user_key, org_id)
+            mode = await self._migrate_person(email, user_key, org_id)
             if mode:
                 self.logger.info("Adopted existing person for user %s (%s)", user_key, mode)
         except Exception as e:
             self.logger.error("Failed to adopt existing person for user %s: %s", user_key, error_text(e), exc_info=True)
+
+    @retry_on_deadlock()
+    async def _migrate_person(self, email: str, user_key: str, org_id: str) -> str | None:
+        # A write of one of the person's grants can be going on; ArangoDB then refuses the join, and nothing else sends it again.
+        return await self.graph_provider.migrate_person_to_user(email, user_key, org_id)
 
     async def _start_requeue_of_parked_records(self, connector_id: str) -> None:
         """Queue again, in the background, what was parked while the connector was off.

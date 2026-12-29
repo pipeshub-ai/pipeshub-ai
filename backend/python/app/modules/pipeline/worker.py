@@ -581,6 +581,9 @@ class StageJobHandler:
         Classification lives in the stored record, which a re-index of unchanged content rewrites
         without it; the output kept with the state goes back without running the stage.
         """
+        lost = getattr(stage, "output_lost", None)
+        if lost is not None and await lost(job, io, state.output):
+            return False
         present = getattr(stage, "output_present", None)
         if present is None or await present(job, io):
             return True

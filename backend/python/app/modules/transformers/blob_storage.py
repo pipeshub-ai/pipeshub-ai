@@ -151,6 +151,7 @@ class _StoredRecordHead(msgspec.Struct):
     location: Any = msgspec.UNSET
     weburl: Any = msgspec.UNSET
     hide_weburl: Any = msgspec.UNSET
+    md5_hash: Any = msgspec.UNSET
     semantic_metadata: Any = msgspec.UNSET
 
 
@@ -1750,7 +1751,7 @@ class BlobStorage(Transformer):
         # Use exclude_none=True to skip None values, then clean empty values
         # Without the source's fields: the stored content is shared by every record with the same bytes, and those
         # fields are one record's own. A reader takes them from that record in the graph.
-        record_dict = record.model_dump(mode='json', exclude_none=True, exclude={"edition_fields"})
+        record_dict = record.model_dump(mode='json', exclude_none=True, exclude={"edition_fields", "source_attributes"})
         record_dict = self._clean_empty_values(record_dict)
 
         storage_path = await self._build_hierarchical_storage_path(record, virtual_record_id)

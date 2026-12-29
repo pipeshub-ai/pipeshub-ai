@@ -14,6 +14,7 @@ import { MongoService } from '../../src/libs/services/mongo.service';
 import { MongoDocumentRepository } from '../../src/libs/repositories/document/mongo';
 import { DocumentModel } from '../../src/modules/storage/schema/document.schema';
 import { describeDocumentContract } from './contract/document.contract';
+import { describeIngestUploadContract } from './contract/ingest-upload.contract';
 import { mostExamined } from './most-examined';
 
 function requireEnv(name: string): string {
@@ -48,6 +49,8 @@ describe('MongoDocumentRepository against a real MongoDB', function () {
       await mongo.destroy();
     }
   });
+
+  describeIngestUploadContract(new MongoDocumentRepository(), () => String(new mongoose.Types.ObjectId()));
 
   describeDocumentContract({
     repo: new MongoDocumentRepository(),

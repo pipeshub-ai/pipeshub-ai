@@ -141,6 +141,18 @@ describe('tokens_manager/controllers connector stop + busy guard', () => {
       return exec;
     };
 
+    for (const fullSync of [false, true]) {
+      it(`asks for no ${fullSync ? 'full ' : ''}sync of a custom source`, async () => {
+        req.body = { connectorName: 'custom source', fullSync };
+
+        await run('IDLE', false, { type: 'Custom Source' });
+
+        expect(next.firstCall.args[0].statusCode).to.equal(400);
+        expect(next.firstCall.args[0].message).to.include('not synced');
+        expect(recordRelationService.resyncConnectorRecords.called).to.be.false;
+      });
+    }
+
     const refuses = async (status: string, isLocked = false) => {
       await run(status, isLocked);
       expect(next.calledOnce, `${status} should have been refused`).to.be.true;

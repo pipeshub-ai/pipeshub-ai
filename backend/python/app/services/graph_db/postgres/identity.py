@@ -54,6 +54,7 @@ from app.services.graph_db.user_email_identity import (
     classify_email_peer,
     connector_ids_of_users,
     graph_user_key,
+    lock_stub,
     reads_changed_peers_again,
     release_addresses,
     split_stub_peers,
@@ -99,7 +100,13 @@ def _limit_keeps(user_id: str, org: str) -> str:
     parameter is planned in the org's partition only, one that names ``n.org_id`` in all of them (planning then cost 10x the read)."""
     own = f"FROM graph.nodes u WHERE u.org_id = {org} AND u.coll = 'users' AND u.doc->>'userId' = {user_id} AND u.doc->>'orgId' = {org} LIMIT 1"
     creator, user_key = f"(SELECT u.doc->>'userId' {own})", f"(SELECT u.id {own})"
-    return f"(n.doc->>'accessLimit' IS NULL OR (coalesce(n.doc->>'orgId', '') IN ('', {org}) AND {access_sql.limit_admits('n', org, creator, user_key)}))"
+    return f"(({access_sql.app_unlimited('n', org, user_key)}) OR (coalesce(n.doc->>'orgId', '') IN ('', {org}) AND {access_sql.limit_admits('n', org, creator, user_key)}))"
+
+
+def _door_keeps(user_id: str, org: str) -> str:
+    """``access.door`` on app ``n`` for the user whose userId is ``user_id``, on their own row of this org."""
+    own = f"(SELECT u.id FROM graph.nodes u WHERE u.org_id = {org} AND u.coll = 'users' AND u.doc->>'userId' = {user_id} AND u.doc->>'orgId' = {org} LIMIT 1)"
+    return access_sql.door("n", org, own)
 
 
 def _soft(default: Any, *, flag: bool = False) -> Any:  # noqa: ANN401
@@ -137,12 +144,13 @@ def _in_vetted_bounds(emails: list[str]) -> bool:
     return bool(emails) and len(emails) <= 1000 and all(isinstance(e, str) and 0 < len(e) <= 1000 for e in emails)
 
 
-async def _principals_by_email_in(tx: Tx, colls: list[str], emails: list[str]) -> list | None:
-    """``IdentityMixin._principals_by_email`` in ``tx``."""
+async def _own_principals_by_email_in(tx: Tx, org: str, colls: list[str], emails: list[str]) -> list | None:
+    """``IdentityMixin._principals_by_email`` in ``tx``, of the nodes whose own orgId names ``org`` too."""
     if not _in_vetted_bounds(emails):
         return None
-    rows = await tx.fetch(_PRINCIPALS_BY_EMAIL, colls, emails)
-    return rows if len(rows) < _PRINCIPALS_PAGE else None
+    rows = await tx.fetch("""/* pipeshub:graph.get_person_nodes_by_email_vetted */ SELECT p.coll, p.node_id, p.doc, p.doc->>'orgId' AS own_org
+        FROM graph.principals_by_email($1::text[], $2::text[]) p""", colls, emails)
+    return [r for r in rows if r["own_org"] == org] if len(rows) < _PRINCIPALS_PAGE else None      # the page is counted before the others are left out
 
 
 async def _user_doc_row(read: Callable[..., Awaitable[Any]], org: str, user_id: str) -> Any:  # noqa: ANN401
@@ -270,6 +278,15 @@ class IdentityMixin(PgBase):
         d = await _user_doc_row(functools.partial(self._one, transaction=transaction), org, user_id) if transaction else \
             await memo_if(("user_by_user_id", org, user_id), lambda: _user_doc_row(self._one, org, user_id), bool)
         return _arango(copy.deepcopy(d), "users") if d else None
+
+    async def close_push_doors(self, org_id: str, user_ids: list[str]) -> int:
+        if not self._named_org(org_id):
+            raise ValueError("the doors of another organisation cannot be closed")
+        rows = await self._id_rows("""/* pipeshub:graph.close_push_doors */ UPDATE graph.nodes SET doc = doc - ARRAY['pushOpenFor', 'pushCheck', 'pushOwnerAccount', 'pushOwnerLife', 'pushAddresses']
+            WHERE org_id = $1 AND coll = 'users' AND doc->>'orgId' = $1
+              AND (doc->>'userId' = ANY($2::text[]) OR doc->>'pushOpenFor' = ANY($2::text[]) OR split_part(doc->>'pushCheck', ':', 1) = ANY($2::text[]))
+            RETURNING id""", [current_org_id(), user_ids], None, write=True)
+        return len(rows)
 
     @_soft(None, flag=True)
     async def get_user_by_email(self, email: str, transaction: str | None = None, *, raise_on_error: bool = False,
@@ -534,19 +551,20 @@ class IdentityMixin(PgBase):
         wanted = list(dict.fromkeys(str(i) for i in ids or [] if i))
         if not org_id or not wanted or not self._mine(org_id):
             return []
+        # Every statement asks for the node's own orgId as well: a node of another org names no one, wherever its email or id matched.
         org = current_org_id()
 
         async def read(tx: Tx) -> dict[tuple[str, str], dict]:
             asked = await tx.fetch("""/* pipeshub:graph.get_person_nodes */ SELECT coll, id, doc, lower(doc->>'email') AS email FROM graph.nodes
-                WHERE org_id = $1 AND coll = ANY(ARRAY['users', 'person']) AND id = ANY($2::text[])""", org, wanted)
+                WHERE org_id = $1 AND coll = ANY(ARRAY['users', 'person']) AND id = ANY($2::text[]) AND doc->>'orgId' = $1""", org, wanted)
             found = {(r["coll"], r["id"]): _doc(r["doc"]) for r in asked}
             emails = sorted({r["email"] for r in asked if r["email"]})
             if not emails:
                 return found
-            mates = await _principals_by_email_in(tx, ["users", "person"], emails)
+            mates = await _own_principals_by_email_in(tx, org, ["users", "person"], emails)
             if mates is None:
                 mates = await tx.fetch("""/* pipeshub:graph.get_person_nodes_by_email */ SELECT coll, id AS node_id, doc FROM graph.nodes
-                    WHERE org_id = $1 AND coll = ANY(ARRAY['users', 'person']) AND lower(doc->>'email') = ANY($2::text[])""", org, emails)
+                    WHERE org_id = $1 AND coll = ANY(ARRAY['users', 'person']) AND lower(doc->>'email') = ANY($2::text[]) AND doc->>'orgId' = $1""", org, emails)
             for r in mates:
                 found.setdefault((r["coll"], r["node_id"]), _doc(r["doc"]))
             return found
@@ -1035,7 +1053,8 @@ class IdentityMixin(PgBase):
             AND EXISTS (SELECT 1 FROM graph.edges o WHERE o.org_id = $1 AND o.coll = 'orgAppRelation' AND o.from_coll = 'organizations' AND o.from_id = $1 AND o.to_id = n.id)
             AND __OF_NO_OTHER_ORG__
             AND (n.doc->>'scope' = $3 OR (n.doc->>'scope' = $4 AND n.doc->>'createdBy' = $5))
-            AND (NOT $6::boolean OR __LIMIT_KEEPS__)""".replace("__LIMIT_KEEPS__", _limit_keeps("$5", "$1")).replace(
+            AND CASE WHEN $6::boolean THEN __LIMIT_KEEPS__ ELSE __DOOR_KEEPS__ END""".replace(
+                "__LIMIT_KEEPS__", _limit_keeps("$5", "$1")).replace("__DOOR_KEEPS__", _door_keeps("$5", "$1")).replace(
                 "__OF_NO_OTHER_ORG__", access_sql.app_of_no_other_org("n", "$1")),
                                 [current_org_id(), collection, team_scope, personal_scope, user_id, apply_access_limit], transaction)
         return [_arango(_doc(r["doc"]), collection) for r in rows]
@@ -1079,7 +1098,9 @@ class IdentityMixin(PgBase):
               AND ($15::text[] IS NULL OR n.doc->>'type' = ANY($15))
               AND (NOT $18::boolean OR __LIMIT_KEEPS__)), cnt AS (SELECT count(*) AS total FROM f)
             SELECT cnt.total, p.doc FROM cnt LEFT JOIN LATERAL (SELECT doc FROM f ORDER BY doc->'createdAtTimestamp' DESC, id OFFSET $16 LIMIT $17) p ON true""".replace(
-                "__LINKS_COUNT__", access_sql.links_count("n", "$4")).replace(
+                "__LINKS_COUNT__", access_sql.links_count(
+                    "n", "$1", "$4",
+                    "(SELECT u.id FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = 'users' AND u.doc->>'userId' = $4 AND u.doc->>'orgId' = $1 LIMIT 1)")).replace(
                 "__ORG_LIMIT_ADMITS__", access_sql.org_limit_admits(
                     "n", "$1",
                     # the user's own row in this org only (its orgId names it): a row of another org's user gets nothing, as on the other stores
@@ -1351,13 +1372,15 @@ class IdentityMixin(PgBase):
             connector_ids = await connector_ids_of_users(self, stubs, transaction=tid)
             await release_addresses(self, stub_peers, released, tid)
             for stub in stubs:
+                await lock_stub(self, org, stub, tid)
+            for stub in stubs:
                 await self._absorb_user_stub(keep_key, stub, tid)
             await self.batch_upsert_nodes([{"id": keep_key, "userId": user_id, "orgId": org, "email": email, "updatedAtTimestamp": get_epoch_timestamp_in_ms()}], "users", tid)
         return {"email": email, "mergedStubKeys": stubs, "connectorIds": connector_ids}
 
     async def _absorb_user_stub(self, keep_key: str, stub_key: str, tid: str) -> None:
         """Moves the stub's edges to the login user, then removes the stub. Edges between the two are dropped with the stub; an edge the login already has (same other end and
-        key) stays, except that a stronger permission role replaces it."""
+        key) stays, except that a stronger permission role replaces it. A grant of a custom source is for the earlier holder of the address: it goes with the stub."""
         def rank(e: dict) -> int:
             return PERMISSION_ROLE_RANK.get(str(e.get("role") or "").upper(), 0)
 
@@ -1368,6 +1391,8 @@ class IdentityMixin(PgBase):
 
                 held = {_far(coll, incoming, e): e for e in await read(f"users/{keep_key}", coll, tid, raise_on_error=True)}
                 for e in await read(f"users/{stub_key}", coll, tid, raise_on_error=True):
+                    if coll == "permission" and e.get("pushAddress") is not None:
+                        continue
                     k = _far(coll, incoming, e)
                     have = held.get(k)
                     if k[1] in (stub_key, keep_key) or (have is not None and not (coll == "permission" and rank(e) > rank(have))):

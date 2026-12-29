@@ -82,10 +82,9 @@ async def neo4j(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Neo4jProvider]
     if not await provider.connect():
         pytest.skip(f"Neo4j not reachable at {neo4j_uri}")
     assert provider.client is not None
-    for label in (collection_to_label(STAGES), collection_to_label(RECORDS)):
-        await provider.client.execute_query(
-            f"CREATE CONSTRAINT {label.lower()}_id_unique IF NOT EXISTS FOR (n:{label}) REQUIRE n.id IS UNIQUE"
-        )
+    # The product's own schema: the stale scan refuses to run until its index is online.
+    assert await provider.ensure_schema()
+    await provider.client.execute_query("CALL db.awaitIndexes(60)")
     yield provider
     await provider.client.execute_query(
         f"MATCH (n) WHERE (n:{collection_to_label(STAGES)} OR n:{collection_to_label(RECORDS)}) "

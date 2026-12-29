@@ -63,7 +63,7 @@ async def test_f18_a_failure_handed_to_a_queued_duplicate_stamps_it(store: Store
         await store.put(key, indexingStatus="QUEUED" if key == copy else "IN_PROGRESS", md5Checksum="abc", sizeInBytes=10, extractionStatus="NOT_STARTED")
     before = flows.get_epoch_timestamp_in_ms()
 
-    await store.p.update_queued_duplicates_status(primary, "FAILED", None, None, "no")
+    await store.p.update_queued_duplicates_status(primary, "FAILED", None, None, "no", run_md5="abc")
 
     doc = await store.doc(copy)
     assert doc["indexingStatus"] == "FAILED" and doc["failedAt"] >= before

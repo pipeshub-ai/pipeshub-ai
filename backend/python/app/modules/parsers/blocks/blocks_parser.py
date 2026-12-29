@@ -502,10 +502,11 @@ class BlocksParser:
 
         # Process BlockGroups with requires_processing=True via markdown/HTML parser
         push_origin = content_is_push_origin(blocks_dict)
+        allow_remote_fetch = not push_origin and (config or {}).get("allow_remote_fetch", True)
         block_containers = await self._process_blockgroups(
-            block_containers, record_name, allow_remote_fetch=not push_origin
+            block_containers, record_name, allow_remote_fetch=allow_remote_fetch,
         )
-        if push_origin:
+        if not allow_remote_fetch:
             assert_images_inline(block_containers)
 
         # Enhance TABLE BlockGroups with LLM summaries and row descriptions

@@ -712,7 +712,7 @@ class FakeEntitiesProcessor:
             external_record_group_id=record.external_record_group_id,
         )
 
-    async def on_record_metadata_update(self, record: Record) -> None:
+    async def on_record_metadata_update(self, record: Record, *, content_follows: bool = False) -> None:
         self._check_write(record.external_record_id)
         self.metadata_updates.append(record)
         self._store(record)

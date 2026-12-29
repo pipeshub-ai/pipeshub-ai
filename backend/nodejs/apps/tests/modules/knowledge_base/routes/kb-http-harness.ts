@@ -173,6 +173,7 @@ export const startKbHarness = async (): Promise<KbHarness> => {
     )) as unknown as typeof Users.findOne)
   sinon.stub(UserActivities, 'findOne').callsFake((() => query(null)) as unknown as typeof UserActivities.findOne)
   // Turning the demo off or on for everyone also switches the sample accounts' sign-in.
+  sinon.stub(Users, 'find').callsFake((() => query([])) as unknown as typeof Users.find)
   sinon.stub(Users, 'updateMany').resolves({ modifiedCount: 0 } as unknown as Awaited<ReturnType<typeof Users.updateMany>>)
 
   const router = createKnowledgeBaseRouter(container)
