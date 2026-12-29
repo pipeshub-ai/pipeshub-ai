@@ -534,22 +534,31 @@ class RecordEventHandler(BaseEventService):
         except RuntimeError:
             self._producer_loop = None
 
+    async def keep_refused_delete(self, message: StreamMessage) -> None:
+        """Implements ``AbandonedMessageSink``. Raises when the entry cannot be saved."""
+        if record_id := message.payload.get("recordId"):
+            await self._save_redaction_intent(message.payload, str(record_id))
+
     async def _leave_redaction_intent(self, payload: dict, record_id: str) -> None:
-        """A delete given up on (Node unreachable on every attempt) leaves the record's conversation redaction to the
-        janitor: an org emptied by its last delete is otherwise never swept again. The delete is confirmed, so settling
-        redacts the record whatever the graph holds then, as the inline step does (an id pushed again is a new life; this
-        text is the earlier one's). Never raises (the caller acknowledges either way)."""
+        """``_save_redaction_intent`` that never raises (the caller acknowledges either way)."""
+        try:
+            await self._save_redaction_intent(payload, record_id)
+        except Exception as exc:
+            log_failure(self.logger, "conversation_redaction.intent_not_recorded", exc, include_error_text=False)
+
+    async def _save_redaction_intent(self, payload: dict, record_id: str) -> None:
+        """A delete given up on (refused for its age, or out of attempts) leaves the record's conversation redaction and
+        its stored model outputs to the janitor: nothing else names them once the record is gone. The delete is
+        confirmed, so settling redacts the record whatever the graph holds then, as the inline step does (an id pushed
+        again is a new life; this text is the earlier one's), and purges the outputs only of an id the graph lacks."""
         bound = peek_org_context()
         org_id = payload.get("orgId") or (bound.org_id if bound is not None else None)
         if not isinstance(org_id, str) or not org_id:
             return
-        try:
-            await record_redaction_intent(
-                self.config_service, org_id=org_id, connector_id=str(payload.get("connectorId") or "record"),
-                record_ids=[record_id], armed=True, confirmed=True,
-            )
-        except Exception as exc:
-            log_failure(self.logger, "conversation_redaction.intent_not_recorded", exc, include_error_text=False)
+        await record_redaction_intent(
+            self.config_service, org_id=org_id, connector_id=str(payload.get("connectorId") or "record"),
+            record_ids=[record_id], armed=True, confirmed=True, event_id=bound.event_id if bound is not None else None,
+        )
 
     async def _redact_conversations(self, org_id: str, record_ids: list[str]) -> None:
         """Deleted records' text leaves the org's stored conversations (through Node). Raises, so the broker
