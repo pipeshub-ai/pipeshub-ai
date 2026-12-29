@@ -130,6 +130,8 @@ export interface SlackAGUICallbacks {
   onClearAnswerPreamble?: () => void;
   /** A model call failed mid-stream and is retried: drop what it streamed. */
   onModelCallDiscarded?: () => void;
+  /** A source of the answer was closed: drop all that is shown of it, its steps included. */
+  onAnswerTakenBack?: () => void;
   onAskUserQuestion?: (payload: AskUserQuestionEvent) => void;
   onArtifact?: (artifact: SlackArtifactPayload) => void;
   onConversationCreated?: (conversationId: string) => void;
@@ -258,11 +260,12 @@ class RootRunTracker {
 }
 
 /** A source of the running answer was closed: what is shown of it goes. One that only can't be checked yet stays. */
+const saysLost = (value: unknown): boolean =>
+  (value as { reason?: unknown } | null | undefined)?.reason ===
+  'no_longer_accessible';
+
 const takesBack = (op: AGUIJsonPatchOp): boolean =>
-  op.op === 'add' &&
-  op.path === '/answerHidden' &&
-  (op.value as { reason?: unknown } | null | undefined)?.reason ===
-    'no_longer_accessible';
+  op.op === 'add' && op.path === '/answerHidden' && saysLost(op.value);
 
 /**
  * One handler per backend stream. Translates AG-UI frames into Slack-oriented
@@ -289,12 +292,13 @@ export function createSlackAGUIEventHandler(
   };
 
   /** The text posted so far goes, unless a child's run is the one that says so. */
-  const dropAnswer = (from: unknown): void => {
+  const dropAnswer = (from: unknown, isTakenBack: boolean): void => {
     if (!runs.isRootRun(typeof from === 'string' ? from : undefined)) return;
     textBuffer = '';
     rawTextReceived = 0;
     state = { ...state, normalizedAnswer: '', rawLength: 0 };
-    callbacks.onModelCallDiscarded?.();
+    if (isTakenBack) callbacks.onAnswerTakenBack?.();
+    else callbacks.onModelCallDiscarded?.();
     emitAnswer();
   };
 
@@ -475,7 +479,7 @@ export function createSlackAGUIEventHandler(
           state = applyStatePatch(state, textOps);
         }
         if (textOps.some(takesBack)) {
-          dropAnswer(data?.runId);
+          dropAnswer(data?.runId, true);
         }
         break;
       }
@@ -501,8 +505,8 @@ export function createSlackAGUIEventHandler(
         } else if (name === "artifact") {
           callbacks.onArtifact?.((value ?? {}) as SlackArtifactPayload);
         } else if (name === 'message_discarded') {
-          // A model call failed mid-stream and may be retried: drop its text.
-          dropAnswer(data?.runId);
+          // A model call failed mid-stream and may be retried, or the whole answer is taken back.
+          dropAnswer(data?.runId, saysLost(value));
         }
         break;
       }

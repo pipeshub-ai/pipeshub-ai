@@ -701,14 +701,14 @@ class RunStream implements StreamHandle {
     if (this.owner === null) return;
     const { audience } = this.request;
     if (audience !== 'owner') {
-      // The bot drops the words it posted as it does those of a failed model call; who reads the end alone has none.
+      // The bot drops all it posted of the answer, its steps included; who reads the end alone has none.
       if (audience !== 'shared' && AUDIENCE_VIEWS[audience].retractions)
         this.sendState([
           {
             frame: {
               type: AGUI.CUSTOM,
               name: AGUI_CUSTOM.MESSAGE_DISCARDED,
-              value: {},
+              value: { reason: TAKE_BACK.value.reason },
             },
             held: [],
           },

@@ -924,27 +924,35 @@ async function processSlackMessage(
         });
     };
 
+    const dropAttempt = (): void => {
+      scheduleActivityUpdate();
+      // A table in the failed attempt paused streaming; its retry may have none.
+      if (tablePauseHintSent) {
+        resetAnswerStream();
+        // With no stream open yet, the hint replaced the activity message.
+        queuedStreamAppend = queuedStreamAppend
+          .then(async () => updateActivityMessage(activityBuilder.format()))
+          .catch((error: unknown) => {
+            console.error(
+              'Error restoring Slack activity after a discard:',
+              error,
+            );
+          });
+      }
+      tableStreamingDisabled = false;
+      streamTableProbeText = '';
+      tablePauseHintSent = false;
+    };
+
     const aguiHandler = createSlackAGUIEventHandler({
       ...slackActivityCallbacks(activityBuilder, scheduleActivityUpdate),
       onModelCallDiscarded: () => {
         activityBuilder.dropTrailingReasoning();
-        scheduleActivityUpdate();
-        // A table in the failed attempt paused streaming; its retry may have none.
-        if (tablePauseHintSent) {
-          resetAnswerStream();
-          // With no stream open yet, the hint replaced the activity message.
-          queuedStreamAppend = queuedStreamAppend
-            .then(async () => updateActivityMessage(activityBuilder.format()))
-            .catch((error: unknown) => {
-              console.error(
-                'Error restoring Slack activity after a discard:',
-                error,
-              );
-            });
-        }
-        tableStreamingDisabled = false;
-        streamTableProbeText = '';
-        tablePauseHintSent = false;
+        dropAttempt();
+      },
+      onAnswerTakenBack: () => {
+        activityBuilder.clear();
+        dropAttempt();
       },
       onAnswerAccumulated: handleAnswerAccumulated,
       onClearAnswerPreamble: resetAnswerStream,
@@ -1303,6 +1311,9 @@ async function processSlackMessage(
       }
       return;
     }
+
+    // Closed only as the run ended: nothing said so before.
+    if (botResponse.answerHidden != null) activityBuilder.clear();
 
     // Keep tools/thinking timeline above the answer; remove a bare Thinking placeholder.
     if (activityBuilder.hasTimeline()) {

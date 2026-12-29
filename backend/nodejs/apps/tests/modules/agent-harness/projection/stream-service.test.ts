@@ -2595,7 +2595,7 @@ describe('agent-harness projection: RunStreamService', () => {
         world.bus.publish(second!.frame);
         world.commit(26);
         await later(6000);
-        expect(sink.frames().slice(from).map((f) => [f.type, f['name']])).to.deep.equal([['CUSTOM', 'message_discarded']]);
+        expect(sink.frames().slice(from).map((f) => [f.type, f['name'], f['value']])).to.deep.equal([['CUSTOM', 'message_discarded', { reason: 'no_longer_accessible' }]]);
       });
 
       for (const audience of ['slack', 'external'] as const) {

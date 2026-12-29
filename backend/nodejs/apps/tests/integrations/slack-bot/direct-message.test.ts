@@ -192,6 +192,36 @@ describe('slack-bot: what a message asks, with earlier messages in its thread', 
         expect(count(all(), 'The saved answer.'), all()).to.equal(1)
       })
 
+    const step = [words('The budget is 5 million. '), frame('TOOL_CALL_START', { toolCallId: 't1', toolCallName: 'search' }), frame('TOOL_CALL_RESULT', { toolCallId: 't1' })].join('')
+    const lost = { redacted: true, reason: 'no_longer_accessible' }
+    for (const [how, frames, isGone] of [
+      ['its state says that a source was closed', [frame('STATE_DELTA', { delta: [{ op: 'add', path: '/answerHidden', value: lost }] })], true],
+      ['it is dropped as a source was closed', [frame('CUSTOM', { name: 'message_discarded', value: { reason: lost.reason } })], true],
+      ['a model call is tried again', [frame('CUSTOM', { name: 'message_discarded', value: { messageId: 'm1' } })], false],
+    ] as const)
+      it(`the text before a tool ${isGone ? 'goes from' : 'stays in'} the activity message where ${how}, then and at the end`, async () => {
+        const { backend, all, until, done } = thread(0)
+        backend.write(step)
+        await until(() => all().includes('5 million'))
+        backend.write([...frames, words('More words. ')].join(''))
+        await until(() => all().includes('More words.'))
+        if (isGone) await until(() => !all().includes('5 million'))
+        backend.end(finished)
+        await done
+        expect(all().includes('5 million'), all()).to.equal(!isGone)
+        expect(count(all(), 'The saved answer.'), all()).to.equal(1)
+      })
+
+    it('the text before a tool goes where only the saved answer says that it is hidden', async () => {
+      const { backend, all, until, done } = thread(0)
+      backend.write(step)
+      await until(() => all().includes('5 million'))
+      const hidden = { ...saved, content: 'You can no longer open a source of it.', answerHidden: lost }
+      backend.end(frame('RUN_FINISHED', { result: { conversation: { _id: 'c1', messages: [hidden] } } }))
+      await done
+      expect(all()).to.include('You can no longer open').and.to.not.include('5 million')
+    })
+
     for (const [refused, which] of [[1, 'one'], [2, 'every one']] as const)
       it(`is gone when the run ends, for an answer over several messages with ${which} refused`, async () => {
         const { backend, all, until, done, deletes } = thread(refused)
