@@ -26,6 +26,7 @@ from app.migrations.graph_to_pg.ports import (
     Stream,
     UnknownShape,
     refuse_rows_not_copied,
+    source_removal_left,
 )
 from app.services.graph_db.arango.arango_http_provider import (
     EDGE_COLLECTIONS,
@@ -104,6 +105,8 @@ class ArangoReader:
         if await self._c.collection_exists(DELETE_NOTES, raise_on_error=True) and await self.count(Stream(NODE, DELETE_NOTES)):
             # The notes hold the ids the delete stashed before deleting; a retry on PostgreSQL would not find the ones already gone.
             problems.append(Problem("connector_delete_running", "connector deletes are running or failed partway: finish or retry them, then copy"))
+        problems += source_removal_left(sum([await self.count(Stream(NODE, c)) for c in INGEST_COLLECTIONS
+                                             if await self._c.collection_exists(c, raise_on_error=True)]))
         edges = {s.coll for s in streams if s.kind == EDGE}
         links = CollectionNames.LINK_REFS.value
         if links in edges and (unkeyed := await self._aql(_UNKEYED_LINKS, {"@c": links, "kinds": LINK_REF_TYPES})):

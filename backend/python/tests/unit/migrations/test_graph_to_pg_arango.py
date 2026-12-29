@@ -54,7 +54,7 @@ async def test_the_notes_of_a_connector_delete_are_not_copied_and_refuse_a_copy_
     client.execute_aql.return_value = ["records", DELETE_NOTES]
     assert await arango.ArangoReader(client).streams() == [Stream(NODE, "records")]
 
-    client.collection_exists.return_value = True
+    client.collection_exists.side_effect = lambda name, **_: name == DELETE_NOTES
     for notes, problems in ((0, []), (2, ["connector_delete_running"])):
         client.execute_aql.side_effect = [["records", DELETE_NOTES], [0], [notes]]      # the collections, rows of another org, the notes
         assert [p.code for p in await arango.ArangoReader(client).preflight("org")] == problems

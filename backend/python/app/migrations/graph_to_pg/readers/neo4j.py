@@ -43,6 +43,7 @@ from app.migrations.graph_to_pg.ports import (
     Stream,
     UnknownShape,
     refuse_rows_not_copied,
+    source_removal_left,
 )
 from app.services.graph_db.arango.arango_http_provider import (
     EDGE_COLLECTIONS,
@@ -329,6 +330,7 @@ class Neo4jReader:
             # The handles hold the ids the delete stashed before deleting; a retry on PostgreSQL would not find the ones already gone.
             problems.append(Problem("connector_delete_running", f"{handles} connector deletes are running or failed partway: "
                                     "finish or retry them, then copy"))
+        problems += source_removal_left(sum([await self._one(f"MATCH (n:`{x}`) RETURN count(n)") for x in INGEST_LABELS]))
         for c in nodes:
             got = (await self._read(_NODE_CHECK.format(l=collection_to_label(c), i=_NODE_ID.get(c, "n.id")), org=org))[0]
             if got["bad_id"]:
