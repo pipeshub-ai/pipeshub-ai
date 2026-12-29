@@ -2104,9 +2104,9 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 raise Exception("Failed to connect to Neo4j")
 
             self.logger.info("Neo4j provider connected successfully")
-            timeout = getattr(self.client, "_transaction_timeout", 0)
-            log_event(self.logger, "graph.reaper.horizon", horizon_ms=self._reap_horizon_ms(),
-                      source="transaction_timeout" if isinstance(timeout, (int, float)) and timeout > 0 else "NEO4J_REAP_HORIZON_SECONDS")
+            horizon = self._reap_horizon_ms()
+            log_event(self.logger, "graph.reaper.horizon", horizon_ms=horizon,
+                      source="transaction_timeout" if horizon and horizon == self._transaction_limit_ms() else "NEO4J_REAP_HORIZON_SECONDS")
             return True
 
         except Exception as e:
@@ -23856,6 +23856,14 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         except Exception:
             raise
 
+    #: Seconds a reaper's mark waits, unless NEO4J_REAP_HORIZON_SECONDS names another wait (``_reap_horizon_ms``).
+    _REAP_HORIZON_SECONDS = 120.0
+    #: Added to every wait that ends with the last transaction open at the mark: a mark carries the clock of the process that set it, the sweep
+    #: its own, and how long a transaction lasts is the server's (``_reap_cutoff_ms``).
+    _REAP_CLOCK_SLACK_MS = 5_000
+    #: Seconds the question about open transactions may take, the wait for a second connection beside the caller's included.
+    _REAP_QUESTION_SECONDS = 5.0
+
     async def reap_stale_external_app_relations(
         self,
         connector_id: str,
@@ -23930,12 +23938,10 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             RETURN reaped_people, removed
             """
 
-            horizon = self._reap_horizon_ms()
             now = get_epoch_timestamp_in_ms()
             results = await self.client.execute_query(
                 query,
-                # no horizon (no transaction timeout configured): mark, never remove
-                parameters={"connector_id": connector_id, "now": now, "cutoff": now - horizon if horizon else -1,
+                parameters={"connector_id": connector_id, "now": now, "cutoff": await self._reap_cutoff_ms(now),
                             "hold_lock": self._REAPER_HOLDS_APP_LOCK},
                 txn_id=transaction,
             )
@@ -23960,16 +23966,42 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                                     op="reap_stale_external_app_relations", connector_id=connector_id)
             return 0
 
-    def _reap_horizon_ms(self) -> int:
-        """How old a reaper's mark must be before the edge is removed: the transaction timeout this provider opens its transactions with
-        (NEO4J_TRANSACTION_TIMEOUT), so no transaction open at the mark is still open. Without one, NEO4J_REAP_HORIZON_SECONDS (default 600):
-        the app's lock, not the horizon, keeps a grant open at the second pass, so the horizon is a grace, and never removing would keep a
-        stale membership opening the app's org-wide grants (design note of the external-collaborator reaper). 0 or less there: never remove."""
+    def _transaction_limit_ms(self) -> int:
+        """How long a transaction this provider opens can last (NEO4J_TRANSACTION_TIMEOUT); 0: no limit."""
         timeout = getattr(self.client, "_transaction_timeout", 0)
-        if isinstance(timeout, (int, float)) and timeout > 0:
-            return int(timeout * 1000)
-        seconds = env_seconds("NEO4J_REAP_HORIZON_SECONDS", 600.0)
+        return int(timeout * 1000) if isinstance(timeout, (int, float)) and timeout > 0 else 0
+
+    def _reap_horizon_ms(self) -> int:
+        """How old a reaper's mark must be at least before the edge is removed: NEO4J_REAP_HORIZON_SECONDS (default 120), but no longer than a
+        transaction can last. So a longer limit for one write does not keep a stale membership, which opens the app's org-wide grants, that much
+        longer. Without a limit the default is 600: the app's lock, not the horizon, keeps a grant open at the second pass, so the horizon is a
+        grace (design note of the external-collaborator reaper). 0 or less there: never remove."""
+        limit = self._transaction_limit_ms()
+        seconds = env_seconds("NEO4J_REAP_HORIZON_SECONDS", self._REAP_HORIZON_SECONDS if limit else 600.0)
+        if limit:
+            return min(limit, int((seconds if seconds > 0 else self._REAP_HORIZON_SECONDS) * 1000))
         return int(seconds * 1000) if seconds > 0 else 0
+
+    async def _reap_cutoff_ms(self, now: int) -> int:
+        """Up to when a mark may be swept; -1: none. No transaction open at the mark may still be open: one that writes its grant after the sweep
+        would commit it without the membership. Where a transaction can last longer than the horizon, the server says how old its oldest one is
+        (``now`` was read before that, and clocks may differ by ``_REAP_CLOCK_SLACK_MS``), asked beside the caller's transaction, which a refusal
+        would end. When it cannot say, or not in time because every connection is taken, a mark waits as long as a transaction can last. Without
+        a transaction timeout it is not asked, and the horizon alone is the grace."""
+        horizon, limit = self._reap_horizon_ms(), self._transaction_limit_ms()
+        if not horizon:
+            return -1
+        if limit > horizon:
+            try:
+                rows = await asyncio.wait_for(self.client.execute_query(
+                    "SHOW TRANSACTIONS YIELD elapsedTime, currentQuery WHERE NOT currentQuery STARTS WITH 'SHOW TRANSACTIONS' "
+                    "RETURN max(elapsedTime.milliseconds) AS oldest"), self._REAP_QUESTION_SECONDS)
+                horizon = min(limit, max(horizon, rows[0]["oldest"] or 0))
+            except Exception as e:
+                error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False, level=logging.WARNING,
+                                        op="_reap_cutoff_ms", step="open_transactions")
+                horizon = limit
+        return now - horizon - (self._REAP_CLOCK_SLACK_MS if limit else 0)
 
     async def check_connector_name_exists(
         self,
