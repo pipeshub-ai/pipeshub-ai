@@ -175,6 +175,23 @@ describe('slack-bot: what a message asks, with earlier messages in its thread', 
         expect(count(all(), says), all()).to.equal(1)
       })
 
+    for (const [reason, isGone] of [['no_longer_accessible', true], ['access_check_unavailable', false]] as const)
+      it(`${isGone ? 'goes' : 'stays'} while the run goes on, where its state says ${reason}`, async () => {
+        const { backend, all, until, done } = thread(0)
+        backend.write(words('First words. '))
+        await until(() => all().includes('First words.'))
+        backend.write(frame('STATE_DELTA', { delta: [{ op: 'add', path: '/answerHidden', value: { redacted: true, reason } }] }))
+        if (isGone) await until(() => !all().includes('First words.'))
+        else {
+          backend.write(words('And more. '))
+          await until(() => all().includes('And more.'))
+          expect(all()).to.include('First words.')
+        }
+        backend.end(finished)
+        await done
+        expect(count(all(), 'The saved answer.'), all()).to.equal(1)
+      })
+
     for (const [refused, which] of [[1, 'one'], [2, 'every one']] as const)
       it(`is gone when the run ends, for an answer over several messages with ${which} refused`, async () => {
         const { backend, all, until, done, deletes } = thread(refused)

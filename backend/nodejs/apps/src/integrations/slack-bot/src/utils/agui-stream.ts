@@ -257,6 +257,13 @@ class RootRunTracker {
   }
 }
 
+/** A source of the running answer was closed: what is shown of it goes. One that only can't be checked yet stays. */
+const takesBack = (op: AGUIJsonPatchOp): boolean =>
+  op.op === 'add' &&
+  op.path === '/answerHidden' &&
+  (op.value as { reason?: unknown } | null | undefined)?.reason ===
+    'no_longer_accessible';
+
 /**
  * One handler per backend stream. Translates AG-UI frames into Slack-oriented
  * callbacks (mirrors frontend `createAGUIEventHandler`, without parts UI).
@@ -279,6 +286,16 @@ export function createSlackAGUIEventHandler(
 
   const emitAnswer = (): void => {
     callbacks.onAnswerAccumulated?.(textBuffer);
+  };
+
+  /** The text posted so far goes, unless a child's run is the one that says so. */
+  const dropAnswer = (from: unknown): void => {
+    if (!runs.isRootRun(typeof from === 'string' ? from : undefined)) return;
+    textBuffer = '';
+    rawTextReceived = 0;
+    state = { ...state, normalizedAnswer: '', rawLength: 0 };
+    callbacks.onModelCallDiscarded?.();
+    emitAnswer();
   };
 
   const emitAskUserFromRaw = (raw: unknown, toolCallId?: string): void => {
@@ -457,6 +474,9 @@ export function createSlackAGUIEventHandler(
         if (textOps.length > 0) {
           state = applyStatePatch(state, textOps);
         }
+        if (textOps.some(takesBack)) {
+          dropAnswer(data?.runId);
+        }
         break;
       }
 
@@ -482,15 +502,7 @@ export function createSlackAGUIEventHandler(
           callbacks.onArtifact?.((value ?? {}) as SlackArtifactPayload);
         } else if (name === 'message_discarded') {
           // A model call failed mid-stream and may be retried: drop its text.
-          const runId =
-            typeof data?.runId === 'string' ? data.runId : undefined;
-          if (runs.isRootRun(runId)) {
-            textBuffer = '';
-            rawTextReceived = 0;
-            state = { ...state, normalizedAnswer: '', rawLength: 0 };
-            callbacks.onModelCallDiscarded?.();
-            emitAnswer();
-          }
+          dropAnswer(data?.runId);
         }
         break;
       }
