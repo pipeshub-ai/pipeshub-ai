@@ -30,6 +30,15 @@ _PAGE_EDGES = """/* pipeshub:graph_to_pg.page_edges */ SELECT e.from_coll, e.fro
     ORDER BY e.from_id, e.from_coll, e.to_id, e.to_coll, e.ekey LIMIT $8"""
 
 
+def refusal(row: Row) -> str | None:
+    """Why the schema of a node's collection refuses it, as ``import_nodes`` would; it names the field and the rule, never the value."""
+    try:
+        _VALIDATOR.validate_node(row.coll, row.doc)
+    except SchemaValidationError as e:
+        return str(e)
+    return None
+
+
 class PgGraphWriter:
     def __init__(self, provider: PostgresGraphProvider, org: str) -> None:
         self._p, self._org = provider, org

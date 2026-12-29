@@ -263,6 +263,18 @@ def test_every_label_the_copy_leaves_out_is_one_the_provider_still_writes() -> N
     assert [x for x in sorted(DERIVED_LABELS | NOT_GRAPH.keys()) if x not in text] == []
 
 
+def test_a_node_that_changed_its_label_keeps_no_field_its_new_collection_lacks() -> None:
+    """Relabelling a node keeps its old collection's fields, which PostgreSQL's schema of the new one refuses: node_row leaves them out."""
+    from pathlib import Path
+
+    from app.services.graph_db.neo4j import neo4j_provider
+    text = "".join(p.read_text() for p in Path(neo4j_provider.__file__).parent.glob("*.py"))
+    swaps = {(new, old) for new, old in re.findall(r"\bSET (?:\w+):(\w+)\s+REMOVE \w+:(\w+)", text) if new not in DERIVED_LABELS}
+    assert swaps == {("App", "RecordGroup")}
+    row = _reader().node("apps", {"id": "kb", "name": "Notes", "isInternal": False, "repoKey": "notes", "roleCarrier:FILE:OWNED_BY": True, "roleCarriersVersion": "v"})
+    assert row.doc == {"id": "kb", "name": "Notes"}
+
+
 def test_the_read_timeout_can_be_raised(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GRAPH_TO_PG_NEO4J_TX_TIMEOUT", "86400")
     assert _reader()._timeout == 86400.0
