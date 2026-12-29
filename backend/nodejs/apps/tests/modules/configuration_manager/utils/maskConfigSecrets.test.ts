@@ -233,6 +233,11 @@ describe('maskConfigSecrets', () => {
     })
   })
 
+  it('returns the GPU switch of an embedding model, so that editing the model shows it as saved', () => {
+    expect(strip({ provider: 'openAICompatible', configuration: { model: 'e', servedOnGpu: true, apiKey: 'k' } }).configuration)
+      .to.deep.equal({ model: 'e', servedOnGpu: true })
+  })
+
   describe('maskSmtpConfig', () => {
     it('should mask SMTP secret fields', () => {
       const result = maskSmtpConfig({ host: 'smtp.ex.com', port: 587, username: 'u', password: 'p', fromEmail: 'f' })

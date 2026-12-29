@@ -113,7 +113,9 @@ def _decorate_embeddings(
     # Inside the rate limit, so each call announced is one the provider served and its time excludes waiting for the limit.
     inner = announce_embeddings(inner, provider, model_name, config)
     configuration = config.get("configuration") or {}
-    if is_local_cpu_embedding_provider(provider, configuration.get("endpoint"), rate_limit_of(configuration)):
+    if is_local_cpu_embedding_provider(
+        provider, configuration.get("endpoint"), rate_limit_of(configuration), on_gpu=served_on_gpu(configuration)
+    ):
         # Local hardware is not a provider with a rate limit: nothing to charge and nothing to wait for.
         return decorate_embeddings(inner, provider, model_name, config)
     # Every remote client charges what it sends to its provider key (a pass-through while no limit is configured).
@@ -452,7 +454,7 @@ def _guard_clients(model: _SdkModel, sdk_clients: tuple[str, ...], endpoint: str
 
 
 def is_local_cpu_embedding_provider(
-    provider: str | None, endpoint: str | None = None, rate_limit: "RateLimits | None" = None
+    provider: str | None, endpoint: str | None = None, rate_limit: "RateLimits | None" = None, *, on_gpu: bool = False
 ) -> bool:
     """Whether *provider* embeds on hardware this deployment shares.
 
@@ -466,10 +468,11 @@ def is_local_cpu_embedding_provider(
 
     A ``rate_limit`` (the model's configured limits) means the admin treats the endpoint as a
     rate-limited provider, so a self-hostable provider with one is not local whatever its address.
+    ``on_gpu`` (``served_on_gpu``) is the admin saying the server is a fast one, with the same effect.
     """
     if provider is None or provider in LOCAL_CPU_EMBEDDING_PROVIDERS:
         return True
-    if rate_limit is not None:
+    if rate_limit is not None or on_gpu:
         return False
     return (
         provider in SELF_HOSTABLE_EMBEDDING_PROVIDERS
@@ -620,6 +623,11 @@ def _rate_limit_number(value: object) -> int:
     if not 1 <= value <= RATE_LIMIT_MAX:
         raise ValueError("out of range")
     return value
+
+
+def served_on_gpu(configuration: object) -> bool:
+    """Whether the admin marked the model's own server as one with a GPU."""
+    return isinstance(configuration, Mapping) and configuration.get("servedOnGpu") is True
 
 
 def rate_limit_of(configuration: object) -> RateLimits | None:
@@ -962,6 +970,8 @@ def _set_openai_client_limits_kwargs(
     provider: str | None = None,
     endpoint: str | None = None,
     rate_limit: "RateLimits | None" = None,
+    *,
+    on_gpu: bool = False,
 ) -> None:
     """Bound one HTTP attempt and disable the SDK's own retry loop.
 
@@ -976,7 +986,7 @@ def _set_openai_client_limits_kwargs(
     slower per request than hosted APIs, so they get the same generous timeout
     the local embedding server uses.
     """
-    if is_local_cpu_embedding_provider(provider, endpoint, rate_limit):
+    if is_local_cpu_embedding_provider(provider, endpoint, rate_limit, on_gpu=on_gpu):
         kwargs["timeout"] = EMBEDDING_SERVER_REQUEST_TIMEOUT_SECONDS
     else:
         kwargs["timeout"] = REMOTE_EMBEDDING_REQUEST_TIMEOUT_SECONDS
@@ -1404,7 +1414,7 @@ def _get_embedding_model_impl(
             check_embedding_ctx_length=_accepts_token_array_embedding_input(base_url),
         )
         _set_embedding_dimensions_kwarg(compat_kwargs, dimensions)
-        _set_openai_client_limits_kwargs(compat_kwargs, provider, base_url, rate_limit_of(configuration))
+        _set_openai_client_limits_kwargs(compat_kwargs, provider, base_url, rate_limit_of(configuration), on_gpu=served_on_gpu(configuration))
         return _guard_clients(OpenAIEmbeddings(**compat_kwargs), _OPENAI_RESOURCE_CLIENTS, configuration.get("endpoint"))
 
     elif provider == EmbeddingProvider.OPENROUTER.value:
@@ -1430,7 +1440,7 @@ def _get_embedding_model_impl(
             check_embedding_ctx_length=False,
         )
         _set_embedding_dimensions_kwarg(lms_emb_kwargs, dimensions)
-        _set_openai_client_limits_kwargs(lms_emb_kwargs, provider, configuration["endpoint"], rate_limit_of(configuration))
+        _set_openai_client_limits_kwargs(lms_emb_kwargs, provider, configuration["endpoint"], rate_limit_of(configuration), on_gpu=served_on_gpu(configuration))
         return _guard_clients(OpenAIEmbeddings(**lms_emb_kwargs), _OPENAI_RESOURCE_CLIENTS, configuration.get("endpoint"))
 
     elif provider == EmbeddingProvider.LITELLM_PROXY.value:
@@ -1443,7 +1453,7 @@ def _get_embedding_model_impl(
             check_embedding_ctx_length=False,
         )
         _set_embedding_dimensions_kwarg(llp_emb_kwargs, dimensions)
-        _set_openai_client_limits_kwargs(llp_emb_kwargs, provider, configuration["endpoint"], rate_limit_of(configuration))
+        _set_openai_client_limits_kwargs(llp_emb_kwargs, provider, configuration["endpoint"], rate_limit_of(configuration), on_gpu=served_on_gpu(configuration))
         return _guard_clients(OpenAIEmbeddings(**llp_emb_kwargs), _OPENAI_RESOURCE_CLIENTS, configuration.get("endpoint"))
 
     elif provider == EmbeddingProvider.TOGETHER.value:

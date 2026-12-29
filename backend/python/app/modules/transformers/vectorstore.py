@@ -199,6 +199,7 @@ from app.utils.aimodels import (
     embedding_client_key,
     is_local_cpu_embedding_provider,
     rate_limit_of,
+    served_on_gpu,
 )
 from app.utils.embedding_gate import BulkGate, GateFailFast
 from app.utils.embedding_retry import (
@@ -3399,7 +3400,8 @@ class VectorStore(Transformer):
 
         try:
             if isinstance(dense_embeddings, EmbeddingServerEmbeddings) or is_local_cpu_embedding_provider(
-                provider, (configuration or {}).get("endpoint"), rate_limit=rate_limit_of(configuration)
+                provider, (configuration or {}).get("endpoint"), rate_limit=rate_limit_of(configuration),
+                on_gpu=served_on_gpu(configuration),
             ):
                 # The local embedding server is not paid and keeps its own client retry: it does not pass the gateway.
                 embedding_size = len(await dense_embeddings.aembed_query("test"))
@@ -3727,9 +3729,10 @@ class VectorStore(Transformer):
     # ------------------------------------------------------------------
 
     def _is_local_cpu_embedding(self) -> bool:
+        configuration = (getattr(self, "_embedding_entry", None) or {}).get("configuration")
         return is_local_cpu_embedding_provider(
             self.embedding_provider, self.embedding_endpoint,
-            rate_limit=rate_limit_of((getattr(self, "_embedding_entry", None) or {}).get("configuration")),
+            rate_limit=rate_limit_of(configuration), on_gpu=served_on_gpu(configuration),
         )
 
     def _batches_by_tokens(self) -> bool:

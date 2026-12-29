@@ -367,14 +367,19 @@ def apply_limits(entry: Any, config_service: Any, reader: Any = None) -> None:  
 
 def is_local_entry(entry: Any) -> bool | None:  # noqa: ANN401
     """Whether ``entry`` is classified as a local CPU embedding client, given its own rate limit (a limit makes a self-hosted
-    server remote: it is paid for and paced like one). None for no entry."""
+    server remote: it is paid for and paced like one) and its GPU switch. None for no entry."""
     if not isinstance(entry, dict):
         return None
-    from app.utils.aimodels import is_local_cpu_embedding_provider, rate_limit_of
+    from app.utils.aimodels import (
+        is_local_cpu_embedding_provider,
+        rate_limit_of,
+        served_on_gpu,
+    )
 
     configuration = entry.get("configuration") or {}
     return is_local_cpu_embedding_provider(
         str(entry.get("provider") or ""), configuration.get("endpoint"), rate_limit=rate_limit_of(configuration),
+        on_gpu=served_on_gpu(configuration),
     )
 
 
