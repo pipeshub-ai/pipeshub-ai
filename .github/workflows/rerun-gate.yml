@@ -12,8 +12,8 @@ on:
         description: "'true' when the calling workflow should run"
         value: ${{ jobs.last-result.outputs.run }}
 
-permissions:
-  contents: read
+# The callers grant this workflow actions: read alone, and GitHub refuses to start one that asks for more.
+permissions: {}
 
 jobs:
   last-result:
