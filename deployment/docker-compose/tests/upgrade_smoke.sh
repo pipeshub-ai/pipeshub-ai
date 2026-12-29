@@ -256,7 +256,8 @@ wait_healthy "after upgrade"
 
 got="$(running_image || true)"
 case "$got" in
-  *"${TARGET_VERSION}") log "running image: $got" ;;
+  # install.sh pins what it pulled: repo:tag@sha256:...
+  *":${TARGET_VERSION}"|*":${TARGET_VERSION}@sha256:"*) log "running image: $got" ;;
   *) die "expected an image tagged ${TARGET_VERSION}, container is running ${got:-unknown}" ;;
 esac
 
