@@ -38,12 +38,13 @@ jobs:
   rerun-gate:
     permissions:
       actions: read
+      contents: read
     uses: ./.github/workflows/rerun-gate.yml
 
   upgrade:
     name: Version times across the previous release (${{ matrix.store }})
     needs: rerun-gate
-    if: needs.rerun-gate.outputs.run == 'true'
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"upgrade"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:

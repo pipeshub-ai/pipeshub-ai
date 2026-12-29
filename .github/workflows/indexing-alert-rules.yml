@@ -31,11 +31,12 @@ jobs:
   rerun-gate:
     permissions:
       actions: read
+      contents: read
     uses: ./.github/workflows/rerun-gate.yml
 
   alert-rules:
     needs: rerun-gate
-    if: needs.rerun-gate.outputs.run == 'true'
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"alert-rules"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

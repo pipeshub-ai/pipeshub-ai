@@ -41,11 +41,12 @@ jobs:
   rerun-gate:
     permissions:
       actions: read
+      contents: read
     uses: ./.github/workflows/rerun-gate.yml
 
   rate-bucket-pg:
     needs: rerun-gate
-    if: needs.rerun-gate.outputs.run == 'true'
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"rate-bucket-pg"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:

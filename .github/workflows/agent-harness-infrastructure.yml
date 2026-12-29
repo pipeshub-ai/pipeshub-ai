@@ -62,6 +62,7 @@ jobs:
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:harness"]'), github.event.label.name)))
     permissions:
       actions: read
+      contents: read
     uses: ./.github/workflows/rerun-gate.yml
 
   mongodb-replica-set:
@@ -71,7 +72,7 @@ jobs:
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:harness"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:harness')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:harness"]'), github.event.label.name)))) &&
-      needs.rerun-gate.outputs.run == 'true'
+      !contains(needs.rerun-gate.outputs.passed, '"mongodb-replica-set"')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -110,7 +111,7 @@ jobs:
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:harness"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:harness')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:harness"]'), github.event.label.name)))) &&
-      needs.rerun-gate.outputs.run == 'true'
+      !contains(needs.rerun-gate.outputs.passed, '"journal-failover"')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -141,7 +142,7 @@ jobs:
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:harness"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:harness')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:harness"]'), github.event.label.name)))) &&
-      needs.rerun-gate.outputs.run == 'true'
+      !contains(needs.rerun-gate.outputs.passed, '"mongodb-replica-set-default"')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -160,7 +161,7 @@ jobs:
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:harness"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:harness')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:harness"]'), github.event.label.name)))) &&
-      needs.rerun-gate.outputs.run == 'true'
+      !contains(needs.rerun-gate.outputs.passed, '"sandbox-contract"')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -226,5 +227,5 @@ jobs:
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:harness"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:harness')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:harness"]'), github.event.label.name)))) &&
-      needs.rerun-gate.outputs.run == 'true'
+      !contains(needs.rerun-gate.outputs.passed, '"harness-docker-lane"')
     uses: ./.github/workflows/harness-security-gate.yml

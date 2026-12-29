@@ -70,11 +70,12 @@ jobs:
   rerun-gate:
     permissions:
       actions: read
+      contents: read
     uses: ./.github/workflows/rerun-gate.yml
 
   vocabulary:
     needs: rerun-gate
-    if: needs.rerun-gate.outputs.run == 'true'
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"vocabulary"') }}
     # The closed-text rule over the graph store modules, proved against every caller in the application (about a minute). It runs here, on
     # pull requests that touch the graph store or the checker, and nightly; the unit tier runs the checker's fast probes.
     runs-on: ubuntu-latest
@@ -105,7 +106,7 @@ jobs:
 
   settings:
     needs: rerun-gate
-    if: needs.rerun-gate.outputs.run == 'true'
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"settings"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -119,7 +120,7 @@ jobs:
 
   oom-control:
     needs: rerun-gate
-    if: needs.rerun-gate.outputs.run == 'true'
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"oom-control"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -135,7 +136,7 @@ jobs:
 
   enumeration:
     needs: rerun-gate
-    if: needs.rerun-gate.outputs.run == 'true'
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"enumeration"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -179,7 +180,7 @@ jobs:
 
   native-cpus:
     needs: rerun-gate
-    if: needs.rerun-gate.outputs.run == 'true'
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"native-cpus"') }}
     # the JVM's native memory stays within the reserve the wrapper budgets at 4, 32, 96 and 128 CPUs.
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -204,7 +205,7 @@ jobs:
 
   lmin-suite:
     needs: rerun-gate
-    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.rerun-gate.outputs.run == 'true'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !contains(needs.rerun-gate.outputs.passed, '"lmin-suite"')
     runs-on: ubuntu-latest
     timeout-minutes: 330
     strategy:

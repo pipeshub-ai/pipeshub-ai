@@ -30,12 +30,13 @@ jobs:
   rerun-gate:
     permissions:
       actions: read
+      contents: read
     uses: ./.github/workflows/rerun-gate.yml
 
   security-gate:
     name: security-gate
     needs: rerun-gate
-    if: needs.rerun-gate.outputs.run == 'true'
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"security-gate"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

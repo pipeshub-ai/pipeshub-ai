@@ -418,13 +418,13 @@ On a pull request from a fork a label does not start the full integration suite,
 secrets: it still runs only the helper tests, and a maintainer runs the suite on the reviewed commit with
 *Run workflow* on `integration-tests.yml`, as described above.
 
-**A new commit runs only the workflows that failed.** On a push to an open pull request, a workflow that passed on the
-last commit it ran on is skipped; one that failed, was cancelled or has not run yet runs. The first job of every
-workflow (`rerun-gate`, `.github/workflows/rerun-gate.yml`) decides, and `scripts/test_rerun_gate.py` fails for a new
-workflow without it. A skipped check there means "passed on an earlier commit", not that this commit was tested: a push
-can break something that passed before. To run a skipped workflow on the latest commit, open its run for that
-commit (the skipped check on the pull request links to it) and use *Re-run all jobs*. Re-running an older run tests the
-older commit again.
+**A new commit runs only the jobs that failed.** On a push to an open pull request, a job that already passed on it is
+skipped; one that failed, was cancelled, has not finished or has not run yet runs. A matrix job runs again with all its
+shards, and a job that passed runs again when one that failed needs its outputs or files. The first job of every workflow
+(`rerun-gate`, `.github/workflows/rerun-gate.yml`) decides, and `scripts/test_rerun_gate.py` fails for a new job that does
+not ask it. A skipped check there means "passed on an earlier commit", not that this commit was tested: a push can break
+something that passed before. To run a workflow in full on the latest commit, open its run for that commit (a skipped
+check on the pull request links to it) and use *Re-run all jobs*. Re-running an older run tests the older commit again.
 
 **Which checks gate a merge.** The checks listed in `.github/required-checks.txt` (job check names, as branch
 protection matches them) gate a merge: they run on every pull request with no label and no path filter. The heavy `ci:` suites are advisory on a pull request, so

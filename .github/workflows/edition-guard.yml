@@ -28,12 +28,13 @@ jobs:
   rerun-gate:
     permissions:
       actions: read
+      contents: read
     uses: ./.github/workflows/rerun-gate.yml
 
   edition-guard:
     name: Edition guard
     needs: rerun-gate
-    if: needs.rerun-gate.outputs.run == 'true'
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"edition-guard"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

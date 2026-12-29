@@ -98,6 +98,7 @@ jobs:
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
     permissions:
       actions: read
+      contents: read
     uses: ./.github/workflows/rerun-gate.yml
 
   provider:
@@ -107,7 +108,7 @@ jobs:
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
-      needs.rerun-gate.outputs.run == 'true'
+      !contains(needs.rerun-gate.outputs.passed, '"provider"')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:

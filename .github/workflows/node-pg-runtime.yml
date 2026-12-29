@@ -39,6 +39,7 @@ jobs:
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
     permissions:
       actions: read
+      contents: read
     uses: ./.github/workflows/rerun-gate.yml
 
   pg-runtime:
@@ -48,7 +49,7 @@ jobs:
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
-      needs.rerun-gate.outputs.run == 'true'
+      !contains(needs.rerun-gate.outputs.passed, '"pg-runtime"')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout

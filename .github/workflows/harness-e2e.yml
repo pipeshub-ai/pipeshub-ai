@@ -70,6 +70,7 @@ jobs:
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:harness"]'), github.event.label.name)))
     permissions:
       actions: read
+      contents: read
     uses: ./.github/workflows/rerun-gate.yml
 
   e2e:
@@ -82,7 +83,7 @@ jobs:
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:harness"]'), github.event.label.name)))) &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       && github.event.schedule != '0 2 * * 6' && github.event.inputs.lane != 'matrix'
-      && needs.rerun-gate.outputs.run == 'true'
+      && !contains(needs.rerun-gate.outputs.passed, '"e2e"')
     runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=100gb
     timeout-minutes: ${{ matrix.lane == 'harness' && 45 || 120 }}
     strategy:
@@ -197,7 +198,7 @@ jobs:
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:harness')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:harness"]'), github.event.label.name)))) &&
       (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (github.event.inputs.lane == 'matrix' || github.event.inputs.lane == 'all')))
-      && needs.rerun-gate.outputs.run == 'true'
+      && !contains(needs.rerun-gate.outputs.passed, '"es-matrix"')
     runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=100gb
     timeout-minutes: ${{ github.event.schedule == '0 2 * * 6' && 360 || 120 }}
     env:

@@ -64,12 +64,13 @@ jobs:
   rerun-gate:
     permissions:
       actions: read
+      contents: read
     uses: ./.github/workflows/rerun-gate.yml
 
   check:
     name: Lint and validate every configuration
     needs: rerun-gate
-    if: needs.rerun-gate.outputs.run == 'true'
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"check"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -119,7 +120,7 @@ jobs:
     # presets (network policy ports) run here too.
     name: Render the disruption budget and presets on Helm 3.18.0
     needs: rerun-gate
-    if: needs.rerun-gate.outputs.run == 'true'
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"helm-3-18"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -152,11 +153,12 @@ jobs:
   install:
     name: Install on kind (${{ matrix.variant }})
     if: >-
-      github.event_name != 'pull_request' ||
-      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)) ||
-      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e')) &&
-       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)))
-    needs: check
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"install"')
+    needs: [rerun-gate, check]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:

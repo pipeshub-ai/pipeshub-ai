@@ -46,6 +46,7 @@ jobs:
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:security"]'), github.event.label.name)))
     permissions:
       actions: read
+      contents: read
     uses: ./.github/workflows/rerun-gate.yml
 
   # Which of the jobs below this pull request's changes can affect
@@ -66,7 +67,7 @@ jobs:
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:security"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:security')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:security"]'), github.event.label.name)))) &&
-      needs.rerun-gate.outputs.run == 'true'
+      !contains(needs.rerun-gate.outputs.passed, '"changes"')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -86,7 +87,7 @@ jobs:
 
   analyze:
     name: Analyze (${{ matrix.language }})
-    needs: changes
+    needs: [rerun-gate, changes]
     # Pushes to main: while one analysis of a language runs, GitHub keeps only the newest push waiting and drops the
     # ones between. main merges faster than an analysis finishes, and each covers the whole tree, so the newest one
     # reports everything the dropped ones would have. An analysis in progress always finishes. Any other event has a
@@ -99,7 +100,8 @@ jobs:
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:security"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:security')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:security"]'), github.event.label.name)))) &&
-      needs.changes.outputs.codeql_languages != '[]'
+      needs.changes.outputs.codeql_languages != '[]' &&
+      !contains(needs.rerun-gate.outputs.passed, '"analyze"')
     # Runner size impacts CodeQL analysis time. To learn more, please see:
     #   - https://gh.io/recommended-hardware-resources-for-running-codeql
     #   - https://gh.io/supported-runners-and-hardware-resources

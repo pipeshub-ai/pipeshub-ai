@@ -1,19 +1,23 @@
 name: Rerun gate
 
-# The first job of every workflow that a pull request runs. On a new commit it answers run=false when the workflow passed on
-# the last commit of the pull request it has a result for, and the workflow's other jobs are skipped. Every other event,
-# a re-run from the Actions tab, and any trouble reading the earlier runs answer run=true.
-# scripts/test_rerun_gate.py checks that every such workflow asks it.
+# The first job of every workflow that a pull request runs. On a new commit it names the jobs of that workflow that already
+# passed on the pull request (scripts/rerun_gate.py), and each of them is skipped. For any other event, a re-run from the
+# Actions tab, and any trouble reading the earlier runs it names none, so every job runs.
+# scripts/test_rerun_gate.py checks that every job asks it.
 
 on:
   workflow_call:
     outputs:
-      run:
-        description: "'true' when the calling workflow should run"
-        value: ${{ jobs.last-result.outputs.run }}
+      passed:
+        description: 'The ids of the jobs to skip, each in double quotes'
+        value: ${{ jobs.last-result.outputs.passed }}
 
-# The callers grant this workflow actions: read alone, and GitHub refuses to start one that asks for more.
+# The callers grant these two alone, and GitHub refuses to start a called workflow that asks for more.
 permissions: {}
+
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
   last-result:
@@ -21,40 +25,33 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: read
+      contents: read
     outputs:
-      # No answer (the step failed or timed out) is run=true: an empty one would skip the caller's jobs.
-      run: ${{ steps.decide.outputs.run || 'true' }}
+      passed: ${{ steps.decide.outputs.passed }}
     steps:
-      - name: Read the workflow's last result on this pull request
-        id: decide
+      - if: github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.run_attempt == 1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         continue-on-error: true
-        timeout-minutes: 3
+        timeout-minutes: 2
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/workflows
+            scripts
+      # A failed gate would skip every job behind it, so trouble here only means that none is named.
+      - if: github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.run_attempt == 1
+        id: decide
+        name: Read the jobs' last results on this pull request
+        continue-on-error: true
+        timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
-          ACTION: ${{ github.event.action }}
           BRANCH: ${{ github.event.pull_request.head.ref }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           CREATED_AT: ${{ github.event.pull_request.created_at }}
         run: |
-          set -euo pipefail
-          answer() { echo "run=$1" >> "$GITHUB_OUTPUT"; echo "$2" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
-          if [ "$EVENT" != pull_request ] || [ "$ACTION" != synchronize ]; then
-            answer true "Runs: not a new commit on a pull request."
-          elif [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then
-            answer true "Runs: started again by hand."
-          fi
-          # The runs of the newest earlier commit that has any. Skipped runs say nothing; one that failed, was
-          # cancelled or has not finished is not a pass. The branch name alone may also be another repository's.
-          passed='[.workflow_runs[] | select((.id | tostring) != env.GITHUB_RUN_ID and .conclusion != "skipped"
-              and .head_repository.full_name == env.HEAD_REPO)]
-            | .[0].head_sha as $sha | map(select(.head_sha == $sha))
-            | if length > 0 and all(.[]; .conclusion == "success") then $sha else empty end'
-          if ! workflow="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .workflow_id)" \
-            || ! sha="$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" -f event=pull_request \
-              -f branch="$BRANCH" -f created=">=$CREATED_AT" -F per_page=100 --jq "$passed")"; then
-            echo "::warning::The earlier runs could not be read."
-            answer true "Runs: the earlier runs could not be read."
-          fi
-          [ -z "$sha" ] || answer false "Skipped: it passed on ${sha:0:10}. Re-run all jobs to run it on this commit."
-          answer true "Runs: it has not passed on the last commit it ran on."
+          file="${GITHUB_WORKFLOW_REF%%@*}"
+          yq -o=json . ".github/workflows/${file##*/}" | python3 scripts/rerun_gate.py "${file##*/}" >> "$GITHUB_OUTPUT"
+      # The next commit's gate reads this step's name: a job skipped here has no result of its own on this commit.
+      - name: 'Already passed: ${{ steps.decide.outputs.passed }}'
+        run: 'true'

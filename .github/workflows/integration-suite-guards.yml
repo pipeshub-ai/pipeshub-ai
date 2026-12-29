@@ -40,12 +40,13 @@ jobs:
   rerun-gate:
     permissions:
       actions: read
+      contents: read
     uses: ./.github/workflows/rerun-gate.yml
 
   integration-suite-guards:
     name: integration-suite-guards
     needs: rerun-gate
-    if: needs.rerun-gate.outputs.run == 'true'
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"integration-suite-guards"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
 

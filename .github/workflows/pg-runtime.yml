@@ -339,6 +339,7 @@ jobs:
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
     permissions:
       actions: read
+      contents: read
     uses: ./.github/workflows/rerun-gate.yml
 
   python:
@@ -348,7 +349,7 @@ jobs:
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
-      needs.rerun-gate.outputs.run == 'true'
+      !contains(needs.rerun-gate.outputs.passed, '"python"')
     runs-on: ubuntu-latest
     # One limit for every shard: the plan (scripts/pg_runtime_shards.py) keeps each shard's predicted test time under its budget, and a
     # shard that cannot be kept under it is a plan to fix, not a job to give more time.
@@ -613,7 +614,7 @@ jobs:
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
-      needs.rerun-gate.outputs.run == 'true'
+      !contains(needs.rerun-gate.outputs.passed, '"source-accounts"')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -697,7 +698,7 @@ jobs:
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
-      needs.rerun-gate.outputs.run == 'true'
+      !contains(needs.rerun-gate.outputs.passed, '"shards"')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -724,13 +725,14 @@ jobs:
   # Each shard's measured time against the budget, at the committed runner speed: a case with no committed time that is slow, or times that
   # went stale, show here before a shard reaches its job's limit. It also writes the refreshed per-test times (see pg_runtime_shards.py).
   shard-times:
-    needs: python
+    needs: [rerun-gate, python]
     if: >-
       (github.event_name != 'pull_request' ||
       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
-      !cancelled() && needs.python.result != 'skipped'
+      !cancelled() && needs.python.result != 'skipped' &&
+      !contains(needs.rerun-gate.outputs.passed, '"shard-times"')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -771,7 +773,7 @@ jobs:
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
-      needs.rerun-gate.outputs.run == 'true'
+      !contains(needs.rerun-gate.outputs.passed, '"faults"')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -854,7 +856,7 @@ jobs:
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
-      needs.rerun-gate.outputs.run == 'true'
+      !contains(needs.rerun-gate.outputs.passed, '"resume-faults"')
     runs-on: ubuntu-latest
     timeout-minutes: ${{ github.event_name == 'pull_request' && 30 || 60 }}
     strategy:
@@ -919,7 +921,7 @@ jobs:
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
-      needs.rerun-gate.outputs.run == 'true'
+      !contains(needs.rerun-gate.outputs.passed, '"node"')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:

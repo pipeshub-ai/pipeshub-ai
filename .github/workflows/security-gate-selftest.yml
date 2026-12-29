@@ -31,12 +31,13 @@ jobs:
   rerun-gate:
     permissions:
       actions: read
+      contents: read
     uses: ./.github/workflows/rerun-gate.yml
 
   selftest:
     name: security-gate-selftest
     needs: rerun-gate
-    if: needs.rerun-gate.outputs.run == 'true'
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"selftest"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

@@ -32,11 +32,12 @@ jobs:
   rerun-gate:
     permissions:
       actions: read
+      contents: read
     uses: ./.github/workflows/rerun-gate.yml
 
   node-boundary:
     needs: rerun-gate
-    if: needs.rerun-gate.outputs.run == 'true'
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"node-boundary"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -57,7 +58,7 @@ jobs:
 
   python-boundary:
     needs: rerun-gate
-    if: needs.rerun-gate.outputs.run == 'true'
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"python-boundary"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
