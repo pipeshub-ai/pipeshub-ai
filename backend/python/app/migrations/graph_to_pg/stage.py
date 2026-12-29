@@ -136,9 +136,10 @@ class GraphStage:
                                             "run fill-source while the source still takes writes, then copy"))
             if nodes:
                 problems += await self._refused_nodes()
-        red = [p for p in problems if not p.keys or p.more or not set(p.keys) <= accept]
+        red = [p for p in problems if not p.keys or p.more or not all(oracle.covered(k, accept) for k in p.keys)]
         report = {"ok": not red, "org": org,
-                  "problems": [{"code": p.code, "detail": p.detail, "keys": _as_entries(list(p.keys[:KEYS_SHOWN])), "accepted": p not in red} for p in problems]}
+                  "problems": [{"code": p.code, "detail": p.detail if all(map(oracle.acceptable, p.keys)) else f"{p.detail}; {oracle.INSTEAD}",
+                                "keys": _as_entries(list(p.keys[:KEYS_SHOWN])), "accepted": p not in red} for p in problems]}
         return (OK if not red else RED), report, org
 
     async def fill_source(self) -> tuple[int, dict[str, Any]]:
@@ -224,7 +225,8 @@ class GraphStage:
         return (OK if not unaccepted else RED), {
             "ok": not unaccepted, "org": org, "rows": sum(s["rows"] for s in progress["streams"].values()), "refused": progress["refused_count"],
             "unaccepted": unaccepted, "refused_rows": [
-                {"row": i, "diff": "missing", "digest": d, "refused_because": why[0] if why else None} for i, d, *why in progress["refused"]]}
+                {"row": i, "diff": "missing", "digest": d, "refused_because": why[0] if why else None,
+                 **({} if oracle.acceptable((i, "missing", d)) else {"instead": oracle.INSTEAD})} for i, d, *why in progress["refused"]]}
 
     async def _reservoir(self, pg: PgGraphReader, coll: str, k: int, rng: random.Random) -> list[Row]:
         """``k`` rows of a collection drawn uniformly at random (one pass, ``k`` rows held)."""

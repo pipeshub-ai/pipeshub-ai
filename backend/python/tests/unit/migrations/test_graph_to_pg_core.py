@@ -6,6 +6,7 @@ import inspect
 import json
 import logging
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
 import pytest
@@ -42,6 +43,9 @@ from app.migrations.graph_to_pg.stage import (
     Stores,
 )
 from app.services.graph_db.postgres.graph_import import _bad_text
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def test_a_node_is_kept_as_the_provider_stores_it() -> None:
@@ -84,29 +88,36 @@ async def test_an_edge_postgresql_cannot_store_is_refused_alone(bad: dict) -> No
     assert [e["to_id"] for e in edges] == ["b"]      # the rest of the page is written
 
 
-@pytest.mark.parametrize(("coll", "accepted"), [("mentionsEntity", True), ("isOfType", True), ("permission", False), ("belongsTo", False), ("inheritPermissions", False),
-                                                ("nodeRelations", False), ("authenticatedAs", False)])
-@pytest.mark.parametrize("to", ["records/b", "records/\ud800"])
-async def test_a_refused_edge_counts_as_a_refused_node_and_one_the_access_check_reads_is_never_accepted(
-        coll: str, accepted: bool, to: str, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("kind", "coll", "accepted"), [
+    (EDGE, "mentionsEntity", True), (EDGE, "isOfType", True), (NODE, "records", True), (NODE, "topics", True),
+    *((EDGE, c, False) for c in ("authenticatedAs", "belongsTo", "inheritPermissions", "nodeRelations", "permission")),
+    *((NODE, c, False) for c in ("groups", "recordGroups", "roles", "sourceAccounts", "teams"))])
+@pytest.mark.parametrize("key", ["b", "\ud800"])
+async def test_a_refused_row_counts_and_one_the_access_check_reads_is_never_accepted(
+        kind: str, coll: str, accepted: bool, key: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     stage, jobs = _stage(1, 1, monkeypatch)
-    edge = edge_row(coll, {"_from": "records/a", "_to": to, "v": "\x00"})
-    stream = Stream(EDGE, coll)
+    row = edge_row(coll, {"_from": "records/a", "_to": f"records/{key}", "v": "\x00"}) if kind == EDGE else node_row(coll, {"_key": key, "v": "\x00"})
+    stream = Stream(kind, coll)
     jobs._written.add(stream.name)
-    monkeypatch.setattr(stage.s.reader, "page", AsyncMock(return_value=Page([edge], None)))
+    monkeypatch.setattr(stage.s.reader, "page", AsyncMock(return_value=Page([row], None)))
     monkeypatch.setattr(stage.s.reader, "streams", AsyncMock(return_value=[stream]))
     monkeypatch.setattr(stage.s.reader, "count", AsyncMock(return_value=1))
-    monkeypatch.setattr(stage_mod.PgGraphWriter, "write", AsyncMock(return_value=[(edge.ident, "no")]))
+    monkeypatch.setattr(stage_mod.PgGraphWriter, "write", AsyncMock(return_value=[(row.ident, "no")]))
     code, report = await stage.bulk()
     assert (code, report["ok"], report["refused"], report["unaccepted"]) == (3, False, 1, 1)
-    accept = frozenset((e["row"], e["diff"], e["digest"]) for e in report["refused_rows"])
+    assert ("instead" in report["refused_rows"][0]) is not accepted
+    (tmp_path / "a.json").write_text(json.dumps(report["refused_rows"]))
+    accept = read_accept(str(tmp_path / "a.json"))
     code, report = await stage.bulk(accept=accept)
     assert (code, report["unaccepted"]) == ((0, 0) if accepted else (3, 1))
     pg = SimpleNamespace(census=AsyncMock(return_value={}))
     assert not (await verify(stage.s.reader, pg))["ok"]
     report = await verify(stage.s.reader, pg, accept=accept)
     assert report["ok"] is accepted and report["unexplained"] == (0 if accepted else 1)
-    assert [(d["diff"], d["accepted"]) for d in report["diffs"]] == [("missing", accepted)]
+    assert [(d["diff"], d["accepted"], "instead" in d) for d in report["diffs"]] == [("missing", accepted, not accepted)]
+    if kind == NODE:
+        code, report, _ = await stage.preflight(accept, nodes=True)
+        assert (code, [("cannot be accepted" in p["detail"], p["accepted"]) for p in report["problems"]]) == (0 if accepted else 3, [(not accepted, accepted)])
 
 
 def test_an_edge_takes_the_key_the_postgres_writer_gives_it() -> None:

@@ -28,9 +28,9 @@ runs at a time under a session lock, and a pooled connection is refused.
 ``fill-source`` runs the source's own backfill of fields one collection keeps in step with another; run it while the source still takes
 writes, when preflight reports ``derived_fields_pending``. ``bulk --offline`` needs the source in read-only mode first, and ``verify``
 checks it still is and has not restarted. ``--accept FILE`` is a JSON list of entries a report printed (``{"row", "diff", "digest"}``),
-each a difference reviewed (a ``refused_because`` beside them is ignored) and accepted as not copied exactly; an entry covers that difference at that digest only.
-A missing edge the access check reads (``authenticatedAs``, ``belongsTo``, ``inheritPermissions``, ``nodeRelations``, ``permission``) is never
-accepted: correct it in the source, then reset and copy again. ``reset --yes`` ends
+each a difference reviewed (``refused_because`` and ``instead`` beside them are ignored) and accepted as not copied exactly; an entry covers that difference at that digest only.
+A missing row the access check reads is never accepted (an edge of ``authenticatedAs``, ``belongsTo``, ``inheritPermissions``, ``nodeRelations`` or
+``permission``; a node of ``groups``, ``recordGroups``, ``roles``, ``sourceAccounts`` or ``teams``): the report's ``instead`` says what to do. ``reset --yes`` ends
 the copy's job and keeps what it wrote; ``reset --wipe-target`` also deletes every row of the org in the PostgreSQL graph, which the copy
 started empty: use it before the services run on PostgreSQL, since it deletes what they wrote there too.
 
@@ -108,7 +108,7 @@ def read_accept(path: str | None) -> frozenset[tuple[str, str, str]]:
     with open(path, encoding="utf-8") as f:
         rows = json.load(f)
     keys = ("row", "diff", "digest")
-    if not isinstance(rows, list) or not all(isinstance(r, dict) and r.keys() - {"refused_because"} == set(keys) and all(isinstance(r[k], str) for k in keys) for r in rows):
+    if not isinstance(rows, list) or not all(isinstance(r, dict) and r.keys() - {"refused_because", "instead"} == set(keys) and all(isinstance(r[k], str) for k in keys) for r in rows):
         raise Usage('--accept takes a JSON list of {"row", "diff", "digest"} entries, as a report prints them')
     return frozenset(tuple(r[k] for k in keys) for r in rows)
 
