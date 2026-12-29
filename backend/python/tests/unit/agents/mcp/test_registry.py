@@ -85,6 +85,7 @@ class TestMCPRegistry:
         assert "linear" in type_ids
         assert "notion" in type_ids
         assert "todoist" in type_ids
+        assert "supabase" in type_ids
         assert "monday" in type_ids
         assert "airtable" in type_ids
         assert "slack" in type_ids
@@ -539,6 +540,17 @@ class TestMCPRegistry:
             match.template.type_id == "todoist" and match.capability == "Find tasks"
             for match in matches
         )
+
+    def test_supabase_uses_official_hosted_oauth_server(self) -> None:
+        registry = MCPRegistry()
+        registry.auto_discover_templates()
+        template = registry.get_template("supabase")
+
+        assert template is not None
+        assert template.transport == MCPTransport.STREAMABLE_HTTP
+        assert template.supported_auth_modes == [MCPAuthMode.OAUTH]
+        assert template.default_url == "https://mcp.supabase.com/mcp"
+        assert template.supports_dcr is True
 
     def test_auto_discover_templates_are_well_formed(self) -> None:
         """Every registered template must carry the fields its own transport/auth mode
