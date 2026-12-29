@@ -20,6 +20,7 @@ import pytest
 
 from app.config.constants.arangodb import EventTypes
 from app.connectors.services import trash_purge as purge_module
+from app.connectors.services.owed_files import OWED_DIRECTORY
 from app.connectors.services.trash_purge import (
     OUTBOX_DIRECTORY,
     STATE_KEY,
@@ -746,11 +747,15 @@ class TestPageFailures:
         [entry] = kv.outbox().values()
         assert list(entry["items"]) == ["a"]
         assert entry["items"]["a"]["documentIds"] == [DOC_A]
+        assert await kv.list_keys_in_directory(OWED_DIRECTORY) == [], "the outbox holds them; a second list would grow each tick"
 
         broker.accept = True
         assert await _purger(graph, kv, broker).tick() == Outcome.FINISHED
         assert broker.deleted() == ["a"]
         assert kv.outbox() == {}
+        # From here the broker could lose or refuse the message, so the files are on the list until they are gone.
+        [key] = await kv.list_keys_in_directory(OWED_DIRECTORY)
+        assert kv.values[key]["payload"]["documentIds"] == [DOC_A]
 
     async def test_a_delete_event_is_sent_only_after_its_row_is_gone(self, clean_env) -> None:
         """The deleteRecord handler skips the id-keyed cleanup of an id that reads live (a record pushed again under

@@ -1528,6 +1528,8 @@ _KEYSET_PARTIAL_SEEKS: dict[tuple[str, tuple[str, ...]], tuple[str, str, tuple[s
     # No index holds these two statuses with the connector: the connector's records are read in id order and the status is checked on them.
     ("Record", ("connectorId", "parsingStatus", "orgId")): (_CONNECTOR_KEY_INDEX, _KEYSET_CONNECTOR_PAGE_HINT, ("connectorId",)),
     ("Record", ("connectorId", "extractionStatus", "orgId")): (_CONNECTOR_KEY_INDEX, _KEYSET_CONNECTOR_PAGE_HINT, ("connectorId",)),
+    # Nor the record type: a connector's records of one type, walked once.
+    ("Record", ("connectorId", "recordType")): (_CONNECTOR_KEY_INDEX, _KEYSET_CONNECTOR_PAGE_HINT, ("connectorId",)),
     # The code symbols of one repository, which a code edge build walks. This index holds every filter; it is listed here because the read must
     # answer. Left alone the planner took, by its statistics of the day, the unique index on id: each page then read every symbol of the store
     # from the cursor on.

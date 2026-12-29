@@ -63,6 +63,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
   # The compose file of the harness (tests/integration/graph_permissions/docker-compose.yml) publishes the same
   # ports; the suite refuses the conventional 7687, 7474 and 8529 because it wipes what it connects to.
   KH_PERM_NEO4J_URI: bolt://localhost:7688
@@ -143,7 +146,7 @@ jobs:
         # report. Shards 2 and 7 run their folder minus what the others name, so a new test file runs there.
         # scripts/test_permission_conformance_shards.py checks that every case runs exactly once; each shard checks its run against its
         # own collection, so no count is written here.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]
         include:
           # The graph-permissions suite ran in no workflow before; it includes the tests that a connector list never shows another
           # organization's connectors. Two of its slowest files run here, about half of it.
@@ -163,6 +166,13 @@ jobs:
               --ignore=tests/integration/graph_permissions/connectors/test_drive_returned_files.py
               --ignore=tests/integration/graph_permissions/connectors/test_drive_unconfirmed_folder.py
               --ignore=tests/integration/graph_permissions/connectors/test_foreign_drive_simulated_sync.py
+              --ignore=tests/integration/graph_permissions/connectors/test_drive_reindex_beside_sync.py
+              --ignore=tests/integration/graph_permissions/connectors/test_record_parent_twins.py
+              --ignore=tests/integration/graph_permissions/connectors/test_box_walk_write_path.py
+              --ignore=tests/integration/graph_permissions/connectors/test_drive_limited_item_beside_sync.py
+              --ignore=tests/integration/graph_permissions/connectors/test_record_depth_twins.py
+              --ignore=tests/integration/graph_permissions/connectors/test_address_hand_over_write_path.py
+              --ignore=tests/integration/graph_permissions/connectors/test_box_events_write_path.py
             pytest_args: --timeout=300
             allow: >-
               test_hierarchy_backfill::test_an_edge_from_a_removed_document_is_no_parent[neo4j]
@@ -316,6 +326,18 @@ jobs:
           - shard: 23
             suite: tests.integration.graph_permissions
             tests: tests/integration/graph_permissions/connectors/test_foreign_drive_simulated_sync.py
+            pytest_args: --timeout=300
+          # Out of shard 2 again, which took up to 50 minutes and once passed 60: its slowest connector files, about 17 of 39 minutes
+          - shard: 26
+            suite: tests.integration.graph_permissions
+            tests: >-
+              tests/integration/graph_permissions/connectors/test_drive_reindex_beside_sync.py
+              tests/integration/graph_permissions/connectors/test_record_parent_twins.py
+              tests/integration/graph_permissions/connectors/test_box_walk_write_path.py
+              tests/integration/graph_permissions/connectors/test_drive_limited_item_beside_sync.py
+              tests/integration/graph_permissions/connectors/test_record_depth_twins.py
+              tests/integration/graph_permissions/connectors/test_address_hand_over_write_path.py
+              tests/integration/graph_permissions/connectors/test_box_events_write_path.py
             pytest_args: --timeout=300
     services:
       neo4j:

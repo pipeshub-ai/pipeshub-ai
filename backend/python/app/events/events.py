@@ -2586,6 +2586,8 @@ class EventProcessor:
                     "indexingStatus": ProgressStatus.QUEUED.value,
                     # The clock the stranded sweep ages a waiting record from: a row parked without it is read by the recovery pass for ever.
                     "queuedAtTimestamp": parked_at,
+                    # A queued record shows its reason; an earlier attempt's would read as why it waits for its twin.
+                    "reason": None,
                     **run_reference(current, WriteKind.ATTEMPT_START, parked_at),
                 },
             ),

@@ -8,8 +8,11 @@ inherits from is fixed when it is written, as the graph's edges are, so a write 
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
 import pytest
-from box_behaviour_fakes import FakeBoxRecordsDb, in_other_group
+from box_behaviour_fakes import FakeBoxRecordsDb
 
 from app.config.constants.arangodb import Connectors, OriginTypes
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -17,8 +20,13 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 )
 from app.models.entities import AppUser, FileRecord, RecordType
 from app.models.permission import EntityType, Permission, PermissionType
+from tests.unit.connectors.core.test_data_source_entities_processor import (
+    _make_processor,
+    _make_tx_store,
+)
 
 CONNECTOR = "box-1"
+DRIVES = ("u-ann", "u-cat")                                        # the ones that are stored
 
 
 def record(external_id: str, *, parent: str | None = None, group: str | None = "u-ann", inherits: bool = True) -> FileRecord:
@@ -27,7 +35,7 @@ def record(external_id: str, *, parent: str | None = None, group: str | None = "
         org_id="org-1",
         external_record_id=external_id,
         external_record_group_id=group,
-        record_group_id=f"rg-{group}" if group else None,
+        record_group_id=f"rg-{group}" if group in DRIVES else None,
         parent_external_record_id=parent,
         record_name=external_id,
         origin=OriginTypes.CONNECTOR.value,
@@ -52,22 +60,60 @@ async def stored(*, inherit_at_write: bool = False) -> FakeBoxRecordsDb:
         for n in ("ann", "bob")
     ])
     db.active_emails |= {"ann@acme.test", "bob@acme.test"}
+    await db.on_new_record_groups([(SimpleNamespace(external_group_id=drive, id=f"rg-{drive}"), []) for drive in DRIVES])
     return db
+
+
+async def the_processor_leaves(before: FileRecord, after: FileRecord) -> bool:
+    """Whether the processor takes the stored record out of ann's drive when it writes it again so."""
+    processor, store = _make_processor(), _make_tx_store()
+    store.get_record_by_external_id = AsyncMock(side_effect=lambda *, connector_id, external_id, **_: before if external_id == "file" else None)
+    store.get_record_group_by_external_id = AsyncMock(side_effect=lambda *, connector_id, external_id: SimpleNamespace(
+        id=f"rg-{external_id}", is_deleted_at_source=False) if external_id in DRIVES else None)
+    store.link_record_to_group = AsyncMock(return_value=0)
+    await processor._process_record(after, [], store)
+    return any(c.kwargs["leaving_group_id"] == "rg-u-ann" for c in store.link_record_to_group.await_args_list)
 
 
 class TestTheCrossGroupRule:
     @pytest.mark.parametrize(("mine", "theirs"), [
         ("u-ann", "u-ann"), ("u-ann", "u-cat"), ("u-ann", None), (None, "u-cat"), (None, None),
+        ("u-out", "u-out"), ("u-out", "u-cat"), ("u-out", None), ("u-ann", "u-out"), (None, "u-out"),
     ])
-    def test_the_fakes_rule_is_the_processors(self, mine: str | None, theirs: str | None) -> None:
+    async def test_the_fakes_rule_is_the_processors(self, mine: str | None, theirs: str | None) -> None:
+        """u-out's drive is named but not stored, as that of an owner who was never synced."""
         child, parent = record("child", parent="top", group=mine), record("top", group=theirs)
 
-        fakes = in_other_group(child, parent)
+        fakes = (await stored())._in_other_group(child, parent)
         processor = DataSourceEntitiesProcessor._parent_in_other_group(
             parent, child.record_group_id if child.external_record_group_id else None, child.external_record_group_id,
         )
 
         assert fakes is processor
+
+    @pytest.mark.parametrize("inherit_at_write", [False, True], ids=["read-time", "write-time"])
+    @pytest.mark.parametrize("shared", [[], ["0S:bob@acme.test"]], ids=["", "listing a Shared with Me"])
+    @pytest.mark.parametrize("names", [None, "u-out", "u-cat"], ids=["no drive", "a drive that is not stored", "cat's drive"])
+    @pytest.mark.parametrize("left_behind", [False, True], ids=["", "its node names no drive any more"])
+    async def test_a_write_takes_a_record_out_of_the_drive_it_is_in_as_the_processor_does(
+        self, left_behind: bool, names: str | None, shared: list[str], inherit_at_write: bool,
+    ) -> None:
+        """A file at the top of ann's drive is written again under a folder of someone else."""
+        db = await stored(inherit_at_write=inherit_at_write)
+        db.record_group_permissions["u-ann"] = [grant("ann@acme.test")]
+        await db.on_new_records([(record("file"), []), (record("top", group=names), [])])
+        before, after = record("file"), record("file", parent="top", group=names)
+        if left_behind:
+            before = record("file", parent="top", group=None)
+            await db.on_new_records([(before, [])])
+        after.shared_with_me_record_group_ids = list(shared)
+
+        await db.on_new_records([(after, [])])
+
+        leaves = await the_processor_leaves(before, after)
+        assert ("file" not in db.readable("ann@acme.test")) is leaves is (not left_behind and bool(names or shared))
+        found = {r["externalRecordId"] for r in await db.get_records_owned_by(CONNECTOR, [], ["u-ann"])}
+        assert ("file" in found) is not leaves, "the stores find a drive's records by that link"
 
     async def test_a_parent_of_another_drive_lends_no_audience(self) -> None:
         """bob reads Top (in cat's drive); a file under it in ann's drive is not read through it."""
@@ -127,6 +173,17 @@ class TestInheritanceFixedAtWrite:
 
         assert db.inherits["sub"] == ("group", "u-ann")
         assert db.readable("bob@acme.test") == {"team"}
+
+    @pytest.mark.parametrize("group", [None, "u-out"])
+    async def test_a_child_keeps_its_parent_when_that_leaves_for_a_drive_that_is_not_stored(self, group: str | None) -> None:
+        """Only a folder that joins a stored drive hands its children back."""
+        db = await stored(inherit_at_write=True)
+        await db.on_new_records([(record("team", group="u-ann"), [grant("bob@acme.test")])])
+        await db.on_new_records([(record("sub", parent="team", group="u-ann"), [])])
+
+        await db.on_new_records([(record("team", group=group), [grant("bob@acme.test")])])
+
+        assert db.inherits["sub"] == ("parent", "team")
 
     async def test_a_child_written_under_a_folder_not_stored_yet_inherits_from_it_once_it_is(self) -> None:
         """A placeholder stands in for a folder not stored yet: the child inherits from it, and from the folder once

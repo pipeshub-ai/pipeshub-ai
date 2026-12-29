@@ -963,7 +963,7 @@ class PipesHubRuntimeAssembler:
                 )
                 if verify_gate(claim.spec) is not None
                 else None,
-                restore=_restores(built.citations, lazy_servers(tools.sources)),
+                restore=_restores(built.citations, lazy_servers(tools.sources), _ListedSkills(tools.skills, sessions, run.run_id)),
                 inputs=PipesHubInputRenderer(
                     env, built.presenter, log, counted=claim.journal_accepts(ATTACHMENT_COUNT)
                 ),
@@ -2378,12 +2378,28 @@ class _Restores:
             await restore.restore(events)
 
 
-def _restores(citations: RunRestore, lazy: LazyMcpServers | None) -> RunRestore:
+class _ListedSkills:
+    """Skills an earlier attempt or run of the session listed, for what a skill written now is stamped with
+    (``LedgerSkillManager.count_listed``). The session's ledger has the journal up to this attempt by now."""
+
+    def __init__(self, skills: SkillsSource | None, sessions: SessionSourceLedger, run_id: str) -> None:
+        self._skills = skills
+        self._sessions = sessions
+        self._run_id = run_id
+
+    async def restore(self, events: Sequence[JournalEvent]) -> None:
+        del events
+        manager = self._skills.manager if self._skills is not None else None
+        if manager is not None and self._sessions.skills_were_listed(self._run_id):
+            await manager.count_listed()  # type: ignore[attr-defined]
+
+
+def _restores(citations: RunRestore, lazy: LazyMcpServers | None, listed: RunRestore) -> RunRestore:
     if lazy is None:
-        return citations
+        return _Restores(citations, listed)
     from app.agents.agent_loop.mcp_lazy import PinRestore
 
-    return _Restores(citations, PinRestore(lazy))
+    return _Restores(citations, PinRestore(lazy), listed)
 
 
 def lazy_servers(sources: Iterable[ToolSource]) -> LazyMcpServers | None:

@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from gitlab.v4.objects import Project
 
-from app.config.constants.arangodb import Connectors, PermissionModel
+from app.config.constants.arangodb import PermissionModel
 from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError, listed
 from app.connectors.core.registry.filters import FilterOperator, SyncFilterKey
 from app.ee.permission_sync.gitlab import GitLabProjectsPermissionsMixin
@@ -23,6 +23,7 @@ from app.utils import error_class
 from app.utils.error_class import log_skipped_part
 
 from .features import ISSUES, MERGE_REQUESTS, REPOSITORY, ProjectFeatures
+from .item_keys import LAST_SYNC, last_sync
 
 if TYPE_CHECKING:
     from app.connectors.sources.gitlab.connector import GitLabConnector
@@ -66,21 +67,11 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
 
     async def sync_all_projects(self) -> None:
         """Sync all project record groups, issues, MRs, and code repos."""
-        from app.connectors.core.base.sync_point.sync_point import generate_record_sync_point_key
         from app.utils.time_conversion import get_epoch_timestamp_in_ms
-        from .models import GitlabLiterals
 
         current_timestamp = get_epoch_timestamp_in_ms()
-        gitlab_record_group_sync_key = generate_record_sync_point_key(
-            Connectors.GITLAB.value,
-            GitlabLiterals.RECORD_GROUP.value,
-            GitlabLiterals.GLOBAL.value,
-        )
         await self._sync_projects()
-        await self.c.record_sync_point.update_sync_point(
-            gitlab_record_group_sync_key,
-            {GitlabLiterals.LAST_SYNC_TIME.value: current_timestamp},
-        )
+        await self.c.record_sync_point.update_sync_point(LAST_SYNC, last_sync(current_timestamp))
 
     async def _sync_projects(self) -> None:
         """Sync each project: members, issues, MRs, and code repository."""
@@ -156,7 +147,8 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
 
         Also seeds ``c._gitlab_included_group_paths`` so each project's
         ``RecordGroup`` can be linked to a parent group node. ``prune`` (the sync's
-        own call) removes stored projects a complete listing no longer names.
+        own call) removes stored projects that ``PROJECT_IDS IN`` does not name, or
+        that a complete listing no longer does.
         """
         c = self.c
         if not c.data_source:
@@ -179,6 +171,8 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
         by_id: dict[int, Project] = {}
         listing_complete = True
         unreadable: list[str] = []
+        refused: dict[str, int | None] = {}     # selected paths GitLab shows no project at, with the one each led to before
+        undecided = False       # GitLab failed on one that no sync has read, which says nothing about it
 
         if proj_in:
             for pth in proj_in:
@@ -192,6 +186,9 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
                         unreadable.append(pth)
                     if res.status_code != 404:
                         c.note_failed_read(f"project {pth}", res)
+                    if prune:
+                        refused[pth] = await c.removed_projects.known_id(pth)
+                        undecided |= refused[pth] is None and res.status_code not in (403, 404)
                     continue
                 by_id[int(project.id)] = project
                 await c.removed_projects.remember(pth, int(project.id))
@@ -240,11 +237,17 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
                 if not _namespace_under_any_prefix(_namespace_full_path(p), grp_not_in)
             ]
 
-        if prune and listing_complete and not proj_in:
+        if prune and proj_in:
+            await c.removed_projects.remove_deselected({int(p.id) for p in candidates}, refused, undecided=undecided)
+        elif prune and listing_complete:
             # The path filter answers a missing project by its own 404 above; here a project
             # that left the listing (transferred out of the group, deleted, unreadable) would
             # otherwise keep the members it had on its last sync.
-            await c.removed_projects.remove_unlisted({int(p.id) for p in candidates})
+            await c.removed_projects.remove_unlisted(
+                {int(p.id) for p in candidates},
+                lambda p: _namespace_under_any_prefix(_namespace_full_path(p), grp_in)
+                and getattr(p, "path_with_namespace", None) not in proj_not_in,
+            )
 
         if not candidates:
             return []

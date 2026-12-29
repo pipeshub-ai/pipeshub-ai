@@ -168,7 +168,7 @@ export const seatRoom = (limit: SeatLimit | null): number =>
 
 /** What an admin adding users is told once the seats are full. */
 export const seatRefusal = (seats: number): string =>
-  `Your license covers ${String(seats)} users. Remove users or add seats to invite more.`;
+  `Your license covers ${String(seats)} ${seats === 1 ? 'user' : 'users'}. Remove users or add seats to invite more.`;
 
 /** What a person signing in for the first time, or a member inviting, is told once the seats are full. */
 export const SEAT_REFUSAL_AT_SIGN_IN =

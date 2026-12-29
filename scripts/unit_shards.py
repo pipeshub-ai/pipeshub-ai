@@ -81,7 +81,7 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/api",
         "tests/unit/config/file_types",
     ),
-    # The Microsoft connectors' suites.
+    # The Microsoft connectors' suites, but for the SharePoint ones in sharepoint and sharepoint-access.
     "connectors-ms": ("tests/unit/connectors/sources/microsoft",),
     # web, localKB and the smaller connector directories.
     "connectors-b": (
@@ -102,14 +102,17 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/connectors/sources/google",
     ),
     # The git-host connectors' suites (GitHub and GitLab, out of connectors-b, which outgrew the bound). They start many git
-    # processes; beside connectors-c they slowed its whole-tree scans past the 60 s test limit. And box and the result cache, out
-    # of agents.
+    # processes; beside connectors-c they slowed its whole-tree scans past the 60 s test limit.
     "git-hosts": (
         "tests/unit/connectors/sources/test_github_teams",
         "tests/unit/connectors/sources/test_gitlab",
         "tests/unit/connectors/sources/gitlab_behaviour",
+    ),
+    # Box and the result cache, out of git-hosts, and Google Drive's largest suite, out of connectors-c: both outgrew the bound.
+    "box": (
         "tests/unit/connectors/sources/box",
         "tests/unit/services/paid_cache",
+        "tests/unit/connectors/sources/google/behaviour/test_drive_workspace_items_that_change_drive.py",
     ),
     # The record consumer's replay and sweep suites, the deployment checks, the parsing service and the indexing module.
     "messaging": (
@@ -124,10 +127,26 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/services/resource_governor/test_committed_memory_worlds.py",
         "tests/unit/services/resource_governor/test_committed_memory_rsim_worlds.py",
     ),
-    # The SharePoint folder-filter behaviour suites (the suite proper is ~14 min, the largest file of the four), and the schema suites.
+    # The SharePoint folder-filter behaviour suites (the suite proper is ~14 min, the largest file of the four), the suite about
+    # rights taken away above an item, and the schema suites.
     "sharepoint": (
         "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_folder_filter_*.py",
+        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_rights_taken_above.py",
         "tests/unit/schema",
+    ),
+    # SharePoint's suites about who may read an item, what comes back and which version readers see (out of connectors-ms, which
+    # took 27 of its job's 30 minutes with them).
+    "sharepoint-access": (
+        "tests/unit/connectors/sources/microsoft/test_sharepoint_draft_worlds.py",
+        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_access_changed_during_a_run.py",
+        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_claims_on_files.py",
+        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_draft_*.py",
+        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_gone_before_it_is_read.py",
+        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_groups_made_during_a_run.py",
+        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_move_between_libraries.py",
+        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_one_part_unread.py",
+        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_reindex_beside_a_sync.py",
+        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_what_comes_back.py",
     ),
     # agents and the agent loop library.
     "agents": (

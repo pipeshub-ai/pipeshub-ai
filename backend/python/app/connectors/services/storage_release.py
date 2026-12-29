@@ -45,6 +45,7 @@ from app.connectors.services.delete_notices import (
     DeleteNotices,
     intent_fields,
 )
+from app.connectors.services.owed_files import send_owed_files
 from app.connectors.sources.localKB.handlers.delete_lease import (
     lease_is_held,
     lease_key,
@@ -637,6 +638,8 @@ async def run_storage_release_loop(
                         ttl_seconds=LEASE_TTL_SECONDS,
                         key=LEADER_KEY,
                     )
+                # First: a tick can take hours, or fail for a reason that is not these files'.
+                await send_owed_files(app_container.config_service(), app_container.kafka_service(), logger, lock)
                 reconciler = StorageReleaseReconciler(
                     logger=logger, graph_provider=graph_provider,
                     config_service=app_container.config_service(), lock=lock,

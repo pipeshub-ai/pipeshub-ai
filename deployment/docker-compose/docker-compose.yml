@@ -1290,8 +1290,8 @@ services:
 
   # ---------------------------------------------------------------------------
   # PostgreSQL + PgBouncer — profile: postgres (opt-in)
-  # Image sources and the role/pooler setup: ./postgres/. Build it first (`docker compose --profile postgres build postgres`);
-  # no such image is published. Compose fills variables in before it drops inactive profiles, so the passwords are not checked
+  # Image sources and the role/pooler setup: ./postgres/. Each release from 2.0 publishes the image; a checkout whose revision is not
+  # published yet builds it. Compose fills variables in before it drops inactive profiles, so the passwords are not checked
   # with ${VAR:?}: the image's entrypoint refuses to start (exit 78) when one is empty.
   # ---------------------------------------------------------------------------
   postgres:
@@ -1410,14 +1410,14 @@ services:
 
   # Runs the schema migrations straight against postgres (a session and an advisory lock are needed, so not through the pooler; the
   # runner refuses one). Idempotent: a database at head is left as it is, and a failed run changes nothing on an installed database.
-  # Exit 4 means the catalog check found violations. Built from backend/db/Dockerfile (a repository checkout is needed). An empty
+  # Exit 4 means the catalog check found violations. Published with each release from 2.0 under the app image's tags, so both are of one
+  # release; `up --build` builds it from backend/db/Dockerfile (a repository checkout is needed). An empty
   # PG_MIGRATE_PASSWORD is not checked here (compose interpolates inactive services, so a required-variable check would break the default
   # config); the postgres service refuses to start with one, so the job fails closed.
   pipeshub-migrate:
     <<: *hardened
     profiles: ["postgres-migrate"]
-    image: ${PIPESHUB_MIGRATE_IMAGE:-pipeshubai/pipeshub-migrate}:${IMAGE_TAG:-latest}
-    pull_policy: build
+    image: ${PIPESHUB_MIGRATE_PINNED:-${PIPESHUB_MIGRATE_IMAGE:-pipeshubai/pipeshub-migrate}:${IMAGE_TAG:-latest}}
     build:
       context: ../..
       dockerfile: backend/db/Dockerfile

@@ -738,6 +738,7 @@ async def test_announced_revocations_and_ungranted_records_keep_their_grants() -
     assert await proc.remove_grants_from_records(["rec-1"], CONNECTOR) == 0
     assert await proc.remove_grants_on_records_owned_by(CONNECTOR, ["a@x.com"], ["drive-1"]) == 0
     assert await proc.link_shared_records(CONNECTOR, "swm-1", ["ext-1"]) == 0
+    await proc.remove_open_access_from_record_group(CONNECTOR, "group-1", readers_too=True)
 
     assert _no_writes(tx_store) == []
     tx_store.get_record_by_external_id.assert_not_awaited()

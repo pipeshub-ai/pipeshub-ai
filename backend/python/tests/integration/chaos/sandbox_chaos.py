@@ -1546,7 +1546,7 @@ def analyse(run_dir: Path, cfg: ChaosConfig) -> dict[str, Any]:
                 key = "error:" + _error_kind(line)
             if key:
                 log_findings[key] += 1
-                examples.setdefault(key, f"{path.name}: {line[:300]}")
+                examples.setdefault(key, f"{path.name}: {_log_block(lines, i)}")
     for key, n in log_findings.items():
         if key in ("unhandled_traceback", "asyncio_leak") or (key.startswith("error:") and key != "error:reading_failed"):
             problems.append(f"{n} log lines '{key}', e.g. {examples[key]}")
@@ -1599,6 +1599,14 @@ def _parse_iso(text: str) -> float:
 
 
 _LOG_RECORD = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d+ [A-Z]+ ")
+
+
+def _log_block(lines: list[str], i: int) -> str:
+    """Line *i* and what belongs to it, up to the next log record: the task, the exception and its traceback."""
+    end = i + 1
+    while end < len(lines) and end - i < 40 and not _LOG_RECORD.match(lines[end]):
+        end += 1
+    return "\n".join(line[:300] for line in lines[i:end])
 
 
 def _error_kind(line: str) -> str:

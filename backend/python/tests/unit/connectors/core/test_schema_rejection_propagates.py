@@ -303,8 +303,9 @@ async def test_the_status_reset_writes_only_the_status_and_the_queue_clock() -> 
     tx.batch_upsert_nodes.assert_not_awaited()
     [(rows, collection), _] = tx.batch_update_nodes.await_args
     assert collection == "records" and len(rows) == 1
-    # the status and the clock the stranded sweep ages the waiting record from, and nothing of the stored document
-    assert set(rows[0]) == {"_key", "indexingStatus", "queuedAtTimestamp"} and rows[0]["indexingStatus"] == "QUEUED"
+    # the status, the clock the stranded sweep ages the waiting record from and the cleared reason, and nothing of the stored document
+    assert set(rows[0]) == {"_key", "indexingStatus", "queuedAtTimestamp", "reason"} and rows[0]["indexingStatus"] == "QUEUED"
+    assert rows[0]["reason"] is None
     assert isinstance(rows[0]["queuedAtTimestamp"], int)
 
 
