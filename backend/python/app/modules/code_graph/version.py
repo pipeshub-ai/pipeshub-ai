@@ -71,7 +71,12 @@ PARSER_VERSION = "2026.12.13"
 # `class` / `object` the grammar reads as a trailing lambda; a written type's outer qualifier (`AlertDialog.Builder`),
 # and a `catch` block's own scope.
 # java 2026.12.24: the type table keeps a written type's qualifier (`ImmutableSet.Builder`, `com.acme.Box`).
-LANGUAGE_PARSER_VERSIONS: dict[str, str] = {"java": "2026.12.24", "kotlin": "2026.12.24", "ruby": "2026.12.24"}
+# ruby 2026.12.29: a hash value or key (`{key: helper}`) and a keyword parameter's default are calls; a parameter's
+# default expression binds no name; `::Top.new` keeps its top-level marker (qualifier "::").
+# kotlin 2026.12.29: a function's table leaves out its nested functions and `catch` blocks (each its own scope, a
+# `catch` block's own bindings hiding its function's); an explicit import keeps the imported type's full path
+# (`import com.acme.Other as Config` is `com.acme.Other`).
+LANGUAGE_PARSER_VERSIONS: dict[str, str] = {"java": "2026.12.24", "kotlin": "2026.12.29", "ruby": "2026.12.29"}
 
 
 def parse_version(value: str) -> tuple[int, int, int]:

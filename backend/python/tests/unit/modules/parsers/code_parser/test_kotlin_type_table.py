@@ -109,3 +109,28 @@ def test_a_delegating_object_keeps_its_body() -> None:
     """`object O : R by d { ... }` has the class's grammar quirk: its methods are still its own."""
     parsed = parse_code(b"object O : R by d {\n  override fun get(): Int { return 1 }\n}\n", "kotlin")
     assert ("get", ("O",)) in {(s.name, s.parent_chain) for s in parsed.symbols if s.kind == "method"}
+
+
+def _receiver_types(source: bytes) -> list[tuple[int, str | None]]:
+    return [(f.line, f.receiver_type) for f in parse_code(source, "kotlin").pending
+            if f.relation == CALLS and f.to_name == "parseM"]
+
+
+def test_a_nested_function_s_parameter_never_types_its_enclosing_function() -> None:
+    """`inner(b: Other)` types `b` in `inner` only; `outer`'s `b` (the class's `Box`, which the file table drops as
+    written two ways) is left untyped rather than taking `Other` (review)."""
+    source = (b"class H(val b: Box) {\n  fun outer() {\n    fun inner(b: Other) {\n      b.parseM()\n    }\n"
+              b"    b.parseM()\n  }\n}\n")
+    assert _receiver_types(source) == [(4, "Other"), (6, None)]
+
+
+def test_a_catch_block_s_own_binding_stays_in_it() -> None:
+    source = (b"fun f(b: Box) {\n  try { } catch (e: Exception) {\n    val b: Other = Other()\n    b.parseM()\n  }\n"
+              b"  b.parseM()\n}\n")
+    assert _receiver_types(source) == [(4, "Other"), (6, "Box")]
+
+
+def test_an_import_keeps_the_imported_type_s_path() -> None:
+    table = _table(b"package com.acme\n\nimport com.acme.Other as Config\nimport org.lib.Box\n\nclass A\n")
+    assert table[f"{kotlin.IMPORTED}Config"] == "com.acme.Other"
+    assert table[f"{kotlin.IMPORTED}Box"] == "org.lib.Box"

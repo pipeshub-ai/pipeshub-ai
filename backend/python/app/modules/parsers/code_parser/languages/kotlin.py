@@ -69,8 +69,8 @@ def heritage(node: Node, src: bytes, out: list[PendingEdgeFact], idx: int) -> No
 
 
 
-# Type-table key prefix of an explicitly imported name; its value is the package imported from. The space keeps it
-# apart from every variable name.
+# Type-table key prefix of an explicitly imported name; its value is the imported type's full path (`com.acme.Other`
+# for `import com.acme.Other as Config`). The space keeps it apart from every variable name.
 IMPORTED = "import "
 # Type-table key prefix of a type name written qualified (`AlertDialog.Builder`), Java's table too; its value is the
 # qualifier, or "" when the file writes the name several ways (jvm.package_types).
@@ -135,6 +135,16 @@ def _walk(node: Node) -> Iterator[Node]:
         stack.extend(cur.named_children)
 
 
+def _scope_walk(root: Node) -> Iterator[Node]:
+    """*root* and its descendants, without a nested function or `catch` block: those are scopes of their own
+    (FUNCTION_SCOPES), so their names never type the enclosing one."""
+    stack = [root]
+    while stack:
+        cur = stack.pop()
+        yield cur
+        stack.extend(c for c in cur.named_children if c.type not in ("function_declaration", "catch_block"))
+
+
 def _child(node: Node, *types: str) -> Node | None:
     return next((c for c in node.named_children if c.type in types), None)
 
@@ -167,18 +177,22 @@ def type_table(root: Node, src: bytes, table: dict[str, str], _cfg: LanguageConf
     """Names typed in *root* (the file, or one function: the engine reads a function's own table first). A name bound
     twice to different types, or once untyped, is dropped (Go's rule): a lambda parameter `b` never takes a
     property `b`'s type. A `catch` block is a scope of its own (FUNCTION_SCOPES): its caught name hides a typed
-    one there only ("" types nothing), and its function's other names keep their types in it."""
+    one there only ("" types nothing), as do names it binds itself, and its function's other names keep their types
+    in it. A function's table leaves out its nested functions and `catch` blocks, which have their own."""
+    seen: dict[str, set[str | None]] = {}
     if root.type == "catch_block":
         function = root.parent
         while function is not None and function.type != "function_declaration":
             function = function.parent
         if function is not None:
             type_table(function, src, table, _cfg)
-        caught = _child(root, "identifier")
-        if caught is not None:
-            table[src[caught.start_byte:caught.end_byte].decode("utf-8", "replace")] = ""
+        for node in _scope_walk(root):   # the caught name, then the block's own: they hide the function's
+            name, typ = _binding(node, src)
+            if name is not None:
+                seen.setdefault(src[name.start_byte:name.end_byte].decode("utf-8", "replace"), set()).add(typ)
+        for key, types in seen.items():
+            table[key] = next(iter(types)).rpartition(".")[2] if len(types) == 1 and None not in types else ""
         return
-    seen: dict[str, set[str | None]] = {}
     for node in root.named_children if root.type == "source_file" else ():
         path = _child(node, "qualified_identifier") if node.type == "import" else None
         parts = [src[c.start_byte:c.end_byte].decode("utf-8", "replace") for c in path.named_children] if path else []
@@ -186,10 +200,9 @@ def type_table(root: Node, src: bytes, table: dict[str, str], _cfg: LanguageConf
         if len(parts) > 1 and not src[node.start_byte:node.end_byte].rstrip().endswith(b"*"):
             # `import org.lib.Config` beats a same-package Config (jvm.package_types); a star import does not.
             name = src[alias.start_byte:alias.end_byte].decode("utf-8", "replace") if alias is not None else parts[-1]
-            table[f"{IMPORTED}{name}"] = ".".join(parts[:-1])
-    for node in _walk(root):
-        if node.type == "catch_block" and root.type != "source_file":
-            continue   # its own scope (above); the file's table still drops the name
+            table[f"{IMPORTED}{name}"] = ".".join(parts)
+    # The file's table reads every scope, so a name bound differently anywhere is dropped there.
+    for node in _walk(root) if root.type == "source_file" else _scope_walk(root):
         name, typ = _binding(node, src)
         if name is not None:
             seen.setdefault(src[name.start_byte:name.end_byte].decode("utf-8", "replace"), set()).add(typ)

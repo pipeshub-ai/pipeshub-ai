@@ -37,8 +37,9 @@ _SCOPES = frozenset({"method", "singleton_method", "program"})
 # Nodes whose identifiers are all bound names: parameters, assignment targets, rescue and pattern variables.
 _BINDERS = frozenset({"left_assignment_list", "destructured_left_assignment", "exception_variable"})
 _PATTERN_OWNERS = frozenset({"in_clause", "match_pattern", "test_pattern"})
-# A parent in which an identifier is a definition's name or a binding, never a call of its own.
-_NOT_CALL_PARENTS = frozenset({"method", "singleton_method", "alias", "undef", "pair"}) | _BINDERS
+# A parent in which an identifier is a definition's name or a binding, never a call of its own. A hash `pair` is not
+# one: both `{k => v}` sides are evaluated, and `{key: helper}` writes its key as a hash_key_symbol.
+_NOT_CALL_PARENTS = frozenset({"method", "singleton_method", "alias", "undef"}) | _BINDERS
 
 
 def _text(node: Node, src: bytes) -> str:
@@ -101,11 +102,23 @@ def _identifiers(node: Node) -> list[Node]:
     return out
 
 
+def _parameter_names(n: Node) -> list[Node]:
+    """The names a parameter list or parameter binds: `x` of `x = helper()`, never its default's identifiers."""
+    if n.type == "identifier":
+        return [n]
+    if n.type == "destructured_parameter" or n.type.endswith("parameters"):
+        return [i for c in n.named_children for i in _parameter_names(c)]
+    name = n.child_by_field_name("name")
+    return [name] if name is not None and name.type == "identifier" else []
+
+
 def _binder_names(n: Node, src: bytes) -> list[str] | None:
     """The names *n* binds when it is a parameter list or parameter, a multiple-assignment target, `rescue => e`, or
     a `for` / pattern-matching clause (its pattern only); None for any other node."""
     t = n.type
-    if t.endswith(("parameters", "_parameter")) or t in _BINDERS:
+    if t.endswith(("parameters", "_parameter")):
+        return [_text(i, src) for i in _parameter_names(n)]
+    if t in _BINDERS:
         return [_text(i, src) for i in _identifiers(n)]
     if t != "for" and t not in _PATTERN_OWNERS:
         return None
@@ -164,8 +177,10 @@ def _bound_in(scope: Node, src: bytes) -> frozenset[str]:
 
 def _is_bare_call(node: Node, src: bytes) -> bool:
     parent = node.parent
-    if parent is None or parent.type in _NOT_CALL_PARENTS or parent.type.endswith(("parameters", "_parameter")):
+    if parent is None or parent.type in _NOT_CALL_PARENTS or parent.type.endswith("parameters"):
         return False
+    if parent.type.endswith("_parameter") and node != parent.child_by_field_name("value"):
+        return False   # the parameter's name; its default (`y: other`) is evaluated
     if parent.type in ("call", "scope_resolution") and node != parent.child_by_field_name("receiver"):
         return False
     if parent.type in ("assignment", "operator_assignment") and node == parent.child_by_field_name("left"):
@@ -202,6 +217,8 @@ def callee(node: Node, src: bytes, _cfg: LanguageConfig) -> tuple[str | None, bo
     if name == "new":
         if receiver is not None and receiver.type in _NAMES:
             cls, prefix = _split(receiver, src)
+            if _text(receiver, src).startswith("::"):
+                prefix = f"::{prefix or ''}"   # `::Top.new` is the top-level Top, which the builder's lookup reads
             return cls, False, None, prefix
         if receiver is None or receiver.type == "self":
             cls, prefix = _own_class(node, src)
