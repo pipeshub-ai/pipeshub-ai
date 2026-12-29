@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import inspect
 import logging
 import time
@@ -149,6 +150,15 @@ ORG_PURGE_ACTOR = "system:orgPurge"
 async def _resolved(value: Any) -> Any:  # noqa: ANN401
     """A container Resource hands back an awaitable until it is first initialised."""
     return await value if inspect.isawaitable(value) else value
+
+
+def _user_email_unit(graph_provider: IGraphDBProvider, org_id: str, email: str) -> contextlib.AbstractAsyncContextManager[str | None]:
+    """Neo4j's transaction holding the address (``Neo4jProvider.user_email_unit``); no transaction on the other stores."""
+    from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+
+    if isinstance(graph_provider, Neo4jProvider):
+        return graph_provider.user_email_unit(org_id, email)
+    return contextlib.nullcontext()
 
 
 # Each one that misses means another toggle committed meanwhile; this many in a row is someone
@@ -609,95 +619,102 @@ class EntityEventService(BaseEventService):
         try:
             self.logger.debug("Processing user added event for user %s", payload.get("userId"))
             org_id = payload["orgId"]
-            # The login user first, whatever its key (an address that changed must not leave it beside a new one);
-            # then a connector's user of this address, which has no userId yet. raise_on_error: the providers
-            # answer None to a failed read too, and "nobody" here would mint a second user for someone who is there.
-            by_user_id = await self.graph_provider.get_user_by_user_id(
-                payload["userId"], org_id=org_id, raise_on_error=True
-            )
-            user_key = (by_user_id.get("id") or by_user_id.get("_key")) if by_user_id else None
-            # A service account is found by its userId alone. Its address may have been another account's, and that one's
-            # graph user, with all it was given, is never the new account's.
-            if not user_key and not is_a_service_account(payload):
-                existing_user = await self.graph_provider.get_user_by_email(
-                    payload["email"], raise_on_error=True, org_id=org_id
+            # The look-ups and the write hold the address a connector's user write holds, too: its user of this address is
+            # adopted here, never written beside this one (two nodes would split the grants).
+            async with _user_email_unit(self.graph_provider, org_id, payload["email"]) as txn:
+                tx = {"transaction": txn} if txn else {}
+                # The login user first, whatever its key (an address that changed must not leave it beside a new one);
+                # then a connector's user of this address, which has no userId yet. raise_on_error: the providers
+                # answer None to a failed read too, and "nobody" here would mint a second user for someone who is there.
+                by_user_id = await self.graph_provider.get_user_by_user_id(
+                    payload["userId"], org_id=org_id, raise_on_error=True, **tx
                 )
-                user_key = existing_user.id if existing_user else None
-                if user_key and not bootstrap:
-                    user_key = await self._unless_another_account(org_id, payload["userId"], payload["email"], user_key)
+                user_key = (by_user_id.get("id") or by_user_id.get("_key")) if by_user_id else None
+                # A service account is found by its userId alone. Its address may have been another account's, and that one's
+                # graph user, with all it was given, is never the new account's.
+                if not user_key and not is_a_service_account(payload):
+                    existing_user = await self.graph_provider.get_user_by_email(
+                        payload["email"], raise_on_error=True, org_id=org_id, **tx
+                    )
+                    user_key = existing_user.id if existing_user else None
+                    if user_key and not bootstrap:
+                        user_key = await self._unless_another_account(
+                            org_id, payload["userId"], payload["email"], user_key, **tx
+                        )
 
-            current_timestamp = get_epoch_timestamp_in_ms()
-            if bootstrap and user_key:
-                return False
-            existed = bool(user_key)
-
-            if user_key:
-                user_data = {
-                    "id": user_key,
-                    "userId": payload["userId"],
-                    "orgId": payload["orgId"],
-                    "email": payload["email"],
-                    "isActive": True,
-                    "updatedAtTimestamp": current_timestamp,
-                }
-                if not arango_graph_store():
-                    # A person's account now holds the node, so the orphan sweep must never take it.
-                    user_data["connectorStub"] = False
-                # Set on the existing node too: a redelivered event arrives
-                # here rather than below. Left alone when
-                # absent, so an older producer cannot blank a value a newer
-                # one has already set. Nodes that predate the field are filled
-                # in by the backfill, not from here.
-                if payload.get("kind"):
-                    user_data["kind"] = payload["kind"]
-                # From the collection that owns the answer. Left alone when absent, so a producer that says nothing cannot change it.
-                if payload.get("isDisabled") is not None:
-                    user_data["isDisabled"] = bool(payload["isDisabled"])
-            else:
-                user_key = _login_user_key(payload["orgId"], payload["userId"])
-                user_data = {
-                    "id": user_key,
-                    "userId": payload["userId"],
-                    "orgId": payload["orgId"],
-                    "email": payload["email"],
-                    "fullName": payload.get("fullName", ""),
-                    "firstName": payload.get("firstName", ""),
-                    "middleName": payload.get("middleName", ""),
-                    "lastName": payload.get("lastName", ""),
-                    "designation": payload.get("designation", ""),
-                    "businessPhones": payload.get("businessPhones", []),
-                    "isActive": True,
-                    # Absence means a person. Every producer of a service
-                    # account sends this; nothing else needs to.
-                    "kind": payload.get("kind") or "human",
-                # Absence means not disabled, so only a true value is worth
-                # storing; a person never carries this at all.
-                **(
-                    {"isDisabled": True}
-                    if payload.get("isDisabled") is True
-                    else {}
-                ),
-                    "createdAtTimestamp": current_timestamp,
-                    "updatedAtTimestamp": current_timestamp,
-                }
-
-            # Get org details to check account type
-            org = await self.graph_provider.get_document(
-                org_id, CollectionNames.ORGS.value
-            )
-            if not org:
-                self.logger.error(f"Organization not found: {org_id}")
-                return False
-
-            if bootstrap:
-                if org.get("isActive") is False or not await self.graph_provider.create_node_if_absent(
-                    user_key, CollectionNames.USERS.value, {k: v for k, v in user_data.items() if k != "id"}
-                ):
+                current_timestamp = get_epoch_timestamp_in_ms()
+                if bootstrap and user_key:
                     return False
-            else:
-                await self.graph_provider.batch_upsert_nodes(
-                    [user_data], CollectionNames.USERS.value
+                existed = bool(user_key)
+
+                if user_key:
+                    user_data = {
+                        "id": user_key,
+                        "userId": payload["userId"],
+                        "orgId": payload["orgId"],
+                        "email": payload["email"],
+                        "isActive": True,
+                        "updatedAtTimestamp": current_timestamp,
+                    }
+                    if not arango_graph_store():
+                        # A person's account now holds the node, so the orphan sweep must never take it.
+                        user_data["connectorStub"] = False
+                    # Set on the existing node too: a redelivered event arrives
+                    # here rather than below. Left alone when
+                    # absent, so an older producer cannot blank a value a newer
+                    # one has already set. Nodes that predate the field are filled
+                    # in by the backfill, not from here.
+                    if payload.get("kind"):
+                        user_data["kind"] = payload["kind"]
+                    # From the collection that owns the answer. Left alone when absent, so a producer that says nothing cannot change it.
+                    if payload.get("isDisabled") is not None:
+                        user_data["isDisabled"] = bool(payload["isDisabled"])
+                else:
+                    user_key = _login_user_key(payload["orgId"], payload["userId"])
+                    user_data = {
+                        "id": user_key,
+                        "userId": payload["userId"],
+                        "orgId": payload["orgId"],
+                        "email": payload["email"],
+                        "fullName": payload.get("fullName", ""),
+                        "firstName": payload.get("firstName", ""),
+                        "middleName": payload.get("middleName", ""),
+                        "lastName": payload.get("lastName", ""),
+                        "designation": payload.get("designation", ""),
+                        "businessPhones": payload.get("businessPhones", []),
+                        "isActive": True,
+                        # Absence means a person. Every producer of a service
+                        # account sends this; nothing else needs to.
+                        "kind": payload.get("kind") or "human",
+                    # Absence means not disabled, so only a true value is worth
+                    # storing; a person never carries this at all.
+                    **(
+                        {"isDisabled": True}
+                        if payload.get("isDisabled") is True
+                        else {}
+                    ),
+                        "createdAtTimestamp": current_timestamp,
+                        "updatedAtTimestamp": current_timestamp,
+                    }
+
+                # Get org details to check account type
+                org = await self.graph_provider.get_document(
+                    org_id, CollectionNames.ORGS.value, **tx
                 )
+                if not org:
+                    self.logger.error(f"Organization not found: {org_id}")
+                    return False
+
+                if bootstrap:
+                    if org.get("isActive") is False or not await self.graph_provider.create_node_if_absent(
+                        user_key, CollectionNames.USERS.value, {k: v for k, v in user_data.items() if k != "id"},
+                        transaction=txn,
+                    ):
+                        return False
+                else:
+                    await self.graph_provider.batch_upsert_nodes(
+                        [user_data], CollectionNames.USERS.value, **tx
+                    )
 
             # Create edge between org and user if it doesn't exist
             edge_data = {
@@ -754,13 +771,17 @@ class EntityEventService(BaseEventService):
             error_class.log_failure(self.logger, "entity_event.failed", e, level=logging.WARNING, target_user_id=payload.get("userId"))
             raise
 
-    async def _unless_another_account(self, org_id: str, user_id: str, email: str, key: str) -> str | None:
+    async def _unless_another_account(
+        self, org_id: str, user_id: str, email: str, key: str, *, transaction: str | None = None,
+    ) -> str | None:
         """``key``, the graph user that holds a new account's address, unless it is another account: then None, and the
-        new account gets a node of its own. A removed one gives up the address and keeps everything else for its purge."""
+        new account gets a node of its own. A removed one gives up the address and keeps everything else for its purge.
+        In the caller's ``transaction``: an address given up must not outlive a write that failed."""
+        tx = {"transaction": transaction} if transaction else {}
         users = CollectionNames.USERS.value
         for _ in range(_ADDRESS_ATTEMPTS):
-            node = await self.graph_provider.get_document(key, users, raise_on_error=True)
-            if not node or node.get("userId") == user_id or not await is_account_node(self.graph_provider, org_id, node):
+            node = await self.graph_provider.get_document(key, users, raise_on_error=True, **tx)
+            if not node or node.get("userId") == user_id or not await is_account_node(self.graph_provider, org_id, node, **tx):
                 return key
             if node.get("isActive") is not False:
                 # Its removal or its change of address is still on the way; that event settles the address.
@@ -768,11 +789,11 @@ class EntityEventService(BaseEventService):
                                     extra={"target_user_id": user_id, "source_user_id": node.get("userId")})
                 return None
             if await self.graph_provider.update_node_fields_if_match(
-                key, users, {"email": released_address(str(node["userId"]))}, {"email": node.get("email"), "isActive": False},
+                key, users, {"email": released_address(str(node["userId"]))}, {"email": node.get("email"), "isActive": False}, **tx,
             ):
                 return None
             # Restored, or given another address, since it was read: who holds this one is asked again.
-            holder = await self.graph_provider.get_user_by_email(email, raise_on_error=True, org_id=org_id)
+            holder = await self.graph_provider.get_user_by_email(email, raise_on_error=True, org_id=org_id, **tx)
             if not holder:
                 return None
             key = holder.id
