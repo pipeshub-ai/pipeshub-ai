@@ -342,6 +342,8 @@ services:
       # NEO4J_EXPLICIT_TRANSACTIONS defaults to true: a failed multi-statement write rolls back.
       # Set it to false for one auto-commit per query.
       - NEO4J_CREATE_TRANSACTIONS=${NEO4J_CREATE_TRANSACTIONS:-true}
+      # Seconds one write into Neo4j may last before it is rolled back whole.
+      - NEO4J_TRANSACTION_TIMEOUT=${NEO4J_TRANSACTION_TIMEOUT:-900}
 
       # Key-value store: "redis" (default, no extra container) | "etcd"
       - KV_STORE_TYPE=${KV_STORE_TYPE:-redis}
