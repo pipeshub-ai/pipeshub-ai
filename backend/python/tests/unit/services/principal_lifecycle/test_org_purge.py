@@ -477,13 +477,14 @@ async def test_local_repo_org_dir_removed_off_the_event_loop(tmp_path, monkeypat
 async def test_intents_of_org_cleared_others_kept(tmp_path) -> None:
     keys = {
         "/services/storageRelease/pending/o1/c1/r": {"orgId": "o1", "connectorId": "c1"},
+        "/services/storageRelease/unconfirmed/o1/c1/noted": {"orgId": "o1", "connectorId": "c1"},
         "/services/entityCleanup/pending/o1/c2/r": {"orgId": "o1", "connectorId": "c2"},
         "/services/lateWriteSweep/pending/o2/c3/r": {"orgId": "o2", "connectorId": "c3"},
     }
     config = Config(keys)
     deps, _ = _deps(Graph(org={"_key": "o1", "isActive": False}), tmp_path, config)
     result = await purge_org(deps, "o1", dry_run=False)
-    assert result["intentsCleared"] == 1
+    assert result["intentsCleared"] == 2
     # The entity cleanup stays for the indexing service; another org's intent stays.
     assert sorted(config.keys) == ["/services/entityCleanup/pending/o1/c2/r", "/services/lateWriteSweep/pending/o2/c3/r"]
 
@@ -680,6 +681,7 @@ _ORG_KEYS_REMOVED_ELSEWHERE = {
     "/services/janitor/orgPurge/requested/": "Node's org erase, once the org is erased",
     "/services/janitor/userPurge/results/": "Node's user purge, which reads it",
     "/services/storageRelease/handover/": "they expire after 10 minutes",
+    "/services/storageRelease/unconfirmed/": "purge_org (_clear_intents)",
     # Read here only: Node writes the session ends and its org erase removes them.
     "/services/platform/sessionEnded/": "Node's org erase",
     # Read here only: Node writes the bindings and erases them.

@@ -244,6 +244,7 @@ from app.services.graph_db.common.app_visibility import (
 from app.services.graph_db.common.cascade_retry import (
     CASCADE_ATTEMPTS,
     CONNECTOR_DELETE_BASE_SECONDS,
+    ended_by_lock_or_limit,
 )
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
 from app.services.graph_db.common.chunk_budget import (
@@ -554,6 +555,7 @@ from app.utils.db_query_log import expecting
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.env_config import env_seconds
 from app.utils.logging_fields import log_event, shown_id
+from app.utils.store_deadline import store_timeout
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_messages import action_failed, folder_in_trash
 
@@ -3207,7 +3209,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         """``run`` in a transaction of its own that may write ``writes`` and the lock documents, committed; begun again after a
         conflict (another writer holds a lock ``run`` takes first, or committed after this one began), for up to ``wait_seconds``
         (``_LOCK_WAIT_SECONDS``). ``removes=False``: ``run`` deletes nothing (``_begin``)."""
-        wait_seconds = _LOCK_WAIT_SECONDS if wait_seconds is None else wait_seconds
+        wait_seconds = store_timeout(_LOCK_WAIT_SECONDS if wait_seconds is None else wait_seconds)
         poll_max = _LOCK_POLL_MAX if poll_max is None else poll_max
         began = time.monotonic()
         delay = _LOCK_POLL_FIRST
@@ -16519,6 +16521,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             self.logger.debug(f"Collected {len(targets)} isOfType targets before edge deletion")
             return (targets, True)
         except Exception as e:
+            if ended_by_lock_or_limit(e):
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="_collect_isoftype_targets")
             return ([], False)
@@ -16857,6 +16861,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                 self.logger.debug(f"Deleted {deleted} documents from {collection}")
             return (deleted, True)
         except Exception as e:
+            if ended_by_lock_or_limit(e):
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="_delete_nodes_by_connector_id", collection=collection)
             return (0, False)
@@ -17040,7 +17046,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                 if removed + len(shared) < _STAGE_STATE_DELETE_BATCH:
                     return (total, True)
         except Exception as e:
-            if self.is_write_conflict(e):
+            if self.is_write_conflict(e) or ended_by_lock_or_limit(e):
                 # The transaction is aborted; raised as it is, the cascade runs again.
                 raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
@@ -17758,6 +17764,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             return {
                 "success": False,
                 "partial": emptied.started,
+                "error_class": error_class.classify_error(e),
                 "error": f"Failed to delete connector instance: {str(e)}"
             }
 

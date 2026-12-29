@@ -235,7 +235,12 @@ from app.connectors.core.sync.sync_runner import (
     stop_was_requested,
     write_app_status,
 )
-from app.connectors.services.connector_delete_request import request_connector_delete
+from app.connectors.services.connector_delete_request import (
+    REQUEST_WAIT_SECONDS,
+    ConnectorBusyError,
+    ConnectorLeftMarkedError,
+    request_connector_delete,
+)
 from app.connectors.services.event_service import evict_cached_connector
 from app.connectors.services.kafka_service import KafkaService
 from app.connectors.services.owed_files import save_then_send
@@ -433,6 +438,7 @@ from app.utils.render_budget import FETCH_MAX_CHARS
 from app.utils.request_context import current_request_id
 from app.utils.retry import retry_async
 from app.utils.spool import SpoolFull, SpoolHandle
+from app.utils.store_deadline import limit_statements_from_here
 from app.utils.streaming import create_stream_record_response, start_streaming_response
 from app.utils.temp_sweep import CONVERSION_PREFIX, owned_mkdtemp, remove_owned
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -11231,7 +11237,18 @@ async def toggle_connector_instance(
         ) from e
 
 
-@router.delete("/api/v1/connectors/{connector_id}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_DELETE)), Depends(keep_connector_inside_connection), Depends(require_connector_not_locked)])
+# The gateway shows these two as they are only because its reader-friendly.ts lists them.
+CONNECTOR_BUSY = "This connector is busy right now, so it was not removed. Please try again in a moment."
+# 35 minutes: the storage-release loop clears a mark after GRACE_MS, SEARCH_SECONDS and one TICK_SECONDS at the latest.
+CONNECTOR_LEFT_MARKED = "This connector was not removed. It can show as being removed for up to 35 minutes; after that, please try again."
+
+
+async def _limit_delete_statements() -> None:
+    """Route dependency, first in the list: no graph statement of a delete request keeps the person waiting longer than this."""
+    limit_statements_from_here(REQUEST_WAIT_SECONDS)
+
+
+@router.delete("/api/v1/connectors/{connector_id}", dependencies=[Depends(_limit_delete_statements), Depends(require_scopes(OAuthScopes.CONNECTOR_DELETE)), Depends(keep_connector_inside_connection), Depends(require_connector_not_locked)])
 async def delete_connector_instance(
     connector_id: str,
     request: Request,
@@ -11409,6 +11426,20 @@ async def delete_connector_instance(
 
     except HTTPException:
         raise
+    except ConnectorBusyError as e:
+        log_failure(logger, "connector_delete.connector_busy", e, level=logging.WARNING, include_error_text=False,
+                    org_id=org_id, connector_id=connector_id)
+        raise HTTPException(
+            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value,
+            detail=CONNECTOR_BUSY,
+            headers={"Retry-After": "30"},
+        ) from e
+    except ConnectorLeftMarkedError as e:
+        log_failure(logger, "connector_delete.left_marked", e, level=logging.WARNING, include_error_text=False,
+                    org_id=org_id, connector_id=connector_id)
+        if isinstance(e.__cause__, HTTPException):
+            raise e.__cause__ from None  # refused: why it was matters more
+        raise HTTPException(status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=CONNECTOR_LEFT_MARKED) from e
     except Exception as e:
         logger.error(f"❌ Failed to initiate deletion for connector {connector_id}: {e}", exc_info=True)
         raise HTTPException(

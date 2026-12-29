@@ -130,6 +130,9 @@ from app.services.cache.invalidation_hooks import (
     notify_connector_deleted,
     notify_principals_changed,
 )
+from app.services.graph_db.common.cascade_retry import (
+    CONNECTOR_DELETE_STATEMENT_SECONDS,
+)
 from app.services.graph_db.common.utils import (
     NOBODYS_ORG,
     held_by_another_org,
@@ -143,6 +146,7 @@ from app.services.graph_db.vector_membership_queries import can_use_membership_c
 from app.services.messaging.lanes.lifecycle import free_lane_of_deleted_connector
 from app.utils import error_class
 from app.utils.logging_fields import log_event, log_fields
+from app.utils.store_deadline import statement_limit
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 # A custom source's name in an event, and as ``_stored_type`` answers it.
@@ -1437,8 +1441,9 @@ class EventService:
         """
         return False
 
-    async def _await_remote_sync_stop(self, connector_id: str) -> bool:
-        """Ask a sync on another process to stop, and wait briefly for it.
+    async def _await_sync_stop(self, connector_id: str, *, waited_here: bool) -> bool:
+        """Ask the connector's sync, on whichever process, to stop, and wait briefly for it. ``waited_here``: the caller has
+        already waited for the work in this process, so a sync that runs here gets no second wait.
 
         The owner notices within one heartbeat interval, so the wait only needs
         to cover that plus a little slack. Returns whether the connector was
@@ -1455,6 +1460,9 @@ class EventService:
             self.logger.error(f"Could not request stop for {connector_id}: {e}")
             return True
 
+        if waited_here and coordinator.is_running_here(connector_id):
+            return False
+
         wait_sec = stop_wait_sec(self.logger)
         deadline = time.monotonic() + wait_sec
         while time.monotonic() < deadline:
@@ -1466,9 +1474,8 @@ class EventService:
                 return True
 
         self.logger.warning(
-            "Connector %s was still syncing on another process after %ss; "
-            "continuing anyway",
-            connector_id, wait_sec,
+            "Connector %s was still syncing %s after %ss; continuing anyway",
+            connector_id, "in this process" if coordinator.is_running_here(connector_id) else "on another process", wait_sec,
         )
         return False
 
@@ -2236,7 +2243,8 @@ class EventService:
                     # Taken when the turn comes, so another replica can take over a delete that only waits here.
                     if not await held.enter_async_context(self._delete_lease(run)):
                         return
-                    outcome = await self._delete_rows(run)
+                    with statement_limit(CONNECTOR_DELETE_STATEMENT_SECONDS):
+                        outcome = await self._delete_rows(run)
                 # After the turn: what follows can take hours and hardly touches the graph.
                 if outcome is _DeleteOutcome.ROWS_GONE:
                     await self._clean_up_after_delete(run)
@@ -2389,7 +2397,9 @@ class EventService:
             if not can_use_membership_cleanup(run.app or {}):
                 self.logger.error("Connector predates the membership arrays; its untagged embeddings may persist")
             return await self._resume_after_rows(run)
-        raise RuntimeError(f"the graph delete of connector {connector_id} did not finish: {result.get('error')}")
+        failed = RuntimeError(f"the graph delete of connector {connector_id} did not finish: {result.get('error')}")
+        error_class.mark_error(failed, result.get("error_class"))
+        raise failed
 
     async def _resume_after_rows(self, run: _DeleteRun) -> bool:
         """The rows are gone and this run did not see them go. True when what follows them is still owed; its events are
@@ -2411,7 +2421,7 @@ class EventService:
     async def _stop_work_on(self, org_id: str, connector_id: str, app: dict[str, Any]) -> None:
         """Stop any sync before the data underneath it is deleted.
 
-        Local tasks are cancelled and awaited. A sync on another process gets a stop flag and a bounded wait: if it does
+        Local tasks are cancelled, a sync on another process gets a stop flag, and each gets a bounded wait: if it does
         not stop in time the delete goes on and says so, since a wedged owner would never release before its TTL."""
         await self._write_cache_marks(org_id, connector_id)
         # Clear the owed resync before stopping anything. The finalizer of
@@ -2429,11 +2439,20 @@ class EventService:
         except Exception as clear_err:
             self.logger.warning(f"Could not clear pendingResync for {connector_id} before delete: {clear_err}")
 
+        # Side by side: each picks its runs and cancels them at once, so neither waits for the other, and none that begins later is
+        # cancelled. ``wait``, not ``wait_for``: a run that does not end would hold ``wait_for`` too.
         coordinator = get_coordinator()
+        stops = [reindex_task_manager.cancel_by_prefix(f"reindex:{connector_id}:")]
         if coordinator is not None:
-            await coordinator.cancel_and_wait(connector_id)
-        await reindex_task_manager.cancel_by_prefix(f"reindex:{connector_id}:")
-        await self._await_remote_sync_stop(connector_id)
+            stops.insert(0, coordinator.cancel_and_wait(connector_id))
+        stopping = asyncio.gather(*stops)
+        wait_sec = stop_wait_sec(self.logger)
+        done, _ = await asyncio.wait({stopping}, timeout=wait_sec)
+        if done:
+            stopping.result()
+        else:
+            self.logger.warning("Connector %s was still at work in this process after %ss; continuing anyway", connector_id, wait_sec)
+        await self._await_sync_stop(connector_id, waited_here=not done)
         self._cancel_token_refresh(connector_id)
 
     async def _clean_up_after_delete(self, run: _DeleteRun) -> None:
