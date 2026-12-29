@@ -347,6 +347,7 @@ async def test_an_owed_grant_is_not_listed_twice_when_no_access_is_written_any_m
 
     with monkeypatch.context() as patched:
         patched.setattr(ws.connector, "_settle_moved_item", ends)
+        ws.connector._notes.sharing_read.clear()  # a later run
         await ws.connector._recheck_parked_holders()
     assert _owed(ws) == [f"f:=0={ZOE}:moved"] and ZOE not in _people(ws, "f")
 
@@ -356,15 +357,17 @@ async def test_an_owed_grant_is_not_listed_twice_when_no_access_is_written_any_m
 
 
 async def test_all_who_are_owed_a_grant_are_listed_in_one_write(drives: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Carol cannot open it. Dave and Zoe do, their grants can't be written, and only one write of the list succeeds."""
+    """Carol cannot open it. Dave and Zoe do, their grants can't be written, and only one write of the list succeeds.
+    Dana's answer is missing."""
     ws = drives  # noqa: F811
-    for email in (DAVE, ZOE):
+    for email in (DANA, DAVE, ZOE):
         ws.world.add_user(email)
         ws.records.active_users.append(User(id=f"u-{email}", email=email, is_active=True))
-    ws.world.add_group(TEAM, [CAROL, DAVE, ZOE])
+    ws.world.add_group(TEAM, [CAROL, DANA, DAVE, ZOE])
     ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[{"type": "group", "role": "reader", "emailAddress": TEAM}])
     await ws.sync()
     ws.world.files["f"].perms[:] = [reader(DAVE), reader(ZOE)]
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == DANA)
     change, writes = ws.connector._change_owed_checks, []
 
     async def once(**kwargs: object) -> None:
@@ -376,10 +379,12 @@ async def test_all_who_are_owed_a_grant_are_listed_in_one_write(drives: Workspac
     with monkeypatch.context() as patched:
         patched.setattr(ws.records, "add_permission_to_record", AsyncMock(side_effect=RuntimeError("database unavailable")))
         patched.setattr(ws.connector, "_change_owed_checks", once)
-        await ws.connector._settle_moved_item(ws.records.records["f"])
+        with pytest.raises(HttpError):
+            await ws.connector._settle_moved_item(ws.records.records["f"])
     assert not _groups(ws, "f") and not {CAROL, DAVE, ZOE} & _people(ws, "f")
     assert _owed(ws) == [f"f:=0={DAVE}:moved", f"f:=0={ZOE}:moved"]
 
+    ws.http.clear_faults()
     await ws.sync()
     assert {DAVE, ZOE} <= _people(ws, "f") and CAROL not in _people(ws, "f") and not _owed(ws)
 
