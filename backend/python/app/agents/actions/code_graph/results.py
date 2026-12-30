@@ -139,7 +139,7 @@ def with_repo_commit(result: dict[str, Any], commit: str | None) -> dict[str, An
 _EXPLAIN = {
     GraphStatus.NEVER_BUILT: "its edges have not been built yet",
     GraphStatus.BUILDING: "its edges are being rebuilt",
-    GraphStatus.STALE: "a recent change is not in its edges yet",
+    GraphStatus.STALE: "its edges are out of date; a rebuild is due",
     GraphStatus.WAITING_ON_INDEXING: "files are still being indexed; edges follow",
     GraphStatus.RETRYING: "its last edge build failed and will be retried",
     GraphStatus.FAILED: "its edge builds keep failing",

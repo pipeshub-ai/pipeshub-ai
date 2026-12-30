@@ -23,6 +23,7 @@ from app.api.routes import code_graph as routes
 from app.config.constants.arangodb import ProgressStatus
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.entities import RecordType
+from app.modules.code_graph.version import EDGE_RULES_VERSION
 from app.modules.retrieval.selection_scope import SelectionTooLargeError
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from app.utils.error_class import classify_error
@@ -436,7 +437,7 @@ async def test_repos_route_reports_each_repos_graph_status() -> None:
                 failed = filters.get("syncPointKey", "").startswith("g-admin-code")
                 return [{"lastEdgeBuildAt": 1700, "edgeBuildStatus":
                          "failed" if failed else "ready",
-                         "edgeBuildLastError": "boom" if failed else None}]
+                         "edgeBuildLastError": "boom" if failed else None, "edgeBuildVersion": EDGE_RULES_VERSION}]
             return await super().get_nodes_by_filters(collection, filters, return_fields,
                                                       transaction, raise_on_error)
 
@@ -470,7 +471,8 @@ class _Indexing(Repos):
     async def get_nodes_by_filters(self, collection, filters, return_fields=None, transaction=None,
                                    raise_on_error=False) -> list[dict]:
         if collection == "syncPoints":
-            return [{"lastEdgeBuildAt": 1700, "edgeBuildStatus": "ready", "graphCommit": "a" * 40}]
+            return [{"lastEdgeBuildAt": 1700, "edgeBuildStatus": "ready", "graphCommit": "a" * 40,
+                     "edgeBuildVersion": EDGE_RULES_VERSION}]
         return await super().get_nodes_by_filters(collection, filters, return_fields, transaction, raise_on_error)
 
     async def get_nodes_by_field_in(self, collection, field_name, field_values, return_fields=None,
