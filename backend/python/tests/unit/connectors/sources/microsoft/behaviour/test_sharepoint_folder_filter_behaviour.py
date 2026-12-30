@@ -335,6 +335,7 @@ class TestProgress:
 
         assert "n1" not in stored(db) and ("n2" in stored(db)) is not bool(counted)
         assert progress.filtered_by_reason == counted
+        assert not connector._counted_left_out, "kept for the library at hand only"
 
 
 class TestFieldReads:

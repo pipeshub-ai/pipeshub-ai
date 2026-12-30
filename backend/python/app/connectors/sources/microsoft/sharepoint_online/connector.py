@@ -982,7 +982,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         self._rights_read: set[str] = set()
         # In the library at hand, the people whose rights were not written because their account is closed.
         self._left_out: set[str] = set()
-        # The files this run counted as left out by a filter: an item can be named more than once.
+        # In the library at hand, the files counted as left out by a filter: an item can be named more than once.
         self._counted_left_out: set[str] = set()
 
     @staticmethod
@@ -1945,6 +1945,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
         for drive_record_group, _permissions in drive_record_groups_with_permissions:
             drive_id = drive_record_group.external_group_id
+            self._counted_left_out.clear()
             await self._note_changed_rights(drive_id)
             await self._note_rights_above(site_id, drive_id, inherits=drive_record_group.inherit_permissions)
             async for item_tuple in self._process_drive_delta(site_id, drive_id, modified_after=modified_after, modified_before=modified_before, created_after=created_after, created_before=created_before):
@@ -1952,6 +1953,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             async for item_tuple in self._read_owed_rights(site_id, drive_id):
                 yield item_tuple
             self._library_scopes.pop(drive_id, None)  # the items of one library at a time
+        self._counted_left_out.clear()
 
     async def _drive_root_id(self, drive_id: str) -> str | None:
         """The id of a library's root folder item, read once per run (delta's order does not put it first)."""
@@ -3396,6 +3398,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     return None  # it moved there, or that library's own changes name its deletion
                 shown = None
             if shown is None:
+                self._metadata_reader().skip(drive_id, item_id)
                 # SharePoint shows readers nothing of a file that is not published, not even its name.
                 if existing_record:
                     return RecordUpdate(record=None, external_record_id=external_record_id, is_new=False,
@@ -3453,10 +3456,14 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         file_record.external_revision_id = revision
         held = held_metadata(existing_record)
         # Read again from the source only with the version readers see: the current item may be a draft.
-        fields = held if hides_drafts and not (is_new or is_updated) else await self._metadata_reader().fields_for(
-            drive_id, item_id, held, changed=file_record.is_file and (is_new or is_updated),
-            version=None if shown == CURRENT else shown, revision=getattr(item, 'e_tag', None) if in_full else None,
-        )
+        if hides_drafts and not (is_new or is_updated):
+            fields = held
+            self._metadata_reader().skip(drive_id, item_id)
+        else:
+            fields = await self._metadata_reader().fields_for(
+                drive_id, item_id, held, changed=file_record.is_file and (is_new or is_updated),
+                version=None if shown == CURRENT else shown, revision=getattr(item, 'e_tag', None) if in_full else None,
+            )
         # A restore stays a new write: the metadata update path would leave the item in the trash.
         if apply_source_metadata(file_record, existing_record, fields) and not restoring:
             is_updated = True
@@ -4837,7 +4844,6 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         remove what it did not see (full_sync_coverage).
         """
         self._metadata_reader().new_sync()
-        self._counted_left_out.clear()
         start_time = datetime.now()
         self.stats = {
             'sites_processed': 0,
@@ -6041,7 +6047,6 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         form shows as chosen when it sends them (saved or not); search text goes to Microsoft Search, and a typed folder ID or link is read directly (``folder_picker``). Saved filters
         that cannot be read raise: what they leave out is unknown.
         """
-        # Read before the first await: the route takes them off the connector when this request ends.
         chosen = getattr(self, "_request_filter_context_group_paths", None)
         left_out = getattr(self, "_request_filter_context_exclude_group_paths", None)
         filters, _ = await load_connector_filters(

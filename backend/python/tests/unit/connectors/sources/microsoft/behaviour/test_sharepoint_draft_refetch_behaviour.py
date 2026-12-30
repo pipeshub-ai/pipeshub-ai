@@ -239,10 +239,11 @@ class TestFiles:
 
     async def test_source_fields_are_read_from_the_version_readers_see(self, connector, api, db) -> None:
         asked: list[tuple[str, str | None]] = []
+        passed_over: list[str] = []
 
         class Reader:
             def skip(self, drive_id: str, item_id: str) -> None:
-                return None
+                passed_over.append(item_id)
 
             def new_sync(self) -> None:
                 return None
@@ -262,6 +263,16 @@ class TestFiles:
         await sync_site(connector)
 
         assert asked == [("i1", "2.0")]
+
+        # Named again: readers still see 2.0 of the one, and nothing of the other, which was never published.
+        delta_pages(api, {"d1": page([draft_file("i1", version=3), draft_file("i2", version=1)], delta_link=delta_url("d2"))})
+        serve_item(api, "i2", [])
+        file_state(api, "i2", EDITORS_ONLY, "0.1", ["0.1"])
+        passed_over.clear()
+
+        await sync_site(connector)
+
+        assert asked == [("i1", "2.0")] and passed_over == ["i1", "i2"], "the reader is told, and keeps nothing for them"
 
     async def test_a_new_eTag_in_a_library_without_drafts_is_not_a_reindex(self, connector, api, db) -> None:
         seed_file(db, connector, "i1", version=3)
