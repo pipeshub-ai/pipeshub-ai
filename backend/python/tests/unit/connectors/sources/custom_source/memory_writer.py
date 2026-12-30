@@ -173,7 +173,7 @@ class MemoryWriter:
             deleting_below=self.remove_first and self.deleting_below(key),
             deleting_above=self.remove_first and self._under_a_delete(entity, container, parent),
             undefined_groups=frozenset(
-                g.id for g in named if g.type == "group" and self.state("group", g.id) in (None, "undefined")
+                g.id for g in named if g.type == "group" and self.state("group", g.id) in (None, "undefined", "deleted", "swept")
             ),
             round=self.round,
             session_round=self.sessions.get(change.session),

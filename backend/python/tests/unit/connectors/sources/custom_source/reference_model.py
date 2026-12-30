@@ -228,6 +228,9 @@ class Source:
         if state == "deleting":
             return Answer(loose=True) if p.remove_only else Answer(error="entity_deleting")
         if state in ("deleted", "swept"):
+            # A deleted group's id is used up: the grants made to it are still there.
+            if p.entity == "group" and not p.remove_only:
+                return Answer(error="group_id_retired")
             return self._bring_back(key, node, p)
         if state == "undefined":
             if p.remove_only:

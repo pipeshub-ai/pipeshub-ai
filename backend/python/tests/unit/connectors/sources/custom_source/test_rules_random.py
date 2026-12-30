@@ -788,7 +788,8 @@ class Run:
         named = {("group", g[1]) for n in self.model.nodes.values() for g in n.access.grants if g[0] == "group"}
         named |= {(k[0], n.parent) for k, n in self.model.nodes.items() if n.state == "live"}
         for key, node in list(self.model.nodes.items()):
-            if node.state in ("deleted", "swept", "undefined") and key not in named:
+            kept = key[0] == "group" and node.state in ("deleted", "swept")  # its row never expires
+            if node.state in ("deleted", "swept", "undefined") and key not in named and not kept:
                 self.model.forget(key)
                 self.product.rows.pop(key, None)
                 self.product.links.pop(key, None)
@@ -809,6 +810,10 @@ class Run:
                 if code == "item_deleted":
                     version = self.last.error.details["deleteVersion"]
                     code = self.send(replace(thing, session=session, restore_of=version))
+                if code == "group_id_retired":
+                    # Told the id is used up, the source has no members under it any more.
+                    self.outside.things[(thing.entity, thing.id)] = replace(
+                        thing, access=replace(thing.access, grants=frozenset()))
                 if code in CONFLICTS:
                     # An earlier message was lost, and a later one without its place got the same number.
                     tick = self.outside.now()

@@ -429,6 +429,9 @@ def decide(row: LedgerRow, change: Change, facts: Facts, now_ms: int) -> Decisio
         return _decide_removals(row, change, facts, now_ms)
     if state == "deleting":
         return _refused(row, change, facts, now_ms, _refuse("entity_deleting", retryable=True))
+    # The grants made to a deleted group are still there: its members, if it came back, would get them.
+    if change.entity == "group" and state in ("deleted", "swept"):
+        return _refused(row, change, facts, now_ms, _refuse("group_id_retired"))
     if state in ("deleted", "swept") and (problem := _check_restore(row, change, facts)):
         return _refused(row, change, facts, now_ms, problem)
     if row.kind and change.kind and change.kind != row.kind:
@@ -1002,6 +1005,8 @@ def decide_access_change(
     if state == "deleting":
         return refuse(_refuse("entity_deleting", retryable=True))
     if state in ("deleted", "swept"):
+        if change.entity == "group":
+            return refuse(_refuse("group_id_retired"))
         return refuse(_refuse("item_deleted", deleteVersion=row.delete_version))
     if state != "live":
         return refuse(_refuse("base_version_mismatch", currentAccessVersion=None), "conflict")
@@ -1023,7 +1028,9 @@ def decide_access_change(
     if dropped:
         add -= {Grant("org")}
     count = max(row.grant_count + len(add - stored) - len(remove), 0)
-    if change.entity == "item" and count > MAX_ITEM_GRANTS:
+    # Past this a delete or a shorter whole list of a group needs a job. A change that only takes away is never
+    # refused. A container has no limit here: where there are no groups, it is how a long list is made.
+    if change.entity != "container" and add - stored and count > MAX_ITEM_GRANTS:
         return refuse(_refuse("too_many_grants", field="add"))
     if additions_must_wait(change.entity, row.combine, add - stored, facts):
         return refuse(_held(facts))
@@ -1068,7 +1075,8 @@ def decide_delete(row: LedgerRow, target: DeleteTarget, now_ms: int, facts: Fact
     closed = {
         "pending_inherit_from": None, "pending_combine": None, "pending_container": None,
         "pending_parent": None, "list_job": None, "job_target": None, "adds_due": False,
-        "expires_at": now_ms + TOMBSTONE_MS,
+        # A group's id is never free again.
+        "expires_at": None if target.entity == "group" else now_ms + TOMBSTONE_MS,
     }
     # A job still has links to take apart, and keeps the place until it is done.
     gone = {"container": None, "parent": None}

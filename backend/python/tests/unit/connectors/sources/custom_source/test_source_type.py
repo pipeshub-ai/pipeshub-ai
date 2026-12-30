@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -43,6 +44,13 @@ if TYPE_CHECKING:
 
 TYPE = "Custom Source"
 APPS, GROUPS = CollectionNames.APPS.value, CollectionNames.GROUPS.value
+
+
+@pytest.fixture(autouse=True)
+def _users_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What closes a source is seen where groups cannot be written. A test that needs another edition sets its own."""
+    edition = replace(edition_services.custom_source_edition(), groups=None)
+    monkeypatch.setattr(edition_services, "custom_source_edition", lambda: edition)
 
 
 def source(**over: object) -> dict:

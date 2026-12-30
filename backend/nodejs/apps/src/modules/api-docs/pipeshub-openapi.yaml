@@ -546,9 +546,10 @@ tags:
       | `base_version_mismatch` | Send the whole list instead of a change. |
       | `kind_conflict` | Keep the stored `kind`; it cannot change. |
       | `has_children` | Delete what is under it first, or send `cascade: true`. |
-      | `too_many_grants` | Grant on a container and let the entries under it inherit; for a container itself, add readers with `/access/changes`. |
+      | `too_many_grants` | An item or a group holds at most 1,000, and nothing of a change that would pass it is applied: send its removals on their own. For more readers use groups where `capabilities.groups` is true, several if needed, or grant on a container. |
       | `too_many_items` | Delete items, or ask an admin to raise the limit. |
       | `groups_not_supported` | Name people in each grant instead of a group. |
+      | `group_id_retired` | The group was deleted. Send it under a new id, and send the access that named it again with that id. |
       | `org_grants_not_supported` | Name people instead of the organization. |
       | `access_required` | Send `access` with the entry: it is new, or its place changes. |
       | `restore_incomplete` | Send `content` and `access` with `restoreOf` (for a container, `name` and `access`). |
@@ -577,6 +578,7 @@ tags:
       | Code | What to do |
       |---|---|
       | `parent_not_defined` | Send the parent item; the link to it forms then. |
+      | `group_not_defined` | Send the group. A deleted group needs a new id, and the access that named it has to be sent again. |
       | `email_pending` | Nothing to do now: the person has no access yet. If you need to send the entry again, it will appear as `resend_needed`. |
       | `repeated_large_list` | Put the list on a container and let the items inherit it. |
   - name: Custom Source Admin
@@ -34155,8 +34157,8 @@ components:
           enum:
           - reader
           description: The only role; it may be left out.
-      description: 'A group of this source. Groups are not supported: an entry with this grant is refused with `groups_not_supported`
-        and is not stored.'
+      description: 'A group of this source. Where `capabilities.groups` of `GET /ingest` is false, an entry with this grant
+        is refused with `groups_not_supported` and is not stored.'
     IngestOrgGrant:
       type: object
       additionalProperties: false
@@ -34994,7 +34996,7 @@ components:
         restoreOf:
           allOf:
           - $ref: '#/components/schemas/IngestVersion'
-          description: 'Brings back a deleted entry: send the `deleteVersion` of the `item_deleted` error, together
+          description: 'Brings back a deleted entry (never a group): send the `deleteVersion` of the `item_deleted` error, together
             with `content` and `access` (for a container, `name` and `access`). A file has to be uploaded again.'
     IngestContainer:
       type: object
@@ -35037,7 +35039,7 @@ components:
         restoreOf:
           allOf:
           - $ref: '#/components/schemas/IngestVersion'
-          description: 'Brings back a deleted entry: send the `deleteVersion` of the `item_deleted` error, together
+          description: 'Brings back a deleted entry (never a group): send the `deleteVersion` of the `item_deleted` error, together
             with `content` and `access` (for a container, `name` and `access`). A file has to be uploaded again.'
     IngestItem:
       type: object
@@ -35158,7 +35160,7 @@ components:
         restoreOf:
           allOf:
           - $ref: '#/components/schemas/IngestVersion'
-          description: 'Brings back a deleted entry: send the `deleteVersion` of the `item_deleted` error, together
+          description: 'Brings back a deleted entry (never a group): send the `deleteVersion` of the `item_deleted` error, together
             with `content` and `access` (for a container, `name` and `access`). A file has to be uploaded again.'
       description: '`type`, `people`, `links` and `fields` together are at most 64 KB. `title` is one line: a tab or
         line break is refused. A `parent` cannot be the item itself, and `inheritFrom: parent` or `container` needs
@@ -35409,6 +35411,7 @@ components:
           - too_many_grants
           - too_many_items
           - groups_not_supported
+          - group_id_retired
           - org_grants_not_supported
           - access_required
           - restore_incomplete
@@ -35481,6 +35484,7 @@ components:
           type: string
           x-extensible-enum:
           - parent_not_defined
+          - group_not_defined
           - email_pending
           - repeated_large_list
         ref:
@@ -36172,6 +36176,7 @@ components:
           - unresolved
           - resend_needed
           - parent_not_defined
+          - group_not_defined
           - repeated_large_list
           - invalid_entry
           - duplicate_id
@@ -36187,6 +36192,7 @@ components:
           - too_many_grants
           - too_many_items
           - groups_not_supported
+          - group_id_retired
           - org_grants_not_supported
           - access_required
           - restore_incomplete
@@ -37467,13 +37473,16 @@ x-ingest-codes:
       action: 'Delete what is under it first, or send `cascade: true`.'
     too_many_grants:
       retryable: false
-      action: Grant on a container and let the entries under it inherit; for a container itself, add readers with `/access/changes`.
+      action: 'An item or a group holds at most 1,000, and nothing of a change that would pass it is applied: send its removals on their own. For more readers use groups where `capabilities.groups` is true, several if needed, or grant on a container.'
     too_many_items:
       retryable: false
       action: Delete items, or ask an admin to raise the limit.
     groups_not_supported:
       retryable: false
       action: Name people in each grant instead of a group.
+    group_id_retired:
+      retryable: false
+      action: The group was deleted. Send it under a new id, and send the access that named it again with that id.
     org_grants_not_supported:
       retryable: false
       action: Name people instead of the organization.
@@ -37543,6 +37552,8 @@ x-ingest-codes:
   warning:
     parent_not_defined:
       action: Send the parent item; the link to it forms then.
+    group_not_defined:
+      action: Send the group. A deleted group needs a new id, and the access that named it has to be sent again.
     email_pending:
       action: 'Nothing to do now: the person has no access yet. If you need to send the entry again, it will appear as `resend_needed`.'
     repeated_large_list:
@@ -75568,9 +75579,10 @@ paths:
     post:
       tags:
       - Custom Source Push
-      summary: Create or update groups (not supported)
-      description: 'Groups are not supported: each entry is refused with `groups_not_supported` and nothing is stored.
-        `capabilities.groups` of `GET /ingest` says so beforehand. Name people in each grant instead.'
+      summary: Create or update groups
+      description: 'Sends each group with its whole member list; a grant that names the group gives its members access.
+        Where `capabilities.groups` of `GET /ingest` is false, each entry is refused with `groups_not_supported` and nothing
+        is stored: name people in each grant instead.'
       operationId: upsertIngestGroups
       security:
       - ingestCredential:
@@ -75603,7 +75615,7 @@ paths:
                 $ref: '#/components/schemas/IngestResultAnswer'
               examples:
                 refused:
-                  summary: Groups are not supported
+                  summary: Where groups are not supported
                   value:
                     failed: 1
                     results:
@@ -76500,8 +76512,8 @@ paths:
       tags:
       - Custom Source Push
       summary: Get the stored and indexing state of entries
-      description: Results list items, then containers, then groups; `index` is the place in that list. Groups are
-        not supported. A client that loads many items does better with the counts of `GET /ingest` and with `GET /ingest/problems`.
+      description: Results list items, then containers, then groups; `index` is the place in that list.
+        A client that loads many items does better with the counts of `GET /ingest` and with `GET /ingest/problems`.
         A request body is at most 1 MB.
       operationId: getIngestStatus
       security:

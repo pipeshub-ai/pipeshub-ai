@@ -1296,7 +1296,7 @@ class Writer:
             combine_all_supported="combineAll" in capabilities,
             undefined_groups=frozenset(
                 external for key, external in named.items()
-                if key not in refs or refs[key].state == "undefined"
+                if key not in refs or refs[key].state in ("undefined", "deleted", "swept")
             ),
             item_limit_reached=source.item_limit is not None and items >= source.item_limit,
             round=source.round,
