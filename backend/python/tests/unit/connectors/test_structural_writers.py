@@ -821,6 +821,8 @@ _SCAN_REVIEWED = {
     # Knowledge-hub listing state, as stamp_kh_listing_state is (HARMLESS by the classes' definition): no edge is added, removed or retyped
     # and no access rule, model, place or trash state changes, so nothing a vector point's scope fields are made of moves.
     "stamp_kh_children_order": "SETs only the children order stamps (khFrom, khOrd, khChild) on hierarchy edges",
+    # CG13: the start re-applies the relation enum of nodeRelations and recordLinks (BINDS); that is a collection schema, not an edge.
+    "ensure_schema": "names NODE_RELATIONS only to guard and apply its JSON schema; writes no edge",
 }
 
 

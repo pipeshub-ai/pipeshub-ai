@@ -21,12 +21,14 @@ from app.modules.parsers.code_parser.models import DECLARATION, EXPLICIT
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
-__all__ = ["OVERRIDING_KINDS", "BlockRow", "SymbolIndex", "build_symbol_index"]
+__all__ = ["BIND_REF", "OVERRIDING_KINDS", "BlockRow", "SymbolIndex", "build_symbol_index"]
 
 # The kinds the method index holds, so the only ones OVERRIDES edges are drawn between (edge_builder) and the
 # only ones whose override lookup the code-graph tools make.
 OVERRIDING_KINDS = frozenset({"method", "constructor"})
 
+# A file's referencedNames entry for a binding key it holds (code_graph/bindings.py).
+BIND_REF = "=bind:"
 _CAND_CACHE_ITEMS = 200_000     # decoded candidate lists kept at once (items)
 _REPEAT = re.compile(r"#\d+(?=\.|$)")
 _REPEAT_LAST = re.compile(r"#\d+$")
@@ -394,6 +396,9 @@ class SymbolIndex:
     # blocks are spread over the scan, and each merge into a spilled table is a read and a write).
     _staged: dict | None = None
     _refs_done: set = field(default_factory=set)      # records whose codeFiles references were added (they are the same for every block)
+    # Records whose codeFiles references carry a binding key (``=bind:``, code_graph/bindings.py): the binding table reads these
+    # alone, never every record's references (on a spilled index that read is the whole table).
+    binding_records: set[str] = field(default_factory=set)
 
     @classmethod
     def spilled(cls, store: Any) -> SymbolIndex:  # noqa: ANN401
@@ -488,6 +493,10 @@ class SymbolIndex:
             for record_id, items in staged[key].items():
                 _extend_set(table, record_id, items)
 
+    def _note_bindings(self, record_id: str, refs: Iterable[str]) -> None:
+        if any(isinstance(n, str) and n.startswith(BIND_REF) for n in refs):
+            self.binding_records.add(record_id)
+
     def _extend(self, kind: str, table: Any, record_id: str, items: Iterable[str]) -> None:  # noqa: ANN401
         if self._staged is None:
             _extend_set(table, record_id, items)
@@ -520,8 +529,11 @@ class SymbolIndex:
             if self.denormalised:
                 if row.record_id not in self._refs_done:
                     self._refs_done.add(row.record_id)
+                    self._note_bindings(row.record_id, file_refs)
                     self._extend("refs", self.referenced_names_by_record, row.record_id, file_refs)
             else:
+                if self.referenced_names_by_record[row.record_id] is not file_refs:   # once per record, not per block
+                    self._note_bindings(row.record_id, file_refs)
                 self.referenced_names_by_record[row.record_id] = file_refs
         else:
             self._extend("refs", self.referenced_names_by_record, row.record_id, [

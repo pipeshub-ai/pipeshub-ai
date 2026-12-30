@@ -10,7 +10,7 @@ implementations, or declarations, in more than one file links nothing (counted i
 ambiguous name is not guessed.
 
 The table is built once per symbol index from the files whose ``referencedNames`` carry a ``=bind:`` key
-(``block_projection``), never from a scan of every block.
+(``block_projection``), which the index notes as it is built: never a scan of every block or every file's names.
 """
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import RecordRelations
 from app.modules.code_graph.guards import lang_family
+from app.modules.code_graph.symbol_index import BIND_REF
 from app.modules.parsers.code_parser.bindings import (
     BINDS_MARK,
     BOUND_MARK,
@@ -35,9 +36,8 @@ __all__ = ["BIND_REF", "BIND_TARGET", "RESOLUTION_BINDING", "binding_refs", "cha
            "link_module_member", "registration_partners"]
 
 RESOLUTION_BINDING = "binding"
-# A file's referencedNames entry for a binding key it holds (block_projection), and the changedNames entry a change
-# to one gives: the files at the key's other end are re-resolved.
-BIND_REF = "=bind:"
+# BIND_REF (symbol_index): a file's referencedNames entry for a binding key it holds (block_projection), and the
+# changedNames entry a change to one gives: the files at the key's other end are re-resolved.
 _BINDS = RecordRelations.BINDS.value
 _CALLS = RecordRelations.CALLS.value
 _INFERRED = "INFERRED"
@@ -80,9 +80,7 @@ def _table(builder: _Builder) -> _Table:
     resolving = builder.resolving
     builder.resolving = None    # the table is the repo's, read by no one record
     try:
-        for record_id, names in list(index.referenced_names_by_record.items()):
-            if not any(isinstance(n, str) and n.startswith(BIND_REF) for n in names or ()):
-                continue
+        for record_id in sorted(index.binding_records):
             for block_id in index.blocks_by_record[record_id] or ():
                 row = index.rows[block_id]
                 for word in row.modifiers or ():
