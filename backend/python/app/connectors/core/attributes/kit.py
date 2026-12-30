@@ -334,6 +334,9 @@ class AttributeKit:
         # A save that heals a rolled-back scope raises every kept key's type generation, as a type change does.
         retyped = frozenset(d.key for d in found.definitions if heals or (
             (b := before.get(d.key)) is not None and (b.type, b.cardinality) != (d.type, d.cardinality)))
+        # A key new to a stored scope takes a new type generation too (a removed key that returns looks new), so its
+        # records' old values already read unknown: demoted with the rest, but its failed demotion does not fail the pass.
+        joined = frozenset(d.key for d in found.definitions if prior and d.key not in before)
         cut: set[str] = set()
         if fetch_within is not None:
             kept = dict(fetch_within(found.fetched))
@@ -347,7 +350,7 @@ class AttributeKit:
                   and (d.values_chunk > FIRST_CHUNK or (d.values_chunk == FIRST_CHUNK and d.key in restored))}
         removed_keys = ({d.key for d in stored} | set(held)) - live
         # A retyped key's records hold values read under the old type: none is current until it is read again.
-        demoted = placed | removed_keys | cut | retyped
+        demoted = placed | removed_keys | cut | retyped | joined
         if demoted:
             # Before the scope is saved: once saved, the next pass reads a placed key as carried and would keep an
             # ``indexed`` it earned in another chunk, and a removed key keeps an ``indexed`` the records read while it

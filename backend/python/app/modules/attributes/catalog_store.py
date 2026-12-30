@@ -20,8 +20,9 @@ which documents need re-projecting. A removed key leaves no row; ``epoch_floor``
 removed key had, and a key that is new to the scope starts above it, so a key that comes back never reuses an epoch
 documents may still carry for it.
 
-``type_gen`` counts the scope's changes of type: a save in which a kept key's type or cardinality changed raises it by
-one and writes the new number on each such key's row (``_type_gen``), in the generation the same swap publishes, so a
+``type_gen`` counts the scope's changes of type: a save in which a kept key's type or cardinality changed, or a key
+joined a scope that already has a pointer (a removed key that returns looks new), raises it by one and writes the new
+number on each such key's row (``_type_gen``), in the generation the same swap publishes, so a
 reader never sees the new type without its number. A record's values stamped with an older number were read under the
 old type and read as unknown (``values_pass.connector_stale``). A scope's first pointer starts the count at the time in
 seconds, above any count of saves, so a scope written again after its pointer was lost never repeats a number its
@@ -224,13 +225,16 @@ def _count_of(value: object) -> int | None:
 
 
 def _next_type_gens(old: Sequence[AttributeDefinition], kept: Sequence[AttributeDefinition], held: object,
-                    now_s: int, *, every_key: bool) -> tuple[dict[str, int], int]:
+                    now_s: int, *, every_key: bool, joined_count: bool) -> tuple[dict[str, int], int]:
     """Each kept key's type generation and the scope's after a save from ``old``. ``held`` is the pointer's count (none
     on a first pointer, or one an older build wrote: the time in seconds then). A retyped key, or every key with
-    ``every_key`` (a history no generation recorded), takes the count one higher; any other key keeps its own."""
+    ``every_key`` (a history no generation recorded), takes the count one higher; any other key keeps its own.
+    ``joined_count``: a key new to a scope that already has a pointer takes it too. A removed key leaves no row, so
+    one that returns looks new, and its records may still hold values read under the type it had before."""
     base = _count_of(held) or now_s
     old_by_key = {d.key: d for d in old}
-    retyped = {d.key for d in kept if every_key or ((b := old_by_key.get(d.key)) is not None and _retyped(b, d))}
+    retyped = {d.key for d in kept if every_key or (
+        (b := old_by_key.get(d.key)) is not None and _retyped(b, d)) or (joined_count and b is None)}
     count = base + 1 if retyped else base
     gens = {d.key: count if d.key in retyped else (old_by_key[d.key].type_gen if d.key in old_by_key else 0)
             for d in kept}
@@ -578,7 +582,7 @@ class GenerationalCatalogStore:
                 floor = above
             now = self._now_ms()
             type_gens, type_gen = _next_type_gens(old, kept, (pointer or {}).get(TYPE_GEN), now // 1000,
-                                                  every_key=rolled_back or lost)
+                                                  every_key=rolled_back or lost, joined_count=pointer is not None)
             pages = paginate([_page_row(row, epochs[row["key"]], type_gens[row["key"]]) for row in rows])
             gen = f"{now:013d}-{secrets.token_hex(4)}"
             await self._write_pages(org_id, scope, gen, pages)

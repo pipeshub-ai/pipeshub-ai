@@ -300,7 +300,8 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
   (`values_pass.chunk_token`, `#c<n>`, at most `MAX_VALUE_PASSES`) to `attr_unknown` and `rv_unknown`, for chunks
   holding a filterable key of the connector that the source claims. `values_pass.key_is_unknown` is the only test of
   "unknown" a reader uses: a token speaks only for a source-claimed key the record holds no value for.
-- **A retyped key is unknown until read again.** A save that changes a kept key's type or cardinality raises the scope's
+- **A retyped key is unknown until read again.** A save that changes a kept key's type or cardinality, or adds a key to a
+  scope that already has a pointer (a removed key leaves no row, so one that returns looks new), raises the scope's
   `type_gen` in the catalog pointer and writes it on the key (`AttributeDefinition.type_gen`). Each chunk's write
   stamps the number its writer read before the source call (`"g<chunk>"` in `valuesAsOf`); a record whose stamp is
   older, or missing, is unknown for the key (`values_pass.connector_stale`), and the projection lists the key in

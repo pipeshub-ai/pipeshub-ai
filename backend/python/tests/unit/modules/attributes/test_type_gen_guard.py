@@ -125,6 +125,23 @@ def test_a_change_of_type_raises_the_scope_count_in_the_same_swap_and_marks_only
     asyncio.run(run())
 
 
+def test_a_removed_key_that_returns_under_another_type_takes_a_new_number() -> None:
+    """A removed key leaves no row, so the catalog cannot tell its return from a new key. Its records may still hold
+    values read under the type it had: kept at 0, those values would read as current under the new one."""
+    async def run() -> None:
+        store = _store(InMemoryConfigService())
+        await _save(store, _def("points", AttributeType.TEXT), _def("team"))
+        stamp = await store.type_gen(ORG, CONN)
+        await _save(store, _def("team"))
+        back = await _save(store, _def("points", AttributeType.NUMBER), _def("team"))
+        points = back[f"{CONN}/points"]
+        assert points.type_gen > stamp and back[f"{CONN}/team"].type_gen == 0
+        node = _node({points.key: "3"}, {"1": 100, vp.gen_entry(1): stamp})
+        assert vp.connector_stale(node, points), "a value read before the key left reads as current after it returns"
+
+    asyncio.run(run())
+
+
 def test_a_change_of_cardinality_is_a_change_of_type() -> None:
     async def run() -> None:
         store = _store(InMemoryConfigService())
