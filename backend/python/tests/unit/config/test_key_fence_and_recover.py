@@ -11,6 +11,7 @@ import io
 import json
 import logging
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -395,6 +396,47 @@ async def test_a_started_service_establishes_the_fence_and_keeps_a_lease() -> No
         await asyncio.sleep(0.05)
         assert parse_fence(await inner.get_raw(FENCE_KEY)).fp == fingerprint_of_secret(A)
         assert fingerprint_of_secret(A)[:8] in await live_fingerprints(inner)
+
+
+@pytest.mark.parametrize("hidden", [False, True])
+async def test_a_failed_lease_renewal_says_why_and_the_next_one_tries_again(
+    hidden: bool, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every store wraps a failed write in ConnectionError: the line names the cause, and leaves out a text the database
+    client marked as hidden."""
+    from app.config import key_fence
+    from app.utils.error_class import mark_error
+
+    class Stopped(Exception):
+        pass
+
+    writes = 0
+
+    async def refused(*_args: object, **_kwargs: object) -> bool:
+        nonlocal writes
+        writes += 1
+        if writes > 1:
+            return True
+        cause = OSError("no space left at db-host-7c1")
+        if hidden:
+            mark_error(cause, hide_text=True)
+        raise ConnectionError(f"Failed to create key: {cause}") from cause
+
+    sleep = AsyncMock(side_effect=[None, Stopped])  # one renewal fails, the next succeeds, then the loop is stopped
+    inner = InMemoryKeyValueStore(log)
+    monkeypatch.setattr(inner, "create_key", refused)
+    monkeypatch.setattr(key_fence, "asyncio", SimpleNamespace(sleep=sleep))
+    with caplog.at_level(logging.WARNING, logger="lease-test"), pytest.raises(Stopped):
+        await key_fence.keep_lease(_store(inner, A), "connectors", logging.getLogger("lease-test"))
+
+    assert writes == 2
+    [line] = [r for r in caplog.records if r.name == "lease-test"]
+    assert line.levelno == logging.WARNING and line.getMessage() == "Could not renew the key fence lease"
+    assert (line.error_type, line.cause_type) == ("ConnectionError", "OSError")
+    if hidden:
+        assert_not_logged([line], "db-host-7c1")
+    else:
+        assert "Failed to create key: no space left" in line.error_message
 
 
 async def _quarantined_by_b(inner: InMemoryKeyValueStore) -> str:

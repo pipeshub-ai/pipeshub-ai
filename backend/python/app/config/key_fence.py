@@ -296,5 +296,9 @@ async def keep_lease(encrypted_store: Any, service: str, log: logging.Logger) ->
         try:
             await write_lease(raw_store, fp, instance)
         except Exception as e:
-            log.warning("Could not renew the key fence lease: %s", type(e).__name__)
+            # Imported here: at top level it cycles (error_class -> base_client -> jwt -> configuration_service -> here).
+            from app.utils.error_class import innermost_type, log_failure
+
+            # Every store raises ConnectionError whatever went wrong, so the line needs the cause. WARNING: it is tried again.
+            log_failure(log, "Could not renew the key fence lease", e, level=logging.WARNING, cause_type=innermost_type(e))
         await asyncio.sleep(LEASE_RENEW_SECONDS)
