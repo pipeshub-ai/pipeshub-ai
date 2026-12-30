@@ -378,13 +378,13 @@ def _field(cond: FieldCondition, row: Row) -> Verdict:
 
 def _missing(cond: FieldCondition, row: Row) -> Verdict:
     """Never unknown for most fields: carrying no value (or carrying one) is the fact asked about. A field that can be
-    not known is unknown either way where its value is not known (``value_not_known``), and a record outside its types
+    not known is unknown either way where its value is not known (``_value_not_known``), and a record outside its types
     neither lacks nor carries it (a mail has no file size to lack)."""
     value = field_value(row, cond.field)
     spec = field_spec(cond.field)
     if _may_be_unknown(spec) and not _of_types(spec, row):
         return Verdict(False)
-    if value_not_known(row, cond.field, value):
+    if _value_not_known(row, cond.field, value):
         return Verdict(None, frozenset({cond.field}))
     return Verdict((value in (None, [])) is cond.missing)
 
@@ -393,7 +393,7 @@ def _may_be_unknown(spec: RecordField) -> bool:
     return spec.missing_is_unknown or bool(spec.unknown_values) or spec.store is Store.MAIL
 
 
-def value_not_known(row: Row, name: str, value: Any = None) -> bool:  # noqa: ANN401 - the field's value, already read
+def _value_not_known(row: Row, name: str, value: Any = None) -> bool:  # noqa: ANN401 - the field's value, already read
     """Whether ``row`` holds no value for the field ``name`` that is known to be none, as ``missing`` and a grouping
     by the field both judge it: a field that can be not known (``missing_is_unknown``, ``unknown_values``, a mail field)
     whose value is not known, or a pull request that may hold one and has not written it (``_pull_request_may_hold``).
@@ -760,7 +760,7 @@ def _aggregate_unknown(name: str, row: Row) -> bool:
     date), judged as conditions and groupings judge it. Any other field without a value holds none."""
     if is_attribute_key(name):
         return attr.is_unknown(row, name)
-    return value_not_known(row, name)
+    return _value_not_known(row, name)
 
 
 def _group_label(value: object) -> str:
@@ -939,7 +939,7 @@ def without_group(query: RecordQuery, rows: list[Row]) -> dict[str, list[Row]]:
         if not _group_keys(query, row):
             unknown = (attr.is_unknown(row, str(by.field)) if is_attribute_key(by.field)
                        else by_commenter and may_be_in_another_group(query, row)
-                       or name is not None and value_not_known(row, name))
+                       or name is not None and _value_not_known(row, name))
             out[VALUE_UNKNOWN if unknown else NO_VALUE].append(row)
     return {why: lacking for why, lacking in out.items() if lacking}
 
