@@ -3,9 +3,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from app.config.constants.arangodb import Connectors, OriginTypes, RecordType
+from app.config.constants.arangodb import Connectors, OriginTypes
 from app.models import mail_fields
-from app.models.entities import MailRecord
+from app.models.entities import MailRecord, RecordType
 from app.models.mail_fields import (
     MAIL_FIELD_PROPERTIES,
     address_fields,
@@ -66,7 +66,8 @@ def test_a_stored_mail_reads_its_fields_back() -> None:
     mail_doc = {"threadId": "t", "isParent": False, **{MAIL_FIELD_PROPERTIES[k]: v for k, v in VALUES.items()}}
     record_doc = {
         "_key": "r1", "orgId": "o1", "recordName": "s", "recordType": "MAIL", "externalRecordId": "m1",
-        "version": 0, "origin": "CONNECTOR", "connectorName": Connectors.OUTLOOK.value,
+        "version": 0, "origin": "CONNECTOR", "connectorName": Connectors.OUTLOOK.value, "connectorId": "c1",
+        "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
     }
     record = MailRecord.from_arango_record(mail_doc, record_doc)
     assert {k: getattr(record, k) for k in VALUES} == VALUES
