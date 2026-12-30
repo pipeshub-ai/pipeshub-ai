@@ -91,7 +91,7 @@ source call and no connector change. They are read for `FILE` records only
 (`FILE_TYPES`): the record node holds `mimeType` and `sizeInBytes` for other
 types too (a mail's `text/html`), where the fields do not apply. A question
 whose top-level condition, grouping or aggregate names one of them, and that
-names no record type, scans `FILE` records only (`FILE_FIELDS`, pushed as
+names no record type anywhere (an `any_of` branch counts), scans `FILE` records only (`FILE_FIELDS`, pushed as
 `record_types`), so mail does not use up the scan cap.
 
 - **Names.** The unit is in `size_bytes` because the tool description lists

@@ -190,6 +190,9 @@ def pushdown(query: RecordQuery, attributes: AttributeBinding | None = None, *, 
 
 def _about_files(query: RecordQuery) -> bool:
     """Whether a condition every match must hold, the grouping or the aggregate reads a file's own facts."""
+    if any(isinstance(c, FieldCondition) and c.field == "record_type" for c in walk_conditions(query.where)):
+        # A record type named anywhere, an any_of branch too, is the asker's choice of types.
+        return False
     named = {c.field for c in query.where if isinstance(c, FieldCondition) and not c.attribute}
     if query.group_by is not None:
         named.add(query.group_by.field)

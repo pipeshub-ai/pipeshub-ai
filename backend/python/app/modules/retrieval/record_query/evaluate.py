@@ -171,6 +171,9 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
         return None
     if name == SIZE_BYTES:
         return _file_size(row, spec)
+    if name == "extension" and _folder(row):
+        # OneDrive stores an extension for a folder whose name has a dot (``Plans.pdf``); a folder has none.
+        return None
     value = stored_value(row, spec)
     if name in _LOWER_CASED and isinstance(value, str):
         # One form per value, so a group never splits pdf, PDF and .pdf.
@@ -334,7 +337,7 @@ def _not_written(spec: RecordField, row: Row) -> bool:
     have yet."""
     if spec.name == CONTENT_STATE or (spec.missing_is_unknown and _of_types(spec, row) and not _folder(row)):
         return True
-    if spec.unknown_values and _told_unknown(spec, stored_value(row, spec)):
+    if spec.unknown_values and _of_types(spec, row) and _told_unknown(spec, stored_value(row, spec)):
         return True
     if (carried := carries(spec.name, row)) is not None:
         return carried is not Carries.NEVER
