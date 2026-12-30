@@ -13,7 +13,6 @@ Every stored value, index and backfill depends on this form, so a change to it r
 
 from __future__ import annotations
 
-import re
 import unicodedata
 from email.utils import getaddresses
 from typing import TYPE_CHECKING
@@ -98,67 +97,115 @@ def _bare_address(bare: str) -> str | None:
     return f"{unicodedata.normalize('NFC', local).lower()}@{normal_domain}"
 
 
-_QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"')
-# Whitespace next to "@" or "." is folding the RFC allows; whitespace anywhere else in an address is not.
-_FOLDING = re.compile(r"\s*([@.])\s*")
+# Deeper comment nesting than any real header has; the stdlib parser recurses per level and fails past about a thousand.
+_MAX_COMMENT_DEPTH = 32
 
 
-def _unquoted(text: str) -> list[tuple[str, bool]]:
-    """``text`` cut into (segment, is_quoted) pieces."""
+def _segments(text: str) -> list[tuple[str, bool]] | None:
+    """``text`` less its comments, cut into (segment, is_quoted) pieces in one pass. ``None`` when a quote or comment
+    is left open or comments nest past ``_MAX_COMMENT_DEPTH``."""
     pieces: list[tuple[str, bool]] = []
-    last = 0
-    for match in _QUOTED.finditer(text):
-        pieces.append((text[last:match.start()], False))
-        pieces.append((match.group(0), True))
-        last = match.end()
-    pieces.append((text[last:], False))
+    current: list[str] = []
+    quoted = escaped = False
+    depth = 0
+    for char in text:
+        if escaped:
+            escaped = False
+            if not depth:
+                current.append(char)
+        elif char == "\\" and (quoted or depth):
+            escaped = True
+            if not depth:
+                current.append(char)
+        elif depth:
+            if char == "(":
+                depth += 1
+                if depth > _MAX_COMMENT_DEPTH:
+                    return None
+            elif char == ")":
+                depth -= 1
+        elif quoted:
+            current.append(char)
+            if char == '"':
+                pieces.append(("".join(current), True))
+                current, quoted = [], False
+        elif char == '"':
+            pieces.append(("".join(current), False))
+            current, quoted = [char], True
+        elif char == "(":
+            depth = 1
+        else:
+            current.append(char)
+    if quoted or depth or escaped:
+        return None
+    pieces.append(("".join(current), False))
     return pieces
 
 
-def _without_comments(text: str) -> str:
+def _unfolded(segments: list[tuple[str, bool]]) -> str | None:
+    """The segments joined, with the folding the RFC allows next to ``@`` and ``.`` removed in one pass; ``None``
+    when whitespace is left anywhere else outside quotes (``a b@x.com``, ``a@exa mple.com``)."""
     out: list[str] = []
-    for segment, quoted in _unquoted(text):
+    for index, (segment, quoted) in enumerate(segments):
         if quoted:
             out.append(segment)
             continue
-        depth = 0
-        for char in segment:
-            if char == "(":
-                depth += 1
-            elif char == ")" and depth:
-                depth -= 1
-            elif not depth:
-                out.append(char)
-    return "".join(out)
+        i, n = 0, len(segment)
+        while i < n:
+            if not segment[i].isspace():
+                out.append(segment[i])
+                i += 1
+                continue
+            j = i
+            while j < n and segment[j].isspace():
+                j += 1
+            before = out[-1] if out else ""
+            after = segment[j] if j < n else ""
+            edge = (not out and index == 0) or (j == n and index == len(segments) - 1)
+            if not (edge or before in "@." and before or after in "@." and after):
+                return None
+            i = j
+    return "".join(out).strip()
 
 
-def _mailbox_text(entry: str) -> str:
+def _mailbox_text(entry: str) -> str | None:
     """The address as written in one entry: inside the angle brackets when there are any, else the entry less its
-    group name, comments and folding."""
-    text = _without_comments(entry).strip()
-    plain = "".join(segment if not quoted else '"' * len(segment) for segment, quoted in _unquoted(text))
+    group name; comments and folding removed. ``None`` when the entry is not well formed."""
+    segments = _segments(entry.strip())
+    if segments is None:
+        return None
+    text = "".join(segment for segment, _ in segments).strip()
+    plain = "".join('"' * len(segment) if quoted else segment for segment, quoted in _segments(text) or [])
     opening = plain.rfind("<")
     if opening >= 0:
         closing = plain.find(">", opening)
-        text = text[opening + 1:closing if closing >= 0 else len(text)]
+        if closing < 0:
+            return None
+        text = text[opening + 1:closing]
     else:
         colon, at = plain.find(":"), plain.find("@")
         if 0 <= colon < at:  # "Team: a@x.com" opens a group
             text = text[colon + 1:]
-    return "".join(
-        segment if quoted else _FOLDING.sub(r"\1", segment) for segment, quoted in _unquoted(text.strip())
-    ).strip()
+    inner = _segments(text.strip())
+    return None if inner is None else _unfolded(inner)
 
 
 def _entry_address(entry: str) -> str | None:
     """The address one header entry holds, or ``None``. The parser joins words split by spaces
-    (``a@exa mple.com`` gives ``a@example.com``), so what it returns must be what the entry writes, less comments
-    and folding: a display name or a neighbouring entry never vouches for it."""
+    (``a@exa mple.com`` gives ``a@example.com``) and repairs what it can, so what it returns must be what the entry
+    writes, less comments and folding: a display name or a neighbouring entry never vouches for it. An entry that is
+    not well formed is not handed to the parser at all."""
     entry = entry.strip()
     if entry.endswith(";"):  # the end of a group
         entry = entry[:-1]
     written = _mailbox_text(entry)
-    for _name, bare in getaddresses([entry]):
+    if not written:
+        return None
+    try:
+        parsed = getaddresses([entry])
+    except RecursionError:
+        return None
+    for _name, bare in parsed:
         if bare and bare == written:
             return _bare_address(bare)
     return None

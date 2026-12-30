@@ -7,6 +7,7 @@ the stored form: it raises MAIL_ADDRESS_FORM_VERSION and needs a pass over every
 from __future__ import annotations
 
 import ast
+import time
 from pathlib import Path
 
 import pytest
@@ -68,6 +69,12 @@ ADDRESS_CORPUS = [
     ("a@exa mple.com", None),
     # A display name that reads like the joined guess does not vouch for it.
     ('"a@example.com" <a@exa mple.com>', None),
+    # An angle bracket left open is not an address, though the parser would repair it.
+    ("<a@x.com", None),
+    ("Ann <a@x.com", None),
+    # Whitespace in an unquoted local part is not folding; inside quotes it is part of the address.
+    ("a b@x.com", None),
+    ('"a b"@x.com', '"a b"@x.com'),
     ("a@-bad-.dé", None),
     ("", None),
     (None, None),
@@ -133,6 +140,29 @@ def test_a_malformed_entry_drops_only_itself() -> None:
 def test_another_entry_does_not_vouch_for_a_guessed_address() -> None:
     assert mail_addresses('"b@example.com" <b@exa mple.com>, c@y.com') == ["c@y.com"]
     assert mail_addresses("b@example.com (b@example.com), b@exa mple.com") == ["b@example.com"]
+
+
+def test_deeply_nested_comments_drop_only_their_entry() -> None:
+    # The stdlib parser recurses once per level and raises past about a thousand.
+    deep = "a" + "(" * 1100 + "x" + ")" * 1100 + "@x.com"
+    assert mail_addresses(["a@x.com", deep, "b@y.com"]) == ["a@x.com", "b@y.com"]
+    assert normalise_mail_address("a(((c)))@x.com") == "a@x.com"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "a" + '\\"' * 50_000 + "@x.com",  # escaped quotes with no closing quote
+        "a" + " " * 50_000 + "b@x.com",  # a whitespace run next to neither "@" nor "."
+        '"' + "a" * 50_000,  # a quote left open
+    ],
+    ids=["escaped-quotes", "whitespace-run", "open-quote"],
+)
+def test_a_long_malformed_entry_is_read_in_linear_time(raw) -> None:
+    # Quadratic scanning took seconds at a few thousand characters; one pass takes milliseconds at fifty thousand.
+    started = time.perf_counter()
+    assert mail_addresses(raw) == []
+    assert time.perf_counter() - started < 2.0
 
 
 def test_non_addresses_are_left_out_of_a_list() -> None:
