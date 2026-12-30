@@ -9,17 +9,27 @@ import contextlib
 import functools
 from typing import TYPE_CHECKING
 
+from unittest.mock import AsyncMock
+
 import pytest
 from kiota_abstractions.method import Method
 from kiota_abstractions.request_information import RequestInformation
 from ms_graph_fakes import _StubAdapter
 from msgraph.generated.models.drive_item import DriveItem
 from test_sharepoint_online_sync_behaviour import (  # noqa: F401  (fixtures)
+    OPS_DRIVE,
+    SITE_ID,
     api,
     connector,
+    delta_pages,
+    delta_url,
+    file_item,
+    page,
+    root_item,
     serve_eng_and_ops,
 )
 
+from app.connectors.sources.microsoft.sharepoint_online.draft_visibility import CURRENT
 from app.sources.client.http.read_only import SourceWriteRefused
 from tests.support.read_only_census import (
     ClientCensus,
@@ -54,10 +64,23 @@ async def write(sp: SharePointConnector, plant: str) -> None:
 PLANTS = ["graph_delete", "graph_patch_through_the_probe", "rest_post", "batch_with_write"]
 
 
+def shown_as_current(sp: SharePointConnector) -> None:
+    """Which version a reader sees is not what these tests are about: the current one."""
+    sp._shown_file_version = AsyncMock(return_value=CURRENT)
+
+
+def serve_no_changes(api) -> None:  # noqa: F811
+    """The libraries' saved delta links answer with nothing changed."""
+    full = page([root_item(), file_item("i1", "plan.pdf"), file_item("i2", "budget.pdf")], delta_link=delta_url("d1"))
+    delta_pages(api, {None: full, "d1": page([], delta_link=delta_url("d1"))})
+    api.on("GET", f"/v1.0/sites/{SITE_ID}/drives/{OPS_DRIVE}/root/delta", page([], delta_link=delta_url("o1", OPS_DRIVE)))
+
+
 @pytest.fixture
 async def synced(connector, api, db) -> SharePointConnector:  # noqa: F811
     serve_eng_and_ops(api)
     await connector.run_sync()
+    shown_as_current(connector)
     return connector
 
 
@@ -81,6 +104,7 @@ class TestEveryClientRefusesWrites:
         serve_eng_and_ops(api)
         built = await ready_connector(api, db, checkpoints)
         await built.run_sync()
+        shown_as_current(built)
         await built.reindex_records([db.records["i1"]])
         await read_body_offline(await built.stream_record(db.records["i1"]), monkeypatch)
         assert census.aiohttp_sessions, "the file's download session was built and seen"
@@ -106,8 +130,9 @@ class TestARefusedWriteFailsTheOperation:
                    for r in api.requests[before:]), "the refused write never reached the source"
 
     async def test_a_refusal_in_an_earlier_run_does_not_fail_the_next(
-        self, synced, monkeypatch: pytest.MonkeyPatch
+        self, synced, api, monkeypatch: pytest.MonkeyPatch  # noqa: F811
     ) -> None:
+        serve_no_changes(api)
         with monkeypatch.context() as m:
             plant_in_run(synced, m, "graph_delete")
             with pytest.raises(SourceWriteRefused):
