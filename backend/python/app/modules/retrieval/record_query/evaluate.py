@@ -735,7 +735,7 @@ def unassigned(query: RecordQuery, rows: list[Row]) -> list[Group]:
     state category, under that raw status. By state category or a list field: records
     that carry none, those of a type we keep none for (a file), and those not known
     to (unknown). By another field, a month or people in a role: those that do
-    not carry it."""
+    not carry it, and apart from them those whose value is not known."""
     by = query.group_by
     if by is None:
         return []
@@ -755,7 +755,12 @@ def unassigned(query: RecordQuery, rows: list[Row]) -> list[Group]:
         name = by.field or by.month or by.person_role or "person"
         label = (policy.NO_READABLE_PARENT if by.field and not is_attribute_key(by.field)
                  and field_spec(by.field).store is Store.PARENT else f"(no {name})")
-        return [_group(query, NO_VALUE, label, lacking)]
+        # A record whose value is not known (a chat record with no author edge, a value never read) is not one that
+        # has none: a line of its own, so "(no author)" is never shown as exact for it.
+        unknown = [row for row in lacking if may_be_in_another_group(query, row)]
+        known = [row for row in lacking if not may_be_in_another_group(query, row)]
+        return [_group(query, key, text, rows_in) for key, text, rows_in in (
+            (NO_VALUE, label, known), (VALUE_UNKNOWN, f"unknown ({name} not known)", unknown)) if rows_in]
     members: dict[str, list[Row]] = defaultdict(list)
     for row in rows:
         if row.get("organizations"):
