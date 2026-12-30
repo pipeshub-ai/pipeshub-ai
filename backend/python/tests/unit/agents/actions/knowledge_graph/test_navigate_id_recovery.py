@@ -20,6 +20,7 @@ from app.agents.actions.knowledge_graph.ops.scope import (
     SELECTION_OUTSIDE_MESSAGE,
 )
 from app.modules.agents.qna.chat_state import remember_record_ids, remember_shown_nodes
+from app.modules.demo_data.chat import EXCLUDED_APP_IDS_STATE_KEY
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 
 APP = "ad8eb47f-b36b-4341-b775-a74dc4c1a833"
@@ -107,6 +108,15 @@ class TestTheReplyForAnUnknownId:
         assert f"- {FILE} (Terms.docx)" in text
         assert f"The closest to the id you used is {FILE} (Terms.docx)." in text
 
+    @pytest.mark.parametrize("between", [5, 40])
+    async def test_two_equally_close_ids_name_neither_however_long_the_list(self, between: int) -> None:
+        state = _state()
+        twins = [BUCKET[:-1] + "1", BUCKET[:-1] + "2"]
+        others = [f"{i:08x}-0000-4000-8000-{i:012x}" for i in range(between)]
+        remember_shown_nodes(state, dict.fromkeys([twins[0], *others, twins[1]], "group"))
+        _, text = await _navigate(state, BUCKET[:-1] + "3", _nothing())
+        assert f"- {twins[0]} (group)" in text and "closest" not in text
+
     async def test_a_conversation_that_showed_nothing_gets_the_plain_message(self) -> None:
         assert await _navigate(_state(), MISTYPED, _nothing()) == (False, NODE_NOT_FOUND_MESSAGE)
 
@@ -157,12 +167,25 @@ class TestWhatMayBeListed:
 
         async def check(*_: object, **__: object) -> set[str]:
             if failure == "slow":
-                await asyncio.sleep(30)
+                await asyncio.Event().wait()
             raise RuntimeError("graph down")
 
         monkeypatch.setattr(id_recovery, "_NODES_SECONDS", 0.01)
         monkeypatch.setattr("app.agents.actions.knowledge_graph.ops.scope.ids_the_user_can_read", check)
-        assert await id_recovery.unknown_node_hint(state, state["graph_provider"], "user-key-1", "org-1", MISTYPED) == ""
+        async with asyncio.timeout(20):  # its own limit must end the wait, not this one
+            hint = await id_recovery.unknown_node_hint(state, state["graph_provider"], "user-key-1", "org-1", MISTYPED)
+        assert hint == ""
+
+    async def test_a_switched_off_demo_app_and_its_records_are_not(self) -> None:
+        state = _state(**{EXCLUDED_APP_IDS_STATE_KEY: frozenset({APP})})
+        state["graph_provider"].get_nodes_by_field_in = AsyncMock(
+            return_value=[{"id": FILE, "connectorId": APP}, {"id": FOLDER, "connectorId": "other"}],
+        )
+        remember_record_ids(state, [FILE, FOLDER], names={FILE: "Demo file", FOLDER: "KB"})
+        remember_shown_nodes(state, {APP: "Demo"})
+        _, text = await _navigate(state, FILE[:-2] + "ac", _nothing())
+        assert f"- {FOLDER} (KB)" in text
+        assert "Demo" not in text and FILE not in text and APP not in text
 
 
 class TestRememberShownNodes:

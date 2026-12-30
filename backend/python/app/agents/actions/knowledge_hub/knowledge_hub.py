@@ -401,7 +401,8 @@ class KnowledgeHub:
             shown = {i.id: i.name for i in (*(p for p in places if p.id not in own_apps), *(response.items or []))}
             containers = {i: name for i, name in shown.items() if i and i not in {*fetchable, *placeholders}}
             note_named(self.state, nodes=list(containers))
-            remember_shown_nodes(self.state, containers)
+            # With the apps the ledger leaves out: the answer prints them as their groups' parents.
+            remember_shown_nodes(self.state, {p.id: p.name for p in places if p.id not in placeholders} | containers)
             return _format_browse_response(response)
 
         except Exception as e:

@@ -130,8 +130,9 @@ def unresolved_id_hint(
     lines.extend(f"- {_label(rid, known_record_names, shortener)}" for rid in listed)
 
     for wanted in unresolved:
-        match = closest_record_id(wanted, listed)
-        if match is None:
+        # Judged among all of them, so a tie with one the cut left out names nothing; and named only when listed.
+        match = closest_record_id(wanted, shown)
+        if match is None or match not in listed:
             continue
         label = _label(match, known_record_names, shortener)
         if len(unresolved) == 1:
@@ -152,11 +153,12 @@ async def unknown_node_hint(
 ) -> str:
     """Text to append when navigate cannot open `node_id`, or "": what this conversation showed that it can open.
 
-    Every id is checked again for this user and the turn's sources, people and dates. Where that fails, or takes
-    too long, nothing is listed.
+    Every id is checked again for this user and the turn's sources, people and dates, and those of a switched-off
+    demo app are left out: navigate reads them as not there. Where that fails, or takes too long, nothing is listed.
     """
     # Runtime import: scope pulls in the retrieval stack, which the callers of the text above do not need.
     from app.agents.actions.knowledge_graph.ops.scope import (
+        ids_not_in_hidden_apps,
         ids_the_user_can_read,
         ids_within_scope,
     )
@@ -175,9 +177,8 @@ async def unknown_node_hint(
     try:
         async with asyncio.timeout(extra_s(_NODES_SECONDS)):
             inside = await ids_within_scope(state, graph_provider, user_key, org_id, list(known), with_dates=True)
-            readable = await ids_the_user_can_read(
-                graph_provider, user_key, org_id, [rid for rid in known if rid in inside],
-            )
+            visible = await ids_not_in_hidden_apps(state, graph_provider, [rid for rid in known if rid in inside])
+            readable = await ids_the_user_can_read(graph_provider, user_key, org_id, visible)
     except Exception as exc:
         log_failure(logger, "navigate.recovery_list_unchecked", exc, include_error_text=False)
         return ""
