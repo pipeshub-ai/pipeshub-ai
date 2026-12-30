@@ -245,6 +245,7 @@ async def test_the_backfill_reads_issues_stored_before_commenters_in_one_call_pe
     ds.bulk_fetch_issues = AsyncMock(return_value=_bulk([
         {"id": "1", "fields": {"updated": UPDATED, "comment": {"comments": [PUBLIC, ROLE], "total": 2}}},
         {"id": "2", "fields": {"updated": "2024-02-01T00:00:00.000+0000", "comment": {"comments": [], "total": 0}}},
+        {"id": "5", "fields": {"updated": UPDATED, "comment": {"comments": [ROLE], "total": 1}}},
     ], errors=[{"id": "3"}]))
     connector._get_fresh_datasource = AsyncMock(return_value=ds)
     records = [
@@ -254,12 +255,14 @@ async def test_the_backfill_reads_issues_stored_before_commenters_in_one_call_pe
     answers = await connector._read_backfill_commenters(records)
 
     assert ds.bulk_fetch_issues.await_count == 1
-    assert ds.bulk_fetch_issues.await_args.kwargs == {"issueIdsOrKeys": ["1", "2", "3", "4"], "fields": ["comment", "updated"]}
+    assert ds.bulk_fetch_issues.await_args.kwargs == {"issueIdsOrKeys": ["1", "2", "3", "4", "5"], "fields": ["comment", "updated"]}
     assert isinstance(answers["r1"], CommentersRead) and [c.source_id for c in answers["r1"].commenters] == ["acc-pat"]
     assert answers["r2"] == SETTLED  # changed since stored: the next sync reads it with its text
     assert "r3" not in answers  # Jira could not answer it: left unread
     assert answers["r4"] == SETTLED  # gone
-    assert answers["r5"] == SETTLED  # written by a sync that reads commenters
+    # The newer revision's shape proves nothing: a connector that writes it without commenters (the personal one, or
+    # any while the writer is off) leaves no count, and the backfill asks only for records with none.
+    assert answers["r5"] == CommentersRead([], 0)
 
 
 # ---- the guard: authors come only from the shown comments ----

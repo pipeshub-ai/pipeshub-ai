@@ -65,6 +65,7 @@ from app.connectors.core.base.connector.source_user_listing import (
 )
 from app.connectors.core.base.connector.stream_purpose import is_streaming_for_indexing
 from app.connectors.core.base.data_processor.commenter_backfill import (
+    SETTLED,
     CommenterBackfill,
     CommentersRead,
 )
@@ -330,6 +331,10 @@ COMMENTERS_BACKFILL_SYNC_KEY = "commenters_backfill"
 
 class CommentsUnreadable(Exception):
     """A page's comments could not be read in full, so its blocks must not be indexed without them."""
+
+
+class CommentsGone(CommentsUnreadable):
+    """Confluence answered 404 for a page's comment listing: the page was deleted or the account lost access."""
 
 
 class ContentListing(NamedTuple):
@@ -6036,7 +6041,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
     async def _read_backfill_commenters(self, records: list[Record]) -> dict[str, CommentersRead | str]:
         """The commenters of stored pages and blog posts, for the commenter backfill, read as the indexing stream reads
         them: the same comment listings (footer and inline, with replies), the same shown comments and the same name
-        lookup. A page whose comments cannot be read is left unread."""
+        lookup. A page Confluence answers 404 for is gone and owes nothing; one whose comments cannot be read is left
+        unread."""
         answers: dict[str, CommentersRead | str] = {}
         for record in records:
             record_type = record.record_type if isinstance(record.record_type, RecordType) else RecordType(record.record_type)
@@ -6046,14 +6052,18 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     *await self._fetch_page_comments_recursive(str(record.external_record_id), record_type, "inline"),
                 ])
                 ids = {(c.get("version") or {}).get("authorId") for c in shown} - {None, UNNAMED}
-                names = await self._batch_fetch_user_display_names(ids)
+                apps: set[str] = set()
+                names = await self._batch_fetch_user_display_names(ids, apps_out=apps)
             except AtlassianQuotaExhausted:
                 raise
+            except CommentsGone:
+                answers[record.id] = SETTLED
+                continue
             except Exception as e:
                 log_failure(self.logger, "commenter_backfill.comments_unread", e, level=logging.INFO,
                             include_error_text=False, connector_id=self.connector_id, record_id=record.id)
                 continue
-            answers[record.id] = CommentersRead(*confluence_commenters(shown, names, self._comment_time))
+            answers[record.id] = CommentersRead(*confluence_commenters(shown, names, self._comment_time, apps=apps))
         return answers
 
     async def _store_streamed_commenters(self, record: Record, read: list[CommentersRead]) -> None:
@@ -6160,6 +6170,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     self.logger.warning(f"Unsupported record type for comments: {record_type}")
                     break
 
+                if response and response.status == HttpStatusCode.NOT_FOUND.value:
+                    raise CommentsGone(f"{comment_type} comments of {page_id}: the page is gone")
                 if not response or response.status != HttpStatusCode.SUCCESS.value:
                     raise CommentsUnreadable(
                         f"{comment_type} comments of {page_id} could not be read "
@@ -6489,12 +6501,13 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         author_ids_to_fetch.discard("Unknown")
 
         # Batch fetch user display names
+        app_authors: set[str] = set()
         user_display_names: dict[str, str] = await self._batch_fetch_user_display_names(
-            author_ids_to_fetch
+            author_ids_to_fetch, apps_out=app_authors,
         )
         if commenters_out is not None and comments_read:
             commenters_out.append(CommentersRead(*confluence_commenters(
-                [*footer_comments, *inline_comments], user_display_names, self._comment_time,
+                [*footer_comments, *inline_comments], user_display_names, self._comment_time, apps=app_authors,
             )))
 
         # Attach inline comments to blocks with user display names
@@ -7636,13 +7649,17 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
     async def _batch_fetch_user_display_names(
         self, 
-        author_ids: set[str]
+        author_ids: set[str],
+        *,
+        apps_out: set[str] | None = None,
     ) -> dict[str, str]:
         """
         Batch fetch user display names for a set of author IDs.
         
         Args:
             author_ids: Set of Confluence account IDs (authorId values)
+            apps_out: Given, receives the ids the lookup names as app accounts (``accountType: app``), which the
+                commenters count as nobody, as Jira's do
             
         Returns:
             Dictionary mapping author_id -> display_name
@@ -7677,6 +7694,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     user_data = result.json()
                     display_name = user_data.get("displayName", "Unknown")
                     user_map[author_id] = display_name
+                    if apps_out is not None and user_data.get("accountType") == "app":
+                        apps_out.add(author_id)
                 else:
                     self.logger.warning(f"Failed to fetch user {author_id}: HTTP {result.status}")
                     user_map[author_id] = "Unknown"

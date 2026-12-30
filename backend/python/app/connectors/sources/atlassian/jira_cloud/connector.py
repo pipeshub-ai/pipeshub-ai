@@ -6681,21 +6681,15 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
     async def _read_backfill_commenters(self, records: list[Record]) -> dict[str, CommentersRead | str]:
         """The commenters of stored issues, for the commenter backfill: one bulkfetch for the page (``comment`` and
-        ``updated`` only), and the extra comment pages of an issue with more than it embeds. An issue stored with the
-        comments its text shows in its revision was written by a sync that reads commenters, so it costs nothing. One
-        whose `updated` differs from the stored one is the next sync's, which reads its commenters with its text. One
-        Jira does not answer is gone. https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issues/
+        ``updated`` only), and the extra comment pages of an issue with more than it embeds. The backfill asks only for
+        issues with no stored count. One whose `updated` differs from the stored one is the next sync's, which reads its
+        commenters with its text. One Jira leaves out of both lists is gone; one it lists in ``issueErrors`` is left
+        unread, so the pass is not stamped. https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issues/
         #api-rest-api-3-issue-bulkfetch-post"""
         answers: dict[str, CommentersRead | str] = {}
-        asked: list[Record] = []
-        for record in records:
-            if ":" in str(record.external_revision_id or ""):
-                answers[record.id] = SETTLED
-            else:
-                asked.append(record)
-        if not asked:
+        if not records:
             return answers
-        ids = [str(r.external_record_id) for r in asked]
+        ids = [str(r.external_record_id) for r in records]
         response = await self._call_with_retry(
             lambda ds: ds.bulk_fetch_issues(issueIdsOrKeys=ids, fields=["comment", "updated"]),
             ctx="reading commenters for the commenter backfill",
@@ -6709,7 +6703,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             return answers
         read = {str(i.get("id")): i.get("fields") or {} for i in issues if isinstance(i, dict)}
         unanswered = {str(e.get("id")) for e in errors if isinstance(e, dict)}
-        for record in asked:
+        for record in records:
             external_id = str(record.external_record_id)
             fields = read.get(external_id)
             if fields is None:

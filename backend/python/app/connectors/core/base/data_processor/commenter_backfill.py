@@ -8,6 +8,7 @@ again. It is paced, bounded per run, and resumes from a cursor the connector kee
 stamps the node; a pass that had to leave any record unread starts again from the first record, so the stamp never
 covers a record without its commenters. A connector with no stored record when it first runs as a writer is stamped at
 once: everything it stores from then on is written with its commenters, and that first sync makes no extra call.
+A record that stores a ``commenterCount`` owes nothing and is not read; one whose write fails is left unread.
 """
 from __future__ import annotations
 
@@ -32,8 +33,8 @@ BACKFILL_PAUSE_SECONDS = 0.5
 # Time one run of the pass may take; the rest waits for the next sync.
 BACKFILL_RUN_SECONDS = 300.0
 
-# A reader's answer for a record that owes nothing: the source no longer has it, it changed since it was stored (the
-# next sync reads it with its commenters), or a sync that reads commenters already wrote it.
+# A reader's answer for a record that owes nothing: the source no longer has it, or it changed since it was stored (the
+# next sync reads it with its commenters).
 SETTLED = "settled"
 
 
@@ -167,19 +168,35 @@ class CommenterBackfill:
                 return
             outcome.pages += 1
             wanted = [r for r in page if self._wanted(r)]
-            answers = await self._read(wanted) if wanted else {}
-            for record in wanted:
+            # A stored count is the proof its commenters were written, whatever wrote it; the revision's shape is not
+            # (a connector may write the newer revision without commenters). It also makes a restarted pass cheap.
+            counted = await self._processor.records_with_commenter_count([r.id for r in wanted]) if wanted else set()
+            owed = [r for r in wanted if r.id not in counted]
+            answers = await self._read(owed) if owed else {}
+            for record in owed:
                 answer = answers.get(record.id)
                 if answer == SETTLED:
                     continue
-                if not isinstance(answer, CommentersRead):
-                    outcome.unread += 1
-                    cursor.missed = True
+                if isinstance(answer, CommentersRead) and await self._write(record, answer):
+                    outcome.written += 1
                     continue
-                await self._processor.link_record_commenters(record, answer.commenters, unlinked=answer.unlinked)
-                outcome.written += 1
+                outcome.unread += 1
+                cursor.missed = True
             cursor.after_key = page[-1].id
             await self._save(cursor.to_point())
+
+    async def _write(self, record: Record, read: CommentersRead) -> bool:
+        """Write one record's commenters. A failure leaves the record unread, for this pass to start again over it,
+        and never stops the pass: one record the store refuses must not hold back every record after it."""
+        try:
+            await self._processor.link_record_commenters(record, read.commenters, unlinked=read.unlinked)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log_failure(self._logger, "commenter_backfill.record_not_written", exc, level=logging.WARNING,
+                        include_error_text=False, connector_id=self._connector_id, record_id=record.id)
+            return False
+        return True
 
     def _wanted(self, record: Record) -> bool:
         kind = getattr(record.record_type, "value", record.record_type)

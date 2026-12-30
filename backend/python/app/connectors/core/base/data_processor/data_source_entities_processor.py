@@ -49,6 +49,7 @@ from app.connectors.core.base.connector.source_user_listing import (
 )
 from app.connectors.core.base.content_cache.types import StoredRow
 from app.connectors.core.base.data_processor.commenters import (
+    COMMENTER_COUNT_FIELD,
     COMMENTERS_BACKFILL_VERSION,
     COMMENTERS_BACKFILLED_FIELD,
     writes_commenters,
@@ -4025,6 +4026,20 @@ class DataSourceEntitiesProcessor:
         only = commenters_only(record, commenters, unlinked=unlinked)
         async with self._sync_transaction() as tx_store:
             await link_record_people(only, tx_store, self.logger, lambda e: self._must_propagate(e, tx_store))
+
+    async def records_with_commenter_count(self, record_ids: list[str]) -> set[str]:
+        """Those of ``record_ids`` whose node stores a ``commenterCount``: their commenters were written, so a
+        commenter backfill owes them nothing. A failed read raises."""
+        if not record_ids:
+            return set()
+        docs = await self.data_store_provider.graph_provider.get_nodes_by_field_in(
+            CollectionNames.RECORDS.value, "_key", record_ids, return_fields=["_key", COMMENTER_COUNT_FIELD],
+            raise_on_error=True,
+        )
+        return {
+            str(doc.get("_key") or doc.get("id")) for doc in docs
+            if isinstance(doc.get(COMMENTER_COUNT_FIELD), int) and not isinstance(doc.get(COMMENTER_COUNT_FIELD), bool)
+        }
 
     async def commenters_backfilled(self, connector_id: str) -> bool:
         """Whether the connector's commenter backfill has passed every record it had stored. A failed read raises."""

@@ -14,7 +14,7 @@ from app.connectors.sources.atlassian.core.people import atlassian_person
 from app.models.entities import Commenter, SourcePerson
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable, Collection, Iterable
 
 # What the comment headers print when the author's name could not be read (Jira's ``author.displayName`` missing,
 # Confluence's user lookup failed).
@@ -72,13 +72,17 @@ def jira_commenters(
 
 def confluence_commenters(
     shown: Iterable[dict[str, Any]], names: dict[str, str], parse_time: Callable[[str | None], int | None],
+    *, apps: Collection[str] = (),
 ) -> tuple[list[Commenter], int]:
     """Commenters of a Confluence page or blog post from the comments its text shows. The text names the current
-    version's author (``version.authorId``) through ``names``, the same lookup its headers print."""
+    version's author (``version.authorId``) through ``names``, the same lookup its headers print; ``apps`` holds the
+    authors that lookup named app accounts, which are nobody, as in Jira."""
 
     def author_of(comment: dict[str, Any]) -> SourcePerson | None:
         account_id = (comment.get("version") or {}).get("authorId")
-        return SourcePerson(source_id=account_id) if isinstance(account_id, str) and account_id else None
+        if not isinstance(account_id, str) or not account_id:
+            return None
+        return SourcePerson(source_id=account_id, is_service_account=account_id in apps)
 
     return commenters_named(
         shown,

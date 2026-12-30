@@ -83,9 +83,8 @@ def _keep(store: MagicMock) -> list[str]:
     return list(store.replace_record_entity_relations.await_args.kwargs["keep_edge_types"])
 
 
-def test_jira_cloud_and_confluence_cloud_write_commenters() -> None:
-    # Each joins in its own reviewed change; Data Center and the personal connectors are not approved yet.
-    assert COMMENTER_WRITERS == frozenset({Connectors.JIRA, Connectors.CONFLUENCE})
+def test_no_connector_writes_commenters_in_this_release() -> None:
+    assert COMMENTER_WRITERS == frozenset()
 
 
 def test_commented_by_is_a_new_edge_type() -> None:

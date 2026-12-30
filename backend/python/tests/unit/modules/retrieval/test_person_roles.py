@@ -59,12 +59,12 @@ def test_commenter_reads_its_own_edge_and_says_who_can_see_the_comment() -> None
     assert role.description == "wrote a comment on the record that everyone who can read it can see"
 
 
-def test_the_agent_is_offered_every_role_once_a_connector_writes_commenters() -> None:
-    assert OFFERED_ROLE_NAMES == ROLE_NAMES
+def test_the_agent_is_offered_every_role_but_one_no_connector_writes() -> None:
+    # No connector writes commenters yet: offered now, the role could never match.
+    assert OFFERED_ROLE_NAMES == tuple(n for n in ROLE_NAMES if n != "commenter")
     assert roles_with_hints() == (
         "assignee, reporter, creator, author (a mail's sender, a comment's writer), owner, editor (who last changed a "
-        "file or page), shared_with (a file's sharees), reviewer, recipient (to/cc of a mail), lead, mentioned, involved, "
-        "commenter"
+        "file or page), shared_with (a file's sharees), reviewer, recipient (to/cc of a mail), lead, mentioned, involved"
     )
 
 

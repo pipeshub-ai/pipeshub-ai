@@ -12,6 +12,7 @@ from app.config.constants.arangodb import Connectors, EntityRelations, OriginTyp
 from app.connectors.core.base.data_processor import (
     commenter_backfill as backfill_module,
 )
+from app.connectors.core.base.data_processor import commenters as commenters_module
 from app.connectors.core.base.data_processor.commenter_backfill import (
     BACKFILL_PAGE_SIZE,
     SETTLED,
@@ -33,6 +34,12 @@ from app.models.entities import (
 
 COMMENTED_BY = EntityRelations.COMMENTED_BY.value
 LOG = logging.getLogger("test.commenter.writers")
+
+
+@pytest.fixture(autouse=True)
+def jira_and_confluence_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The writers ship before the connectors join the list, so these cases name the writers themselves.
+    monkeypatch.setattr(commenters_module, "COMMENTER_WRITERS", frozenset({Connectors.JIRA, Connectors.CONFLUENCE}))
 
 
 def _ticket(connector: Connectors = Connectors.JIRA, **kw: object) -> TicketRecord:
@@ -70,11 +77,12 @@ async def test_a_commenters_only_write_keeps_every_other_person_edge_as_stored()
     assert store.batch_update_nodes.await_args.args[0] == [{"id": "rec-1", COMMENTER_COUNT_FIELD: 3}]
 
 
-def _processor(stamped: bool = False, pages: list[list[Record]] | None = None) -> MagicMock:
+def _processor(stamped: bool = False, pages: list[list[Record]] | None = None, counted: set[str] | None = None) -> MagicMock:
     processor = MagicMock()
     processor.commenters_backfilled = AsyncMock(return_value=stamped)
     processor.mark_commenters_backfilled = AsyncMock()
     processor.link_record_commenters = AsyncMock()
+    processor.records_with_commenter_count = AsyncMock(side_effect=lambda ids: {i for i in ids if i in (counted or set())})
     remaining = list(pages or [])
 
     async def page(connector_id: str, status: object, limit: int | None = None, after_key: str | None = None) -> list:
@@ -176,6 +184,92 @@ async def test_a_failed_page_is_logged_and_the_pass_resumes_later() -> None:
     read = AsyncMock(side_effect=RuntimeError("source down"))
     run = await _backfill(processor, read, _Cursor()).run()
     assert not run.done and run.written == 0
+
+
+async def test_a_record_that_stores_a_count_is_not_read_again_and_one_without_is_whatever_its_revision() -> None:
+    # "b" carries the newer revision with no count (written while its connector was not yet a writer): still owed.
+    pages = [[_rec("a"), _rec("b", external_revision_id="1700000000000:abc")]]
+    processor = _processor(pages=pages, counted={"a"})
+    read = AsyncMock(side_effect=lambda records: {r.id: CommentersRead([], 0) for r in records})
+    run = await _backfill(processor, read, _Cursor()).run()
+
+    assert [r.id for r in read.await_args.args[0]] == ["b"]
+    assert [c.args[0].id for c in processor.link_record_commenters.await_args_list] == ["b"]
+    assert run.done and run.written == 1
+    processor.mark_commenters_backfilled.assert_awaited_once_with("conn-1")
+
+
+async def test_a_restarted_pass_reads_only_the_records_still_without_a_count() -> None:
+    processor = _processor(pages=[[_rec("a"), _rec("b"), _rec("c")]], counted={"a", "c"})
+    read = AsyncMock(return_value={"b": CommentersRead([], 0)})
+    await _backfill(processor, read, _Cursor({"afterKey": "", "missed": False})).run()
+    assert [r.id for r in read.await_args.args[0]] == ["b"]
+
+
+async def test_a_page_whose_every_record_has_a_count_makes_no_source_call() -> None:
+    processor = _processor(pages=[[_rec("a"), _rec("b")]], counted={"a", "b"})
+    read = AsyncMock()
+    assert (await _backfill(processor, read, _Cursor()).run()).done
+    read.assert_not_awaited()
+
+
+async def test_a_failed_count_read_stops_the_run_before_the_cursor_moves_and_stamps_nothing() -> None:
+    processor = _processor(pages=[[_rec("a")]])
+    processor.records_with_commenter_count = AsyncMock(side_effect=RuntimeError("graph down"))
+    read, cursor = AsyncMock(), _Cursor()
+    run = await _backfill(processor, read, cursor).run()
+    assert not run.done and cursor.saved == []
+    read.assert_not_awaited()
+    processor.mark_commenters_backfilled.assert_not_awaited()
+
+
+async def test_one_failed_write_is_logged_by_id_and_the_pass_moves_on_without_stamping(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    processor = _processor(pages=[[_rec("a"), _rec("b")], [_rec("c")]])
+    processor.link_record_commenters = AsyncMock(side_effect=[RuntimeError("secret text 123"), None, None])
+    read = AsyncMock(side_effect=lambda records: {r.id: CommentersRead([Commenter(source_id="pat")]) for r in records})
+    cursor = _Cursor()
+    with caplog.at_level(logging.WARNING, logger=LOG.name):
+        run = await _backfill(processor, read, cursor).run()
+
+    assert [c.args[0].id for c in processor.link_record_commenters.await_args_list] == ["a", "b", "c"]
+    assert run.written == 2 and run.unread == 1 and run.restarted and not run.done
+    processor.mark_commenters_backfilled.assert_not_awaited()
+    assert cursor.point == {"afterKey": "", "missed": False}  # the next run reads the pass again
+    failures = [r for r in caplog.records if r.getMessage() == "commenter_backfill.record_not_written"]
+    assert len(failures) == 1 and failures[0].record_id == "a" and failures[0].connector_id == "conn-1"
+    assert "secret text" not in caplog.text
+
+
+async def test_a_cancelled_write_is_not_swallowed() -> None:
+    import asyncio
+
+    processor = _processor(pages=[[_rec("a")]])
+    processor.link_record_commenters = AsyncMock(side_effect=asyncio.CancelledError())
+    read = AsyncMock(return_value={"a": CommentersRead([], 0)})
+    with pytest.raises(asyncio.CancelledError):
+        await _backfill(processor, read, _Cursor()).run()
+
+
+async def test_the_processor_names_the_records_that_store_a_count() -> None:
+    from app.connectors.core.base.data_processor.data_source_entities_processor import (
+        DataSourceEntitiesProcessor,
+    )
+
+    graph = MagicMock()
+    graph.get_nodes_by_field_in = AsyncMock(return_value=[
+        {"_key": "a", COMMENTER_COUNT_FIELD: 0}, {"_key": "b", COMMENTER_COUNT_FIELD: None}, {"_key": "c"},
+        {"id": "d", COMMENTER_COUNT_FIELD: 4}, {"_key": "e", COMMENTER_COUNT_FIELD: True},
+    ])
+    fake = MagicMock()
+    fake.data_store_provider.graph_provider = graph
+    assert await DataSourceEntitiesProcessor.records_with_commenter_count(fake, ["a", "b", "c", "d", "e"]) == {"a", "d"}
+    assert graph.get_nodes_by_field_in.await_args.kwargs == {
+        "return_fields": ["_key", COMMENTER_COUNT_FIELD], "raise_on_error": True}
+    graph.get_nodes_by_field_in.reset_mock()
+    assert await DataSourceEntitiesProcessor.records_with_commenter_count(fake, []) == set()
+    graph.get_nodes_by_field_in.assert_not_awaited()
 
 
 async def test_a_stamped_connector_reads_nothing() -> None:

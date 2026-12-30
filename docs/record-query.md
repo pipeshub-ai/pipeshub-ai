@@ -1196,7 +1196,11 @@ record never read (no `commenterCount`).
 
 - **Writers.** Only a connector in `COMMENTER_WRITERS`
   (`connectors/core/base/data_processor/commenters.py`) writes the edges and
-  the count: Jira Cloud and Confluence Cloud. Each connector has one function
+  the count. The list is empty in this release: Jira Cloud and Confluence
+  Cloud have their writers in place (below) and join it in a later release,
+  once the release whose stores keep the edges is out and a question that
+  names a person in no role can be exact again. Until then their writers
+  change nothing stored and their backfill does not run. Each connector has one function
   that returns the comments its record's text shows, and the text builder and
   the commenters both take that list and nothing else; a guard test per
   connector fails if authors are read from the raw comment payload. A person
@@ -1223,7 +1227,8 @@ record never read (no `commenterCount`).
   Every footer and inline comment the text shows counts, replies too: a
   Confluence comment follows its page's restrictions and has none of its own.
   The author is the current version's `version.authorId`, as the text's
-  header names it. The write (`DataSourceEntitiesProcessor.link_record_commenters`)
+  header names it; an author the user lookup names an app account
+  (`accountType: app`) is nobody, never linked and never counted, as in Jira. The write (`DataSourceEntitiesProcessor.link_record_commenters`)
   replaces only `COMMENTED_BY` and the count, keeping every other person edge
   the sync wrote, and runs only on the indexing stream
   (`is_streaming_for_indexing`), never when a person opens the page. A failed
@@ -1235,14 +1240,23 @@ record never read (no `commenterCount`).
   theirs from `commenter_backfill.CommenterBackfill`, run after a sync's own
   work: pages of 100 stored records by key, a 0.5 s pause between pages and at
   most 5 minutes per run, resuming from a cursor in the connector's sync point.
-  It writes edges and the count only; no record is indexed again. Jira reads a
-  page with one bulkfetch (`comment` and `updated`), skips issues whose
-  revision shows a commenter-writing sync wrote them, and leaves one whose
-  `updated` moved to the next sync. Confluence reads each page as the indexing
-  stream does (two listings, one replies listing per comment, one user lookup
-  per author), and runs only while comments are indexed. A pass that had to
-  leave a record unread starts again, so the stamp never covers a record
-  without its commenters.
+  It writes edges and the count only; no record is indexed again. A record
+  that stores a `commenterCount` owes nothing and is not read
+  (`DataSourceEntitiesProcessor.records_with_commenter_count`): the stored
+  count, not the shape of the revision, is the proof, since a connector can
+  write the newer Jira revision without commenters (the personal Jira
+  connector, or any while it is not a writer), and a restarted pass re-reads
+  only what is still owed. Jira reads a page with one bulkfetch (`comment`
+  and `updated`) and leaves an issue whose `updated` moved to the next sync;
+  an issue missing from both lists of the answer is gone, and one it lists in
+  `issueErrors` is left unread, which keeps the stamp off. Confluence reads
+  each page as the indexing stream does (two listings, one replies listing
+  per comment, one user lookup per author), and runs only while comments are
+  indexed; a page whose comment listing answers 404 is gone and owes
+  nothing. A record whose write fails is logged by id
+  (`commenter_backfill.record_not_written`) and left unread, and the pass
+  moves on to the next one. A pass that had to leave a record unread starts
+  again, so the stamp never covers a record without its commenters.
 - **Cap.** At most `MAX_COMMENTERS_PER_RECORD` (50) commenter edges per
   record; `commenterCount` counts every person read, linked or not, and is set
   (0 included) whenever the comments were read.
@@ -1283,13 +1297,16 @@ record never read (no `commenterCount`).
   edges, and the store's filter drops a record without the person's edge
   before its count is read. A question that names a person in no role says
   it whenever a writer is in scope, for the same reason: the person may be a
-  record's commenter past the cap and hold no other role on it. Over sources
+  record's commenter past the cap and hold no other role on it. A question
+  that names a person in another role (`assignee`, say) says nothing: the
+  commenter edges play no part in it. Over sources
   that do not write commenters it says nothing, so every answer that ignored
   commenters before says what it said. A failed read of the stamps
   (`get_commenter_backfill_stamps`) says it too.
-- **What the agent sees.** Every API accepts the role, and the lists offered
-  to the model (`OFFERED_ROLE_NAMES` in Python, `OFFERED_PERSON_ROLES` in
-  Node) carry it now that a connector writes it.
+- **What the agent sees.** Every API accepts the role. The lists offered to
+  the model (`OFFERED_ROLE_NAMES` in Python, `OFFERED_PERSON_ROLES` in Node)
+  leave it out until a connector writes it: offered before, it could never
+  match.
 - **Stores.** Neo4j, ArangoDB and PostgreSQL each count a row's commenter
   edges in the store (`commenterEdges`), return `commenterCount` as stored,
   read the stamps, and carry a role-carrier set forward by the probe.
@@ -1297,6 +1314,15 @@ record never read (no `commenterCount`).
   commenters, as stale content does. Jira does not reliably move an issue's
   `updated` when a comment is deleted or restricted, so an incremental sync
   may not see it; a full sync does, and then indexes the text again.
+- **Known limit: a Confluence page has no count until it is indexed.** Its
+  commenters are read when indexing streams it, so a page not yet indexed,
+  or never indexed (filtered out, or failed), has no `commenterCount` and
+  reads as unknown for the role, even after the connector's first-sync stamp.
+- **Known limit: turning comment indexing off leaves stale edges.** With
+  "Index page/blog post comments" turned off, nothing reads a page's comments
+  any more, so the `COMMENTED_BY` edges and `commenterCount` stored before
+  stay as they were. Follow-up: clear them on the next indexing stream of the
+  page, leaving the count absent rather than 0.
 
 ## Judging possible matches
 

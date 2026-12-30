@@ -19,7 +19,10 @@ import pytest
 
 from app.config.constants.arangodb import Connectors
 from app.connectors.core.base.connector.stream_purpose import streaming_for_indexing
-from app.connectors.core.base.data_processor.commenter_backfill import CommentersRead
+from app.connectors.core.base.data_processor.commenter_backfill import (
+    SETTLED,
+    CommentersRead,
+)
 from app.connectors.sources.atlassian.confluence_cloud import (
     connector as confluence_module,
 )
@@ -48,7 +51,17 @@ def _comment(cid: str, author: str | None, text: str | None = "hello", *, parent
     return comment
 
 
-NAMES = {"acc-ada": "Ada", "acc-ben": "Ben", "acc-cy": "Cy", "acc-dee": "Unknown"}
+NAMES = {"acc-ada": "Ada", "acc-ben": "Ben", "acc-cy": "Cy", "acc-dee": "Unknown", "acc-bot": "Automation for Confluence"}
+APPS = {"acc-bot"}
+
+
+def _lookup(names: dict[str, str]) -> AsyncMock:
+    """The user lookup the headers make: names, and the ids it reads as app accounts into ``apps_out``."""
+    def look(ids: set[str], apps_out: set[str] | None = None) -> dict[str, str]:
+        if apps_out is not None:
+            apps_out.update(i for i in ids if i in APPS)
+        return {i: names.get(i, "Unknown") for i in ids}
+    return AsyncMock(side_effect=look)
 
 
 def _connector() -> ConfluenceConnector:
@@ -64,7 +77,7 @@ def _connector() -> ConfluenceConnector:
 async def _parse(connector: ConfluenceConnector, footer: list, inline: list, *, indexed: bool = True) -> tuple[Any, list]:
     connector._comments_indexed = AsyncMock(return_value=indexed)
     connector._fetch_page_comments_recursive = AsyncMock(side_effect=[footer, inline])
-    connector._batch_fetch_user_display_names = AsyncMock(side_effect=lambda ids: {i: NAMES.get(i, "Unknown") for i in ids})
+    connector._batch_fetch_user_display_names = _lookup(NAMES)
     out: list[CommentersRead] = []
     container = await connector._parse_confluence_page_to_blocks(
         page_data={"body": {"atlas_doc_format": {"value": json.dumps(_adf("page"))}}}, page_id="p-1",
@@ -147,7 +160,7 @@ async def test_a_failed_commenter_write_is_logged_and_the_text_is_still_served()
 async def test_the_backfill_reads_a_page_as_the_indexing_stream_does() -> None:
     connector = _connector()
     connector._fetch_page_comments_recursive = AsyncMock(side_effect=[[_comment("1", "acc-ada")], [_comment("2", "acc-dee")]])
-    connector._batch_fetch_user_display_names = AsyncMock(side_effect=lambda ids: {i: NAMES[i] for i in ids})
+    connector._batch_fetch_user_display_names = _lookup(NAMES)
     answers = await connector._read_backfill_commenters([_page_record()])
     assert [c.source_id for c in answers["r-1"].commenters] == ["acc-ada"] and answers["r-1"].unlinked == 1
 
@@ -156,6 +169,84 @@ async def test_the_backfill_leaves_a_page_whose_comments_cannot_be_read() -> Non
     connector = _connector()
     connector._fetch_page_comments_recursive = AsyncMock(side_effect=confluence_module.CommentsUnreadable("x"))
     assert await connector._read_backfill_commenters([_page_record()]) == {}
+
+
+async def test_an_app_account_is_nobody_never_linked_and_never_counted() -> None:
+    footer = [_comment("1", "acc-ada"), _comment("2", "acc-bot"), _comment("3", "acc-bot", parent="2")]
+    container, out = await _parse(_connector(), footer, [])
+    assert [c.source_id for c in out[0].commenters] == ["acc-ada"] and out[0].unlinked == 0
+    # The text still shows the app's comment under its header.
+    assert "Automation for Confluence" in " ".join(str(b.data) for b in container.blocks)
+
+
+async def test_the_backfill_counts_an_app_account_as_nobody_too() -> None:
+    connector = _connector()
+    connector._fetch_page_comments_recursive = AsyncMock(side_effect=[[_comment("1", "acc-bot")], [_comment("2", "acc-ben")]])
+    connector._batch_fetch_user_display_names = _lookup(NAMES)
+    answers = await connector._read_backfill_commenters([_page_record()])
+    assert [c.source_id for c in answers["r-1"].commenters] == ["acc-ben"] and answers["r-1"].unlinked == 0
+
+
+def _user(status: int, body: dict[str, Any] | None = None) -> MagicMock:
+    response = MagicMock(status=status)
+    response.json = MagicMock(return_value=body or {})
+    return response
+
+
+async def test_the_user_lookup_reads_app_accounts_from_the_account_type() -> None:
+    connector = _connector()
+    ds = MagicMock()
+    users = {
+        "acc-ada": _user(200, {"displayName": "Ada", "accountType": "atlassian"}),
+        "acc-bot": _user(200, {"displayName": "Automation", "accountType": "app"}),
+        "acc-cus": _user(200, {"displayName": "Cus", "accountType": "customer"}),
+        "acc-err": _user(500),
+    }
+    ds.get_user_v1 = AsyncMock(side_effect=lambda account_id: users[account_id])
+    connector._get_fresh_datasource = AsyncMock(return_value=ds)
+    apps: set[str] = set()
+    names = await connector._batch_fetch_user_display_names(set(users), apps_out=apps)
+    assert apps == {"acc-bot"}
+    assert names == {"acc-ada": "Ada", "acc-bot": "Automation", "acc-cus": "Cus", "acc-err": "Unknown"}
+    # Without a set to fill it answers as before.
+    assert await connector._batch_fetch_user_display_names({"acc-ada"}) == {"acc-ada": "Ada"}
+
+
+def _numbered_page() -> Record:
+    return _page_record().model_copy(update={"external_record_id": "101"})
+
+
+def _listing(status: int) -> MagicMock:
+    response = MagicMock(status=status)
+    response.json = MagicMock(return_value={"results": [], "_links": {}})
+    return response
+
+
+async def test_a_page_confluence_answers_404_for_is_settled_by_the_backfill() -> None:
+    connector = _connector()
+    ds = MagicMock()
+    ds.get_page_footer_comments = AsyncMock(return_value=_listing(404))
+    connector._get_fresh_datasource = AsyncMock(return_value=ds)
+    assert await connector._read_backfill_commenters([_numbered_page()]) == {"r-1": SETTLED}
+
+
+@pytest.mark.parametrize("status", [403, 500, 429])
+async def test_a_listing_refused_otherwise_leaves_the_page_unread(status: int) -> None:
+    connector = _connector()
+    ds = MagicMock()
+    ds.get_page_footer_comments = AsyncMock(return_value=_listing(status))
+    connector._get_fresh_datasource = AsyncMock(return_value=ds)
+    assert await connector._read_backfill_commenters([_numbered_page()]) == {}
+    ds.get_page_footer_comments.assert_awaited_once()
+
+
+async def test_a_gone_listing_is_still_unreadable_to_the_indexing_stream() -> None:
+    connector = _connector()
+    ds = MagicMock()
+    ds.get_page_footer_comments = AsyncMock(return_value=_listing(404))
+    connector._get_fresh_datasource = AsyncMock(return_value=ds)
+    with pytest.raises(confluence_module.CommentsUnreadable):
+        await connector._fetch_page_comments_recursive("1", RecordType.CONFLUENCE_PAGE, "footer")
 
 
 async def test_no_backfill_runs_while_comments_are_not_indexed() -> None:
