@@ -6,6 +6,8 @@ builds the slim image on the neo4j-kafka leg only and hands it to kind_smoke.sh 
 
 from __future__ import annotations
 
+import os
+import subprocess
 import unittest
 from pathlib import Path
 from typing import Any
@@ -26,6 +28,19 @@ class HelmWorkflowBuildImage(unittest.TestCase):
         self.assertIn("build_image", inputs, "workflow_dispatch has no build_image input")
         self.assertEqual(inputs["build_image"]["type"], "boolean")
         self.assertIs(inputs["build_image"]["default"], False)
+
+    def test_a_run_can_name_the_app_image_and_an_image_built_here_wins(self) -> None:
+        on = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))[True]
+        asked = on["workflow_dispatch"]["inputs"]["app_image"]
+        self.assertEqual((asked["type"], asked["default"]), ("string", ""))
+        install = next(s for s in steps() if s.get("name") == "Install and check health")
+        self.assertEqual(install["env"]["ASKED_IMAGE"], "${{ inputs.app_image }}")
+        # The step runs with a stand-in for kind_smoke.sh that prints the image it is given.
+        script = install["run"].replace("bash deployment/helm/tests/kind_smoke.sh", "printenv APP_IMAGE")
+        for built, named, used in (("", "", ""), ("", "repo:rc", "repo:rc"), ("pipeshub-ai:ci", "repo:rc", "pipeshub-ai:ci")):
+            out = subprocess.run(["bash", "-c", script], env={"PATH": os.environ["PATH"], "APP_IMAGE": built, "ASKED_IMAGE": named},
+                                 capture_output=True, text=True, check=True).stdout
+            self.assertEqual(out.strip(), used)
 
     def test_the_slim_image_is_built_once_on_the_neo4j_kafka_leg(self) -> None:
         built = [s for s in steps() if "docker build" in s.get("run", "")]

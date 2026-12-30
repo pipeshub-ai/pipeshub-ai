@@ -31,6 +31,7 @@ from app.services.graph_db.arango.arango_http_provider import (
 from app.services.graph_db.memory_collections import MEMORY_NODE_COLLECTIONS
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from tests.support import it_backends
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     import logging
@@ -86,7 +87,7 @@ async def connect_neo4j(logger: logging.Logger, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("NEO4J_USERNAME", "neo4j")
     monkeypatch.setenv("NEO4J_PASSWORD", NEO4J_PASSWORD)
     monkeypatch.setenv("NEO4J_DATABASE", "neo4j")
-    provider = Neo4jProvider(logger, MagicMock())
+    provider = Neo4jProvider(logger, InMemoryConfigService())
     if not await asyncio.wait_for(provider.connect(), timeout=60):
         raise ConnectionError("Neo4jProvider.connect returned False")
     if not await _neo4j_schema_present(provider):

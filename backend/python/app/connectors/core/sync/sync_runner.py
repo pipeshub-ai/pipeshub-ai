@@ -1304,6 +1304,14 @@ async def _write_progress_while_running(
         await asyncio.sleep(_PROGRESS_WRITE_INTERVAL_S)
 
 
+def _left_unread(connector: "BaseConnector") -> dict[str, object] | None:
+    """What a partial run says it left out (``last_sync_summary["skipped"]``, when that is a text), as the connector's
+    card shows it."""
+    summary = getattr(connector, "last_sync_summary", None)
+    skipped = summary.get("skipped") if isinstance(summary, dict) else None
+    return classify_sync_error(IncompleteSyncError(skipped)) if skipped and isinstance(skipped, str) else None
+
+
 def _run_record(
     progress: SyncProgress,
     outcome: SyncRunOutcome,
@@ -1312,6 +1320,7 @@ def _run_record(
     error: dict[str, object] | None,
     skip_code: str | None,
     started_by: str | None,
+    unread: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """The app-doc fields that close a run: history, the failure reason, and no live snapshot.
 
@@ -1322,7 +1331,7 @@ def _run_record(
     entry = progress.run_entry(
         outcome=outcome.value,
         finished_at=get_epoch_timestamp_in_ms(),
-        error=error if outcome is SyncRunOutcome.FAILED else None,
+        error=error if outcome is SyncRunOutcome.FAILED else unread,
         skip_code=skip_code,
         started_by=started_by,
     )
@@ -1940,7 +1949,8 @@ async def run_sync_task(
                     "Full sync could not reset the connector's sync points; nothing it did not see is unlinked, and a full sync is owed"
                 )
             # Also when no full sync is owed for it: on a retry that skipped the same part again, or when every bucket was refused.
-            source_read_in_part = not _full_sync_coverage(connector, seen).complete
+            coverage = _full_sync_coverage(connector, seen)
+            source_read_in_part = not coverage.complete or coverage.read_failed is True
         elif seen is None:
             # A quick sync too: one that could not read part of the source must not be shown as up to date.
             coverage = _full_sync_coverage(connector)
@@ -2015,7 +2025,8 @@ async def run_sync_task(
             partial=full_sync_cut_short or source_read_in_part or run_stats.parts_unread > 0,
         )
         record_for = functools.partial(
-            _run_record, progress, outcome, error=error_detail, skip_code=skipped_code, started_by=started_by
+            _run_record, progress, outcome, error=error_detail, skip_code=skipped_code, started_by=started_by,
+            unread=_left_unread(connector) if outcome is SyncRunOutcome.PARTIAL else None,
         )
         stop_cause = _stop_cause(lease, coordinator, lost=lease_lost) if outcome is SyncRunOutcome.STOPPED else None
         end_fields: dict[str, Any] = {

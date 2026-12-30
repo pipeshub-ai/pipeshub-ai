@@ -54,14 +54,21 @@ class SharePointAccessError(SharePointRestError):
     """
 
 
+class Gone(Exception):
+    """A listing named it, and it is no longer there (deleted, or moved to another library)."""
+
+    log_error_class = "not_found"
+
+
 @dataclass
 class ListPermissionScope:
     """Which parts of a SharePoint list carry their own permissions."""
     web_url: str
     list_url: str
     has_unique_role_assignments: bool
-    # Lower-cased list item UniqueId -> list item Id, for items with unique role assignments.
-    unique_items: dict[str, int]
+    # Lower-cased list item UniqueId -> list item Id, for items with unique role assignments; in a page library also
+    # for an item below a folder with them, with the folder's Id. None: not read yet, which is not "there are none".
+    unique_items: dict[str, int] | None
     # Lower-cased UniqueIds the read saw inheriting. An item in neither was not seen,
     # which is not the same as inheriting.
     inheriting_items: set[str] = field(default_factory=set[str])

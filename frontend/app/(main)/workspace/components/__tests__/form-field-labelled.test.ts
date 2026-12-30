@@ -200,13 +200,16 @@ export function unlabelledControls(file: string, text?: string): string[] {
   return out;
 }
 
+// This case reads the whole app and lib source trees, which is disk-bound when the file cache is cold, so it gets more than vitest's 5 s default.
+const SCAN_TIMEOUT_MS = 60_000;
+
 describe('FormField controls are named by their label', () => {
   it('FFLABEL-1: no control inside a FormField anywhere in the app is left without its label', () => {
     const found = [...sourceFiles(path.join(FRONTEND, 'app')), ...sourceFiles(path.join(FRONTEND, 'lib'))]
       .filter((f) => readFileSync(f, 'utf8').includes('<FormField'))
       .flatMap((f) => unlabelledControls(f));
     expect(found).toEqual([]);
-  });
+  }, SCAN_TIMEOUT_MS);
 
   it('FFLABEL-2: the check finds a raw input and a raw Select trigger, and accepts the wired forms', () => {
     const file = path.join(FRONTEND, 'app/x.tsx');

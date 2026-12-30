@@ -148,7 +148,7 @@ _SCOPED_LOOKUP_CALLERS = frozenset(
         ('services/graph_db/postgres/permissions.py', '_accessible_records'),
         ('services/graph_db/postgres/trash.py', 'reindex_record_group_records'),
         ('services/graph_db/postgres/trash.py', 'reindex_single_record'),
-        ('services/messaging/kafka/handlers/entity.py', '_after_user_deactivated'),
+        ('services/messaging/kafka/handlers/entity.py', '_pass_on'),
         ('services/messaging/kafka/handlers/entity.py', '_deleted_user_key'),
         ('services/messaging/kafka/handlers/entity.py', '_handle_user_added'),
         ('services/messaging/kafka/handlers/entity.py', '_handle_user_updated'),

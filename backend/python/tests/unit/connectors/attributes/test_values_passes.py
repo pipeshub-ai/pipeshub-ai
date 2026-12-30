@@ -531,6 +531,46 @@ async def test_a_removed_key_loses_indexed_before_the_scope_is_saved(source: typ
     assert await _state(config, f"{CONNECTOR}/1001") == cov.INDEXED, "only the removed key is demoted"
 
 
+def _without(*field_ids: str) -> Any:  # noqa: ANN401
+    def within(fetched: dict[str, Any]) -> dict[str, Any]:
+        return {fid: d for fid, d in fetched.items() if fid not in field_ids}
+    return within
+
+
+@pytest.mark.asyncio
+async def test_a_key_the_caller_cannot_select_loses_indexed_before_the_scope_is_saved() -> None:
+    # The record writes that follow replace each record's map without the key: should the sync stop before it records
+    # coverage, the next run must not read the key's values as current.
+    config, kit = InMemoryConfigService(), AttributeKit(FakeTicketsSource(), CONNECTOR, "FAKE")
+    fields = _site(5)
+    await _indexed_scope(config, kit, fields)
+    cut = f"{CONNECTOR}/1002"
+    found = await kit.register(config, ORG, fields, fetch_within=_without("1002"))  # type: ignore[arg-type]
+    assert "1002" not in found.fetched and found.cut == 1 and not found.values_deferred
+    assert await _state(config, cut) == cov.BUILDING
+    assert await _state(config, f"{CONNECTOR}/1001") == cov.INDEXED, "only the key left out is demoted"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_demotion_of_a_key_the_caller_cannot_select_fetches_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    # A write of the other keys would replace each record's map without this one while it still reads indexed, so no
+    # key is fetched: the record writes then keep every stored value until a demotion lands.
+    config, kit = InMemoryConfigService(), AttributeKit(FakeTicketsSource(), CONNECTOR, "FAKE")
+    fields = _site(5)
+    await _indexed_scope(config, kit, fields)
+
+    async def down(*_: Any, **__: Any) -> None:  # noqa: ANN401
+        raise ConnectionError("coverage store down")
+
+    with patch.object(cov.CoverageStore, "update", down), caplog.at_level(logging.WARNING):
+        found = await kit.register(config, ORG, fields, fetch_within=_without("1002"))  # type: ignore[arg-type]
+    deferred = failure_line(caplog.records, "attributes.adapter.placement_deferred", "unavailable", logging.WARNING)
+    assert deferred["cut"] == 1
+    assert found.fetched == {} and found.values_deferred, "an empty map alone would read as a source with no field"
+    assert await _state(config, f"{CONNECTOR}/1002") == cov.INDEXED
+    assert {d.values_chunk for d in found.definitions} == {1}, "the placement is still saved"
+
+
 @pytest.mark.asyncio
 async def test_a_removed_key_that_returns_to_chunk_one_is_building_until_a_full_pass(caplog: pytest.LogCaptureFixture) -> None:
     # The removal's demotion failed, so the key was saved deprecated with no chunk but still reads indexed; back in
@@ -544,9 +584,10 @@ async def test_a_removed_key_that_returns_to_chunk_one_is_building_until_a_full_
         raise ConnectionError("coverage store down")
 
     with patch.object(cov.CoverageStore, "update", down), caplog.at_level(logging.WARNING):
-        await kit.register(config, ORG, [f for f in fields if f["id"] != 1_002])  # type: ignore[arg-type]
+        found = await kit.register(config, ORG, [f for f in fields if f["id"] != 1_002])  # type: ignore[arg-type]
     deferred = failure_line(caplog.records, "attributes.adapter.placement_deferred", "unavailable", logging.WARNING)
     assert (deferred["keys"], deferred["removed"]) == (0, 1)
+    assert found.fetched and not found.values_deferred, "with no key cut, the keys still fetched are read"
     assert await _state(config, back) == cov.INDEXED
     with patch.object(cov.CoverageStore, "update", down):
         unplaced = await kit.register(config, ORG, fields)  # type: ignore[arg-type]

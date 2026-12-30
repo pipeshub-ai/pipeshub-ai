@@ -71,6 +71,12 @@ export interface User extends Document, Address {
     /** Epoch milliseconds, UTC. */
     grantedAt: number;
   }>;
+  /** The hold for custom sources and its two lives (`libs/repositories/user/push-hold.ts`). Written by the repositories only. */
+  pushHold?: string;
+  pushLife?: string;
+  pushClosedLife?: string;
+  /** The address the hold was decided for. */
+  pushAddress?: string;
 }
 
 export const userSchema = new Schema<User>(
@@ -139,6 +145,10 @@ export const userSchema = new Schema<User>(
       ],
       default: undefined,
     },
+    pushHold: { type: String, select: false },
+    pushLife: { type: String, select: false },
+    pushClosedLife: { type: String, select: false },
+    pushAddress: { type: String, lowercase: true, select: false },
   },
   { timestamps: true },
 );
@@ -146,6 +156,8 @@ export const userSchema = new Schema<User>(
 // The bare `@` list (`listOrgMembers`) reads one org's members by name, a few at a time: walked in this order, it
 // stops after the few it shows instead of sorting the whole org in memory for every new chat.
 userSchema.index({ orgId: 1, fullName: 1, _id: 1 });
+// who gave an address up without a note (`givenUpAmong`)
+userSchema.index({ orgId: 1, pushAddress: 1 });
 userSchema.index(
   { orgId: 1, deletedAt: 1 },
   { name: 'purge_due', partialFilterExpression: { isDeleted: true } },

@@ -15,6 +15,7 @@ raise: invalidation is best-effort, and the cache TTL is the backstop.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING
 
@@ -187,21 +188,28 @@ async def notify_connector_sync_completed(connector_id: str, org_id: str | None 
 
 
 async def notify_connector_permissions_changed(
-    connector_id: str, org_id: str | None = None
+    connector_id: str, org_id: str | None = None, *, at_once: bool = False
 ) -> None:
     """Someone may have lost (or gained) access to this connector's records.
 
     Call only after the write has committed: a search between the drop and the
-    commit would cache the old permissions again."""
-    await _bump_acl_version(org_id)
-    await _bump_epochs(lambda e: [e.connector_epoch_key(org_id, connector_id)])
-    invalidator = _state["invalidator"]
-    if invalidator is None:
-        return
-    try:
-        await invalidator.on_connector_permissions_changed(connector_id, org_id)
-    except Exception as e:  # pragma: no cover - the invalidator already swallows
-        _logger.warning("accessible-records invalidation failed: %s", error_text(e))
+    commit would cache the old permissions again. ``at_once``: the saved lists
+    are dropped before this returns, also when the connector changed a moment ago."""
+    async def move() -> None:
+        await _bump_acl_version(org_id)
+        await _bump_epochs(lambda e: [e.connector_epoch_key(org_id, connector_id)])
+
+    async def drop() -> None:
+        invalidator = _state["invalidator"]
+        if invalidator is None:
+            return
+        try:
+            await invalidator.on_connector_permissions_changed(connector_id, org_id, **({"at_once": True} if at_once else {}))
+        except Exception as e:  # pragma: no cover - the invalidator already swallows
+            _logger.warning("accessible-records invalidation failed: %s", error_text(e))
+
+    # Beside each other: the lists can be on another Redis than the counters, and are filled from the graph alone.
+    await asyncio.gather(move(), drop())
 
 
 async def notify_connector_slice_committed(connector_ids: Iterable[str | None], org_id: str | None) -> None:

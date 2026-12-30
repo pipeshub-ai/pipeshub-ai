@@ -110,6 +110,7 @@ def make_mock_connector() -> MagicMock:
     rsp.read_sync_point = AsyncMock(return_value=None)
     rsp.update_sync_point = AsyncMock()
     c.record_sync_point = rsp
+    c.bring_item_keys_in_line = AsyncMock()
 
     # No stored code records, so the code-id check finds nothing to move; a test that reads the store sets its own.
     stored = MagicMock()

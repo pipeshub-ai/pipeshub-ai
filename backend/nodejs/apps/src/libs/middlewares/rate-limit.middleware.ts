@@ -13,6 +13,12 @@ import { TooManyRequestsError } from '../errors/http.errors';
 import { isMcpRelay } from './mcp-relay';
 import { pathForLog } from './access-log.middleware';
 import { isInternalRoutePath } from './internal-route-guard.middleware';
+import {
+  LOCAL_UPLOAD_PATH,
+  readUploadLink,
+  UPLOAD_TOKEN_HEADER,
+  uploadLinkKey,
+} from '../../modules/storage/services/ingest-uploads.service';
 import { AuthenticatedUserRequest, AuthenticatedServiceRequest } from './types';
 import { SharedRateLimitStore } from './shared-rate-limit-store';
 
@@ -96,6 +102,21 @@ function isVerifiedServiceCall(
   }
 }
 
+/**
+ * The upload a send to a local upload link is for, when its token verifies here. Such a send is counted for its upload:
+ * a client uploading many files sends one or two for each, and must not use up its address's allowance with them.
+ */
+function verifiedUpload(req: Request, key: Buffer | null): string | undefined {
+  if (!key || req.method !== 'PUT' || req.path !== LOCAL_UPLOAD_PATH) {
+    return undefined;
+  }
+  const token = req.headers[UPLOAD_TOKEN_HEADER];
+  const link = typeof token === 'string' ? readUploadLink(key, token) : null;
+  return link === null
+    ? undefined
+    : `upload:${link.orgId}/${link.connectorId}/${link.uploadId}`;
+}
+
 let callerKeys: { key: KeyObject; algorithms: jwt.Algorithm[] }[] = [];
 
 /** Set once at boot: the keys session tokens and access tokens are signed with (a shared secret or a public key). */
@@ -173,13 +194,18 @@ export function createGlobalRateLimiter(
       ? toVerificationKey(scopedJwtSecret)
       : null;
   const scopedAlgorithms = scopedKey ? algorithmsFor(scopedKey) : [];
+  const uploadKey =
+    scopedJwtSecret !== undefined && scopedJwtSecret !== ''
+      ? uploadLinkKey(scopedJwtSecret)
+      : null;
   const config: Partial<Options> = {
     windowMs: 60 * 1000,
     max: maxRequestsPerMinute,
     standardHeaders: true,
     legacyHeaders: false,
 
-    keyGenerator: globalRateLimitKey,
+    keyGenerator: (req: Request): string =>
+      verifiedUpload(req, uploadKey) ?? globalRateLimitKey(req),
 
     skip: (req: Request): boolean => {
       if (isWebAppFile(req)) {
@@ -217,7 +243,8 @@ export function createGlobalRateLimiter(
 
     handler: (req: Request, res: Response): void => {
       const retryAfter = res.getHeader('Retry-After');
-      const rateLimitKey = globalRateLimitKey(req);
+      const rateLimitKey =
+        verifiedUpload(req, uploadKey) ?? globalRateLimitKey(req);
 
       logger.warn('Rate limit exceeded', {
         key: rateLimitKey,

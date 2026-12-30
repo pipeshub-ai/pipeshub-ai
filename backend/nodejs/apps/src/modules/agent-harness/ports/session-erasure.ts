@@ -96,7 +96,12 @@ export interface SessionRunLookup {
     orgId: string,
     sessionId: string,
   ): Promise<
-    Array<Pick<HarnessRun, 'runId' | 'status' | 'revision' | 'harnessMajor'>>
+    Array<
+      Pick<
+        HarnessRun,
+        'runId' | 'status' | 'revision' | 'harnessMajor' | 'requires'
+      >
+    >
   >;
 }
 

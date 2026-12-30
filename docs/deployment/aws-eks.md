@@ -160,7 +160,7 @@ FRONTEND_PUBLIC_URL=https://pipeshub.internal.example.com \
   ./deployment/helm/aws/install.sh
 ```
 
-The Ingress is an internal ALB. AWS still requires its subnets in two zones. The pods stay in `PIPESHUB_ZONE`.
+The Ingress is an internal ALB. AWS still requires its subnets in two zones. The pods stay in `PIPESHUB_ZONE`. If you upgraded such an install by hand before, [check that its load balancer is still internal](#check-that-an-internal-load-balancer-is-still-internal).
 
 ### What happens when one node fails
 
@@ -463,7 +463,7 @@ export PIPESHUB_INBOUND_CIDRS=203.0.113.0/24   # the address ranges that may rea
 ./deployment/helm/aws/install.sh
 ```
 
-A new release with an internet-facing load balancer is refused without `PIPESHUB_INBOUND_CIDRS`. Ranges that cover the internet also need `PIPESHUB_ALLOW_PUBLIC_ACCESS=true`. A values file in `PIPESHUB_EXTRA_VALUES` that sets `alb.ingress.kubernetes.io/inbound-cidrs` or `alb.ingress.kubernetes.io/security-groups` counts too. If you run `helm install` with `values-eks.yaml` yourself, set the `inbound-cidrs` annotation: the chart refuses a first install without it (an account that may not read namespaces gets a `Forbidden` error instead of the explanation). `helm upgrade` of a release you already have is not refused, and a renderer that does not ask the cluster (`helm template`, most GitOps tools) is not checked, so set the annotation there as well.
+A new release with an internet-facing load balancer is refused without `PIPESHUB_INBOUND_CIDRS`. Ranges that cover the internet also need `PIPESHUB_ALLOW_PUBLIC_ACCESS=true`. A values file in `PIPESHUB_EXTRA_VALUES` that sets `alb.ingress.kubernetes.io/inbound-cidrs` or `alb.ingress.kubernetes.io/security-groups` counts too. If you run `helm install` with `values-eks.yaml` yourself, set the `inbound-cidrs` annotation: the chart refuses a first install without it (an account that may not read namespaces gets a `Forbidden` error instead of the explanation). `helm upgrade` of a release you already have is not refused for missing ranges (only one that would make an internal load balancer internet-facing is, see [step 11](#11-upgrades)), and a renderer that does not ask the cluster (`helm template`, most GitOps tools) is not checked, so set the annotation there as well.
 
 The script checks the storage class, the EBS driver, the load balancer controller, and the node labels. It labels the namespace so the privileged sandbox can run, creates the Secret, then installs the chart and waits up to 30 minutes. The first install pulls large images; 10 to 15 minutes is normal.
 
@@ -624,13 +624,16 @@ During onboarding, on the Storage step, choose S3. Enter `$BUCKET` and `$AWS_REG
 
 ## 9. Connector OAuth
 
-Only the dashboard is public by default. Add a second host on port 8088 only if a connector needs an OAuth callback or a webhook. Set `config.connectorPublicBackend` to that public URL and list both hosts, because `--set` on a list replaces the whole list:
+Only the dashboard is public by default. Add a second host on port 8088 only if a connector needs an OAuth callback or a webhook. Set `config.connectorPublicBackend` to that public URL and list both hosts, because `--set` on a list replaces the whole list.
+
+Both hosts share one load balancer. If it is internal, a provider on the internet cannot deliver webhooks to the second host. An OAuth callback works there for users who can open the dashboard, because their browser makes the request.
+
+After the quick install, set `NAMESPACE` (`pipeshub` by default) and `PIPESHUB_HOST` (the dashboard's host name) first. The command stops if one is missing.
 
 ```bash
 helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai \
-  -n "$NAMESPACE" -f ./deployment/helm/pipeshub-ai/values-eks.yaml \
-  --reset-then-reuse-values \
-  --set "ingress.hosts[0].host=${PIPESHUB_HOST}" \
+  -n "${NAMESPACE:?set it to the namespace of the install, pipeshub by default}" --reset-then-reuse-values \
+  --set "ingress.hosts[0].host=${PIPESHUB_HOST:?set it to the host name of the dashboard}" \
   --set 'ingress.hosts[0].paths[0].path=/' \
   --set 'ingress.hosts[0].paths[0].pathType=Prefix' \
   --set 'ingress.hosts[1].host=connect.example.com' \
@@ -638,7 +641,6 @@ helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai \
   --set 'ingress.hosts[1].paths[0].pathType=Prefix' \
   --set 'ingress.hosts[1].paths[0].port=8088' \
   --set config.connectorPublicBackend=https://connect.example.com \
-  ${ALB_SSL_POLICY:+"--set-string=ingress.annotations.alb\.ingress\.kubernetes\.io/ssl-policy=${ALB_SSL_POLICY}"} \
   --wait --timeout 30m
 ```
 
@@ -730,11 +732,9 @@ Set the new app and sandbox versions, then upgrade:
 
 ```bash
 helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai \
-  -n "$NAMESPACE" -f ./deployment/helm/pipeshub-ai/values-eks.yaml \
-  --reset-then-reuse-values \
+  -n "${NAMESPACE:?set it to the namespace of the install, pipeshub by default}" --reset-then-reuse-values \
   --set image.tag=1.3.0-slim \
   --set config.sandboxDockerImage=pipeshubai/pipeshub-sandbox:1.3.0 \
-  ${ALB_SSL_POLICY:+"--set-string=ingress.annotations.alb\.ingress\.kubernetes\.io/ssl-policy=${ALB_SSL_POLICY}"} \
   --wait --timeout 30m
 ```
 
@@ -745,7 +745,9 @@ Two installs need more than the new tags:
 
 Then check what runs: `kubectl get deployment pipeshub-ai -n "$NAMESPACE" -o jsonpath='{.spec.template.spec.containers[0].image}'`.
 
-The command uses `--reset-then-reuse-values` (Helm 3.14 or later). It keeps the values `--reuse-values` keeps, described below, and also takes this chart's new defaults, which plain `--reuse-values` drops.
+The command uses `--reset-then-reuse-values` (Helm 3.14 or later). It keeps every value the release was installed with: the public URL, the ingress hosts, the load balancer's scheme, address ranges, security groups, certificate and TLS policy, the storage classes, node placement, the image repository and the existing Secret. It also takes the new defaults of the chart's `values.yaml`, which plain `--reuse-values` drops.
+
+Do not add `-f values-eks.yaml` to it, here or in any other `helm upgrade` of an installed release. A file given again wins over the stored values, so everything that `values-eks-single-az.yaml`, `PIPESHUB_EXTRA_VALUES` or `install.sh` had changed goes back to the preset, and an internal load balancer becomes internet-facing. The chart refuses that last change unless the upgrade also sets new address ranges or security groups. The check reads the cluster, so it does not run under `helm template` or in most GitOps tools. To take a newer version of the presets themselves, run `deploy.sh` or `install.sh` again with the options and `PIPESHUB_EXTRA_VALUES` of the install. The scripts do not read the stored values, so what you changed by hand since the install, such as a connector host or `replicaCount`, has to be in one of those files, or be set again afterwards.
 
 A release installed with the two [released-image settings](#quick-install-one-command) keeps them through this command. When the new
 image's `ai.pipeshub.capabilities` label lists the capabilities, replace both by adding to the command
@@ -755,13 +757,35 @@ variable, code keeps running beside the app and the agent harness stays off. Als
 of `PIPESHUB_EXTRA_VALUES`, or the next `deploy.sh` run sets them again. To go back to a release up to 1.3.0, pass
 `--set image.capabilities=none` and `--set securityContext.readOnlyRootFilesystem=false`.
 
-`--reuse-values` keeps the public URL, the ingress hosts, and the existing Secret, because `values-eks.yaml` does not set those. It does not keep a TLS policy you chose with `ALB_SSL_POLICY`: `values-eks.yaml` sets the default policy and wins over the stored value. Export the same `ALB_SSL_POLICY` before these commands and the line above passes it again; with it unset, the line adds nothing. Do not pass a new `secret-key`. Take an on-demand backup in AWS Backup first.
+Do not pass a new `secret-key`. Take an on-demand backup in AWS Backup first.
 
 MongoDB and Qdrant spread across zones. When you upgrade node groups, drain one node at a time. The disruption budgets allow one database pod down. Neo4j and the Redis master have one pod each and are briefly unavailable while their node drains.
 
 To grow a disk, edit the claim's storage request. The class allows expansion. Do not shrink a disk.
 
-The app runs two pods. Each requests about 6 CPU (2 for the app, 4 for the sandbox's Docker daemon), so one pod fits an `m7i.2xlarge` app node and the two app nodes hold two. To go higher, add app nodes (`eksctl scale nodegroup --cluster <cluster> --name app --nodes <n>`, at most its `maxSize`) or Karpenter or Cluster Autoscaler, then raise `replicaCount`. If you run your own autoscaler, raise its maximum instead and set `replicaRange.max` to the same value: the chart does not configure the autoscaler, and sizes from `replicaRange` only what depends on the pod count.
+The app runs two pods. Each requests about 6 CPU (2 for the app, 4 for the sandbox's Docker daemon), so one pod fits an `m7i.2xlarge` app node and the two app nodes hold two. To go higher, add app nodes (`eksctl scale nodegroup --cluster <cluster> --name app --nodes <n>`, at most its `maxSize`) or Karpenter or Cluster Autoscaler, then raise `replicaCount` (the upgrade command above with `--set replicaCount=<n>` in place of the two versions). If you run your own autoscaler, raise its maximum instead and set `replicaRange.max` to the same value: the chart does not configure the autoscaler, and sizes from `replicaRange` only what depends on the pod count.
+
+### Check that an internal load balancer is still internal
+
+Earlier versions of this guide passed `-f values-eks.yaml` in the commands of steps 9 and 11. On an install whose load balancer was internal, which is what `--existing-cluster` (`PIPESHUB_TOPOLOGY=single-az`) makes, those commands changed it to internet-facing, also when the upgrade then timed out waiting for the pods. Installs that were internet-facing from the start did not change in this way. If you ran one of those commands on an internal install, check it. `pipeshub` is the default namespace and `pipeshub-ai` the default Ingress name; `kubectl get ingress -A` lists yours if you chose others:
+
+```bash
+kubectl get ingress -n pipeshub pipeshub-ai \
+  -o jsonpath='{.metadata.annotations.alb\.ingress\.kubernetes\.io/scheme}{"  "}{.status.loadBalancer.ingress[0].hostname}{"\n"}'
+```
+
+`internal` and a hostname that starts with `internal-` are right. `internet-facing` means that the load balancer is public, or becomes public as soon as the controller can create it. In the AWS console, look at the **Scheme** column under EC2, Load Balancers. While it was public, the sign-in page could be reached from the ranges in `alb.ingress.kubernetes.io/inbound-cidrs` or through your own security groups, and from the whole internet if neither was set.
+
+To put it back:
+
+1. Make it internal again. The controller replaces the load balancer, so its hostname changes and the site is unavailable for a few minutes:
+
+   ```bash
+   kubectl annotate ingress -n pipeshub pipeshub-ai --overwrite alb.ingress.kubernetes.io/scheme=internal
+   ```
+
+2. Run `deploy.sh` or `install.sh` again with the options and `PIPESHUB_EXTRA_VALUES` of the install. That stores the scheme in the release and restores the other settings the old command reset, such as node placement. What you had changed by hand before, such as a connector host (step 9) or `replicaCount`, has to be in one of those files, or be set again afterwards.
+3. Run the check above again, and see that the DNS record points at the new hostname. `deploy.sh` moves the record when it knows that it belonged to this install; otherwise it prints what to change.
 
 ## 12. Troubleshooting
 

@@ -35,14 +35,32 @@ concurrency:
   group: db-migrations-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, (contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name) || (github.event.action != 'labeled' && github.event.action != 'unlabeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')))) && 'heavy' || format('other-{0}', github.run_id)) || format('{0}-{1}-{2}', github.event_name, github.ref, github.run_id) }}
   cancel-in-progress: true
 
+env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
-  migrations:
-    name: migrations (${{ matrix.pg }}, ${{ matrix.shard }})
+  rerun-gate:
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
+  migrations:
+    name: migrations (${{ matrix.pg }}, ${{ matrix.shard }})
+    needs: rerun-gate
+    if: >-
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"migrations"')
     runs-on: ubuntu-latest
     # The tests run in shards, each with its own PostgreSQL (the tests drop and recreate the cluster's roles, so two runs must not share a
     # cluster). tests/test_unit.py::test_every_test_file_is_in_exactly_one_shard keeps the lists complete. Each shard checks its run
@@ -56,9 +74,9 @@ jobs:
           - shard: rls
             files: tests/test_rls.py tests/test_roles.py tests/test_managed_admin.py tests/test_unit.py tests/test_wait_schema.py tests/test_upgrade_locks.py
           - shard: integration
-            files: tests/test_integration.py tests/test_import_role.py tests/test_graph_copy_login.py tests/test_restore_window.py tests/test_kv_access_map.py tests/test_identity_slugs.py tests/test_identity_removed_users_by_time.py tests/test_reset_link_sweep.py tests/test_conversation_chain.py tests/test_org_write_hold.py
+            files: tests/test_integration.py tests/test_import_role.py tests/test_graph_copy_login.py tests/test_restore_window.py tests/test_kv_access_map.py tests/test_identity_slugs.py tests/test_identity_removed_users_by_time.py tests/test_reset_link_sweep.py tests/test_conversation_chain.py tests/test_org_write_hold.py tests/test_ingest.py tests/test_identity_push_hold.py tests/test_identity_older_release.py
           - shard: graph
-            files: tests/test_graph.py tests/test_graph_sync_lookups.py tests/test_graph_chain_order.py tests/test_revision_dependencies.py tests/test_retrieval.py tests/test_graph_waiting_page.py tests/test_graph_waiting_split.py tests/test_graph_stage_unheld.py tests/test_online_columns.py
+            files: tests/test_graph.py tests/test_graph_sync_lookups.py tests/test_graph_chain_order.py tests/test_revision_dependencies.py tests/test_retrieval.py tests/test_graph_waiting_page.py tests/test_graph_waiting_split.py tests/test_graph_stage_unheld.py tests/test_online_columns.py tests/test_graph_unsearchable_page.py
           - shard: vetted
             files: tests/test_vetted.py tests/test_vetted_kernel.py tests/test_change_log.py tests/test_graph_capture.py tests/test_citation_verifications.py tests/test_graph_rollback_log.py
           - shard: pins
@@ -211,17 +229,20 @@ jobs:
   # check rightly reports as a second role with CREATEROLE.
   managed:
     name: managed profile (${{ matrix.pg }}, ${{ matrix.shard }})
+    needs: rerun-gate
     if: >-
-      github.event_name != 'pull_request' ||
-      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
-      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
-       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"managed"')
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         pg: ['17', '18']
         shard: [rls, vetted, upgrade]
+        exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['managed'] || fromJSON('[]') }}
     env:
       MANAGED_ADMIN: ci_managed_admin
     steps:

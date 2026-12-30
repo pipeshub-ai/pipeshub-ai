@@ -704,7 +704,6 @@ async def get_neighbour_impl(
     anchor_names = {k: a.get("qualifiedName") for a in anchors
                     if (k := a.get("_key") or a.get("id"))}
     anchor_keys = list(anchor_names)
-    anchor_order = {k: i for i, k in enumerate(anchor_keys)}
 
     # Rank each row among its own anchor's, then take rank 0 from every anchor
     # before rank 1 from any: a whole-file walk otherwise spends the entire
@@ -728,11 +727,9 @@ async def get_neighbour_impl(
         ranked.append((rank, row.get("hop", 1), order, row, block))
     ranked.sort(key=lambda item: item[:3])
     total = len(ranked)
-    # Pages partition RANK order (so `offset` keeps the round-robin above),
-    # while each page is displayed anchor-grouped below. Consecutive pages
-    # therefore cover the full set, but not in the full result's display order.
+    # Pages partition RANK order (so `offset` keeps the round-robin above) and are shown in it: a page
+    # cut to fit the result size keeps a prefix, and only a rank prefix continues at an `offset`.
     kept = ranked[offset:offset + limit]
-    kept.sort(key=lambda item: (anchor_order.get(item[3].get("_origin"), 0), *item[:3]))
 
     neighbors: list[dict[str, Any]] = []
     for _rank, _hop, _order, row, block in kept:
@@ -818,10 +815,7 @@ async def get_neighbour_impl(
         result["_importers"] = importers[:3]  # impact_impl takes it off; never part of an answer
     if total > offset + limit:
         shown_to = offset + len(neighbors)
-        result["next"] = (
-            f"Showing neighbours {offset + 1}-{shown_to} of {total}. Continue "
-            f"with offset={shown_to} (same arguments) for the rest."
-        )
+        result["next"] = page_note(offset, shown_to, total)
     if incomplete:
         cap_note = (
             "The walk stopped scanning a node's edges before the end, so `total` is a lower "
@@ -947,6 +941,12 @@ async def impact_impl(
                        "files are listed per symbol, nearest first. Run impact on that symbol alone, or "
                        "search_code for its name, to see the rest.")
     return out
+
+
+def page_note(offset: int, shown_to: int, total: int) -> str:
+    """Where a page of neighbours stops and the offset that continues it (the route rewrites it after a cut)."""
+    return (f"Showing neighbours {offset + 1}-{shown_to} of {total}. Continue "
+            f"with offset={shown_to} (same arguments) for the rest.")
 
 
 def _with_importers(files: list[dict[str, Any]], importers: list[dict[str, Any]]) -> list[dict[str, Any]]:

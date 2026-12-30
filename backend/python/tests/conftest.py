@@ -176,7 +176,8 @@ settings.load_profile("ci")
 # ``patch.dict(os.environ)`` scope puts back the patched value once the patch has undone itself, and every later test
 # of the process then runs with that deployment. A module may hold such a world for all its tests (a module-scoped
 # fixture), so the check is at the module's edges: what the module found is what it must leave.
-_DEPLOYMENT_SWITCHES = ("PIPESHUB_ENABLE_SKILLS", "PIPESHUB_ENABLE_CODE_EXECUTION", "MCP_TOOL_APPROVALS")
+_DEPLOYMENT_SWITCHES = ("PIPESHUB_ENABLE_SKILLS", "PIPESHUB_ENABLE_CODE_EXECUTION", "MCP_TOOL_APPROVALS",
+                        "REFRESH_INTENT_WRITE")
 
 
 @pytest.fixture(autouse=True, scope="module")
@@ -205,6 +206,15 @@ def _no_pinned_profile_epoch() -> Iterator[None]:
     module = sys.modules.get("app.core.db.uow")
     if module is not None:
         module._boot_epoch.clear()
+
+
+@pytest.fixture(autouse=True)
+def _custom_sources_were_listed_at_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A push is refused until start-up has listed the custom sources (``credentials.sources_listed``), and no test
+    goes through start-up. One that is about that check sets the flag itself. Only when the module is loaded."""
+    credentials = sys.modules.get("app.connectors.sources.custom_source.credentials")
+    if credentials is not None:
+        monkeypatch.setattr(credentials, "sources_listed", True)
 
 
 @pytest.fixture(autouse=True)

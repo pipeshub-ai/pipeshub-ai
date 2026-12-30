@@ -1974,6 +1974,8 @@
         "backend/python/tests/unit/harness_core/skills/**",
         "backend/python/tests/unit/harness/skills/**",
         "backend/python/tests/unit/harness/assembly/test_durable_skill_learning.py",
+        "backend/python/tests/contracts/test_skill_sources_of_a_request.py",
+        "backend/python/tests/unit/agents/agent_loop/skills/test_request_skill_sources.py",
         "backend/python/tests/unit/agents/agent_loop/skills/test_run_skill_trust.py",
         "backend/python/tests/unit/agents/agent_loop/skills/test_skill_visibility.py",
         "backend/python/tests/unit/agents/agent_loop/skills/test_qafix4_pptx_skill.py",

@@ -7,6 +7,7 @@ import type { KnowledgeLimit } from '../../../modules/oauth_provider/types/oauth
 import slugify from 'slug';
 import {
   FIRST_PARTY_DEVICE_CLIENT_ID,
+  INGEST_APP_CLIENT_ID_PREFIX,
   PAT_APP_CLIENT_ID_PREFIX,
   SERVICE_TOKEN_APP_CLIENT_ID_PREFIX,
 } from '../../../modules/oauth_provider/constants/constants';
@@ -152,7 +153,7 @@ function owned(p: Params, orgId: string, userId?: string): string {
   const creator =
     userId === undefined ? '' : ` AND created_by = ${p.add(userId)}`;
   return `org_id = ${p.add(orgId)}${creator} AND NOT is_deleted AND NOT is_dynamic AND client_id <> ${p.add(FIRST_PARTY_DEVICE_CLIENT_ID)}
-    AND NOT starts_with(client_id, ${p.add(PAT_APP_CLIENT_ID_PREFIX)}) AND NOT starts_with(client_id, ${p.add(SERVICE_TOKEN_APP_CLIENT_ID_PREFIX)})`;
+    AND NOT starts_with(client_id, ${p.add(PAT_APP_CLIENT_ID_PREFIX)}) AND NOT starts_with(client_id, ${p.add(SERVICE_TOKEN_APP_CLIENT_ID_PREFIX)}) AND NOT starts_with(client_id, ${p.add(INGEST_APP_CLIENT_ID_PREFIX)})`;
 }
 
 /** Live apps the user created whose own `client_credentials` tokens act as them: no service account named. */
@@ -363,6 +364,9 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
       if (opts?.overTokenIdentityUserId !== undefined) {
         stale += ` AND token_identity_user_id IS NOT DISTINCT FROM ${p.add(opts.overTokenIdentityUserId)}::text`;
       }
+      if (opts?.overClientSecretEncrypted !== undefined) {
+        stale += ` AND client_secret_encrypted = ${p.add(opts.overClientSecretEncrypted)}::text`;
+      }
       const { rows } = await k.query<AppRow>(
         fill(
           `/* pipeshub:oauth.app_update_owned */ UPDATE oauth.apps SET @{M0} WHERE @{M1}@{M2} RETURNING @{M3}`,
@@ -566,6 +570,63 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
     });
   }
 
+  async listIngestClientIds(
+    orgId: string,
+    options?: { removed?: boolean },
+  ): Promise<string[]> {
+    return inOrgUnit(orgId, undefined, false, async (k) => {
+      const { rows } = await k.query<{ client_id: string }>(
+        `/* pipeshub:oauth.app_ingest_ids */ SELECT client_id FROM oauth.apps
+           WHERE org_id = $1 AND ($3 OR NOT is_deleted) AND starts_with(client_id, $2)`,
+        [k.orgId, INGEST_APP_CLIENT_ID_PREFIX, options?.removed === true],
+      );
+      return rows.map((r) => r.client_id);
+    });
+  }
+
+  async softDeleteIngestClient(
+    orgId: string,
+    clientId: string,
+    deletedBy: string | null,
+    options?: { detach?: boolean },
+  ): Promise<void> {
+    if (
+      !goodKey(clientId) ||
+      !clientId.startsWith(INGEST_APP_CLIENT_ID_PREFIX)
+    ) {
+      return;
+    }
+    await inOrgUnit(orgId, undefined, true, async (k) => {
+      await k.query(
+        `/* pipeshub:oauth.app_delete_ingest */ UPDATE oauth.apps SET is_deleted = true, status = $3, deleted_by = $4, deleted_at = $5,
+            client_secret_encrypted = '', version = version + 1, updated_at = $6,
+            token_identity_user_id = CASE WHEN $7 THEN NULL ELSE token_identity_user_id END
+            WHERE org_id = $1 AND client_id = $2 AND NOT is_deleted`,
+        [
+          k.orgId,
+          clientId,
+          OAuthAppStatus.REVOKED,
+          deletedBy,
+          Date.now(),
+          new Date(),
+          options?.detach === true,
+        ],
+      );
+    });
+  }
+
+  async detachIngestClients(orgId: string, userId: string): Promise<void> {
+    const id = oidOf(userId);
+    if (!id) return;
+    await inOrgUnit(orgId, undefined, true, async (k) => {
+      await k.query(
+        `/* pipeshub:oauth.app_detach_ingest */ UPDATE oauth.apps SET token_identity_user_id = NULL, version = version + 1, updated_at = $4
+            WHERE org_id = $1 AND token_identity_user_id = $2 AND is_deleted AND starts_with(client_id, $3)`,
+        [k.orgId, id, INGEST_APP_CLIENT_ID_PREFIX, new Date()],
+      );
+    });
+  }
+
   async listClientIdsActingAs(userId: string): Promise<string[]> {
     const id = oidOf(userId);
     if (!id) return [];
@@ -593,6 +654,27 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
         [k.orgId, id],
       );
       return rows.map((r) => r.client_id);
+    });
+  }
+
+  async listClientCredentialsAppsCreatedBy(
+    orgId: string,
+    userId: string,
+  ): Promise<Array<{ _id: string; clientId: string }>> {
+    const user = oidOf(userId);
+    if (!user) return [];
+    return inOrgUnit(orgId, undefined, false, async (k) => {
+      const p = new Params();
+      const where = owned(p, k.orgId, user);
+      const { rows } = await k.query<{ id: string; client_id: string }>(
+        fill(
+          `/* pipeshub:oauth.app_client_credentials_of_creator */ SELECT id, client_id FROM oauth.apps
+             WHERE @{M0} AND 'client_credentials' = ANY(allowed_grant_types) ORDER BY created_at, id`,
+          { M0: where },
+        ),
+        p.values,
+      );
+      return rows.map((r) => ({ _id: r.id, clientId: r.client_id }));
     });
   }
 

@@ -19,9 +19,22 @@ concurrency:
   group: db-revision-ids-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
+env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   revision-ids:
     name: Migration revision ids
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"revision-ids"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

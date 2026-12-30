@@ -46,6 +46,7 @@ from app.harness.labels import (
     derived_output,
     label_from_wire,
     label_wire,
+    named_in,
     own_record_ids,
     tool_kind,
     unknown_label,
@@ -83,6 +84,7 @@ __all__ = [
     "answer_names_all",
     "answer_sources_read",
     "bind_session_records",
+    "named_sources",
     "names_own_reads",
     "note_artifact_inputs",
     "note_given_inputs",
@@ -293,6 +295,15 @@ def request_sources(holder: AgentContext | Mapping[str, Any]) -> frozenset[str] 
     return union_sources(earlier, _own_sources(state)) if earlier is not None else None
 
 
+def named_sources(holder: AgentContext | Mapping[str, Any]) -> frozenset[str]:
+    """Those of `request_sources` that are named, whatever else the request showed the model."""
+    state = state_of(holder)
+    given = frozenset(s.record_id for s in named_in(state.get("history_label")) if s.record_id)
+    reads: list[frozenset[str] | None] = state.get(_READS_KEY) or []
+    cited = own_record_ids(CitationJournal(_StateView(state)).delta() or {})
+    return given.union(_answers_used(state), cited, *(read for read in reads if read))
+
+
 def names_own_reads(state: Mapping[str, Any]) -> bool:
     """Whether all that this request's calls read is named so far, its sub-agents' among them: they write the same
     citation state and tool list."""
@@ -315,7 +326,7 @@ def _own_sources(state: Mapping[str, Any]) -> frozenset[str] | None:
         if name in SUB_AGENTS and call.get("status") == "error":
             # What it says of a work it did not finish is not known.
             return None
-        if _accounted_here(name):
+        if _accounted_here(name) or _echoes_a_skill_write(call):
             continue
         if name in READ_ARTIFACT:
             # A read that failed showed the model nothing.
@@ -384,6 +395,15 @@ def _from_arguments(name: str) -> bool:
     """Whether the tool's result comes from the call's own arguments alone (a calculator)."""
     toolset, sep, tool = name.partition("__")
     return bool(sep) and derived_output(f"pipeshub@{toolset}/{tool}")
+
+
+def _echoes_a_skill_write(call: Any) -> bool:  # noqa: ANN401 - an entry of the tool list
+    """Whether a skill write answered with the call's own words alone. A refused one, a patch and every other action
+    tell something of the skill that is there."""
+    if not isinstance(call, dict) or call.get("tool_name") != "skill_manage" or call.get("status") != "success":
+        return False
+    args = call.get("args")
+    return isinstance(args, dict) and args.get("action") in ("create", "edit", "write_file", "remove_file")
 
 
 def _accounted_here(name: str) -> bool:

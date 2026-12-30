@@ -1,4 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
+import { withArtifactCard } from '../code-tasks';
+import { buildChatArtifact } from '../utils/build-chat-artifact';
 import { createAGUIEventHandler, type AGUIStreamTracking } from '../agui-event-handler';
 import type { StreamMessageCallbacks } from '../api';
 import type { SSEEvent } from '@/lib/api';
@@ -23,6 +25,7 @@ function makeCallbacks(): {
     onAnswerFinal: vi.fn(),
     onReasoning: vi.fn(),
     onParts: vi.fn(),
+    onPlan: vi.fn(),
     onError: vi.fn(),
   };
   return { callbacks: spies as unknown as StreamMessageCallbacks, spies };
@@ -1660,5 +1663,65 @@ describe('createAGUIEventHandler — citations show once, numbered', () => {
     handle(frame('TEXT_MESSAGE_CONTENT', { delta: ' next' }));
     // The numbered copy was taken: its chip shows once the sentence goes on.
     expect(shown(spies)).toBe(`${numbered} next`);
+  });
+});
+
+describe('a source of the running answer is closed to the person who asked', () => {
+  const says = (reason: string) =>
+    frame('STATE_DELTA', { runId: 'r', delta: [{ op: 'add', path: '/answerHidden', value: { redacted: true, reason } }] });
+  const running = (isResumed = false) => {
+    const { callbacks, spies } = makeCallbacks();
+    let handle = createAGUIEventHandler(callbacks);
+    handle(frame('RUN_STARTED', { runId: 'r' }));
+    handle(frame('REASONING_MESSAGE_START', { runId: 'r', messageId: 'm0' }));
+    handle(frame('REASONING_MESSAGE_CONTENT', { runId: 'r', messageId: 'm0', delta: 'MARK' }));
+    handle(frame('TOOL_CALL_START', { runId: 'r', toolCallId: 'c1', toolCallName: 'search' }));
+    handle(frame('TOOL_CALL_ARGS', { runId: 'r', toolCallId: 'c1', delta: '{"file":"MARK.txt"}' }));
+    handle(frame('STEP_STARTED', { runId: 'r', stepName: 'sub_agent:helper' }));
+    handle(frame('RUN_STARTED', { runId: 'child', parentRunId: 'r' }));
+    handle(frame('TEXT_MESSAGE_START', { runId: 'r', messageId: 'm1' }));
+    handle(frame('TEXT_MESSAGE_CONTENT', { runId: 'r', messageId: 'm1', delta: 'MARK' }));
+    handle(frame('CUSTOM', { runId: 'r', name: 'plan', value: { runId: 'r', currentTaskId: 't1', steps: [{ taskId: 't1', title: 'MARK step', status: 'in_progress' }] } }));
+    handle(frame('CUSTOM', { runId: 'r', name: 'artifact', value: { artifactId: 'f1', fileName: 'MARK-1.csv', mimeType: 'text/csv', downloadUrl: '/f1' } }));
+    handle(frame('STATE_DELTA', { runId: 'r', delta: [{ op: 'add', path: '/artifacts/-', value: { artifactId: 'f2', fileName: 'MARK-2.csv', mimeType: 'text/csv', downloadUrl: '/f2' } }] }));
+    handle(frame('STATE_SNAPSHOT', { runId: 'r', snapshot: { status: 'running_tool', current_tool: 'search', progress: 3, progress_message: 'MARK 3 of 10' } }));
+    if (isResumed) handle = createAGUIEventHandler(callbacks, {}, { resumeFrom: JSON.parse(JSON.stringify(handle.checkpoint())) });
+    /** The cards as the slot keeps them. */
+    const files = () =>
+      spies.onArtifact.mock.calls
+        .map(([card]) => card)
+        .reduce((all, card) => withArtifactCard(all, buildChatArtifact({ ...card, id: card.artifactId }), card.lifecycle), [])
+        .map((card: { fileName: string }) => card.fileName);
+    const shown = () => ({
+      parts: spies.onParts.mock.lastCall?.[0],
+      text: spies.onChunk.mock.lastCall?.[0].accumulated,
+      plan: spies.onPlan.mock.lastCall?.[0].steps,
+      files: files(),
+      status: spies.onStatus.mock.lastCall?.[0].message,
+    });
+    return { handle, shown };
+  };
+
+  it.each([false, true])('takes back its words, thoughts, steps with their inputs, sub-agents, plan and file cards (resumed: %s)', (isResumed) => {
+    const { handle, shown } = running(isResumed);
+    expect(JSON.stringify(shown())).toContain('MARK.txt');
+    expect(shown().plan).toHaveLength(1);
+    expect(shown().files).toEqual(['MARK-1.csv', 'MARK-2.csv']);
+    expect(shown().status).toContain('MARK 3 of 10');
+    const nothing = { parts: [], text: '', plan: [], files: [], status: expect.not.stringContaining('MARK') };
+    handle(says('no_longer_accessible'));
+    expect(shown()).toEqual(nothing);
+    // Nothing of it comes back with a frame that is late.
+    handle(frame('TOOL_CALL_RESULT', { runId: 'r', toolCallId: 'c1', content: 'MARK' }));
+    handle(frame('TEXT_MESSAGE_CONTENT', { runId: 'child', messageId: 'm2', delta: 'MARK' }));
+    expect(shown()).toEqual(nothing);
+  });
+
+  it('keeps what it shows while the access only can not be checked', () => {
+    const { handle, shown } = running();
+    handle(says('access_check_unavailable'));
+    expect(shown().text).toBe('MARK');
+    expect(shown().parts).not.toHaveLength(0);
+    expect(shown().files).toHaveLength(2);
   });
 });

@@ -9,17 +9,19 @@ and the run records which list it used.
 from __future__ import annotations
 
 import asyncio
+import json
 import random
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import for_org, system
 from app.migrations.code_path_scope_migration import fill_org
 from app.migrations.graph_to_pg import oracle
-from app.migrations.graph_to_pg.model import EDGE, NODE, Row, digest
-from app.migrations.graph_to_pg.pg import JOB, PgGraphReader, PgGraphWriter
-from app.migrations.graph_to_pg.ports import Problem
+from app.migrations.graph_to_pg.model import EDGE, NODE, Row, digest, entry
+from app.migrations.graph_to_pg.pg import JOB, PgGraphReader, PgGraphWriter, refusal
+from app.migrations.graph_to_pg.ports import Problem, UnknownShape
 from harness_core.contracts.canonical_json import canonical_sha256
 
 if TYPE_CHECKING:
@@ -33,10 +35,15 @@ if TYPE_CHECKING:
 
 OK, ERROR, USAGE, RED = 0, 1, 2, 3
 PAGE = {NODE: 1000, EDGE: 5000}
-REFUSED_KEPT = 50          # refused rows kept in the job state, with their digests; the count is exact
+REFUSED_KEPT = 50          # refused rows kept in the job state, with their digests and reasons; the count is exact
+REASON_KEPT = 300          # characters of a reason, as JSON escapes them in the job state, which has a size limit
+KEYS_SHOWN = 20            # rows a preflight problem names
+REASONS_SHOWN = 100        # different reasons preflight counts apart
 ACCESS_NODES = 250         # per sampled user: as many records it can open on the source, and as many drawn at random
 RESTART_SLACK = 5.0        # seconds: clocks read a moment apart
 WIPE_PAGE = 5000
+# The type of a custom source's app document. Its rows are not graph data, so a copy would leave them behind.
+_CUSTOM_SOURCE_TYPE = "Custom Source"
 _LIVE_ORGS = "/* pipeshub:graph_to_pg.live_orgs */ SELECT o.org_id AS live FROM identity.gauge_live_orgs() o"
 
 Accept = frozenset[tuple[str, str, str]]
@@ -58,6 +65,14 @@ class Stores:
 
 def accept_digest(accept: Accept) -> str:
     return canonical_sha256([list(row) for row in sorted(accept)])
+
+
+def _short(why: str) -> str:
+    # A field's name can be in it: the job state is jsonb, which takes neither U+0000 nor an unpaired surrogate.
+    why = why[:REASON_KEPT].replace("\0", "\\0").encode("utf-8", "backslashreplace").decode()
+    while len(json.dumps(why)) - 2 > REASON_KEPT:
+        why = why[:-1]
+    return why
 
 
 def _as_entries(entries: list[tuple[str, str, str]]) -> list[dict[str, str]]:
@@ -82,17 +97,49 @@ class GraphStage:
             problems.append(Problem("target_org", f"the PostgreSQL graph holds {len(held - {org})} other org(s)"))
         return org, problems
 
-    async def preflight(self, accept: Accept = frozenset()) -> tuple[int, dict[str, Any], str | None]:
+    async def _refused_nodes(self) -> list[Problem]:
+        """The nodes PostgreSQL would refuse, by collection and reason. Reads every node once, a page at a time, and holds counts."""
+        found: dict[str, list[Any]] = {}
+        unknown: list[Problem] = []
+        for stream in await self.s.reader.streams():
+            after, more = None, stream.kind == NODE
+            while more:
+                try:
+                    page = await self.s.reader.page(stream, after, PAGE[NODE])
+                except UnknownShape as e:      # the rest of this collection was not checked
+                    unknown.append(Problem("unknown_shape", f"{stream.coll}: {e}"))
+                    break
+                for row in page.rows:
+                    if reason := refusal(row):      # it names the collection too
+                        held = found.setdefault(reason if reason in found or len(found) < REASONS_SHOWN else "other reasons", [0, []])
+                        held[0] += 1
+                        if len(held[1]) < KEYS_SHOWN:
+                            held[1].append(entry(row.ident, "missing", digest(row)))
+                after, more = page.after, page.after is not None
+        return unknown + [Problem("refused_node", f"{n} nodes: {reason[:REASON_KEPT]}", tuple(keys), more=n > len(keys))
+                          for reason, (n, keys) in found.items()]
+
+    async def preflight(self, accept: Accept = frozenset(), *, nodes: bool = False) -> tuple[int, dict[str, Any], str | None]:
+        """``nodes`` also checks that PostgreSQL would take every node, which reads them all; ``bulk`` does without, as its writes check them."""
         org, problems = await self.install_org()
         if org is not None:
+            with for_org(org, job=JOB):
+                sources = await self.s.source.get_nodes_by_filters(
+                    CollectionNames.APPS.value, {"type": _CUSTOM_SOURCE_TYPE}, raise_on_error=True)
+            if sources:
+                problems.append(Problem("custom_source", f"the source holds {len(sources)} custom source(s), whose rows this copy "
+                                        "does not carry; delete them, then copy"))
             problems += await self.s.reader.preflight(org)
             with for_org(org, job=JOB):
                 if await self.s.source.code_path_scope_pending(org_id=org):
                     problems.append(Problem("derived_fields_pending", "the source holds code files or record groups its scope backfill has not filled; "
                                             "run fill-source while the source still takes writes, then copy"))
-        red = [p for p in problems if not p.keys or not set(p.keys) <= accept]
+            if nodes:
+                problems += await self._refused_nodes()
+        red = [p for p in problems if not p.keys or p.more or not all(oracle.covered(k, accept) for k in p.keys)]
         report = {"ok": not red, "org": org,
-                  "problems": [{"code": p.code, "detail": p.detail, "keys": _as_entries(list(p.keys[:20])), "accepted": p not in red} for p in problems]}
+                  "problems": [{"code": p.code, "detail": p.detail if all(map(oracle.acceptable, p.keys)) else f"{p.detail}; {oracle.INSTEAD}",
+                                "keys": _as_entries(list(p.keys[:KEYS_SHOWN])), "accepted": p not in red} for p in problems]}
         return (OK if not red else RED), report, org
 
     async def fill_source(self) -> tuple[int, dict[str, Any]]:
@@ -116,7 +163,7 @@ class GraphStage:
     def _unaccepted(progress: dict[str, Any], accept: Accept) -> int:
         """Refused rows not covered by ``accept``, re-judged on every run: those past the kept ones count as not covered."""
         kept = progress["refused"]
-        return progress["refused_count"] - len(kept) + sum(1 for i, d in kept if (i, "missing", d) not in accept)
+        return progress["refused_count"] - len(kept) + sum(1 for i, d, *_ in kept if not oracle.covered((i, "missing", d), accept))
 
     async def bulk(self, *, workers: int = 4, stop_after: int | None = None, accept: Accept = frozenset()) -> tuple[int, dict[str, Any]]:
         jobs = self.s.jobs
@@ -154,7 +201,8 @@ class GraphStage:
                     async with lock:      # the one writer of the job's progress, after the page committed
                         st["after"], st["done"], st["rows"] = page.after, page.after is None, st["rows"] + len(page.rows)
                         progress["refused_count"] += len(refused)
-                        progress["refused"] = (progress["refused"] + [[i, f"{digest(by_ident[i]):064x}"] for i, _ in refused if i in by_ident])[:REFUSED_KEPT]
+                        progress["refused"] = (progress["refused"] + [[i, f"{digest(by_ident[i]):064x}", _short(why)]
+                                                                    for i, why in refused if i in by_ident])[:REFUSED_KEPT]
                         await jobs.save(progress)
                         pages[0] += bool(page.rows)
                         self.emit({"event": "graph_to_pg.page", "stream": stream.name, "rows": len(page.rows), "refused": len(refused)})
@@ -176,7 +224,9 @@ class GraphStage:
         await jobs.save(progress)
         return (OK if not unaccepted else RED), {
             "ok": not unaccepted, "org": org, "rows": sum(s["rows"] for s in progress["streams"].values()), "refused": progress["refused_count"],
-            "unaccepted": unaccepted, "refused_rows": _as_entries([(i, "missing", d) for i, d in progress["refused"]])}
+            "unaccepted": unaccepted, "refused_rows": [
+                {"row": i, "diff": "missing", "digest": d, "refused_because": why[0] if why else None,
+                 **({} if oracle.acceptable((i, "missing", d)) else {"instead": oracle.INSTEAD})} for i, d, *why in progress["refused"]]}
 
     async def _reservoir(self, pg: PgGraphReader, coll: str, k: int, rng: random.Random) -> list[Row]:
         """``k`` rows of a collection drawn uniformly at random (one pass, ``k`` rows held)."""
@@ -235,6 +285,9 @@ class GraphStage:
             report["ok"] = report["ok"] and access["over"] == 0 and access["under"] == 0 and (access["admitted"] > 0 or access["pairs"] == 0)
         if changed := await self._source_changed(progress):
             report = {**report, "ok": False, **changed}
+        if progress is not None and (refused := self._unaccepted(progress, accept)):
+            # The compare alone cannot tell: a grant refused beside a kept one of the same pair reads as collapsed.
+            report = {**report, "ok": False, "refused_unaccepted": refused}
         report["accepted_rows"] = len(accept)
         if progress is not None:
             progress["verify"] = {"ok": report["ok"], "unexplained": report["unexplained"], "accept_sha256": accept_digest(accept)}

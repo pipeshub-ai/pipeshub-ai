@@ -211,6 +211,34 @@ describe('OverviewTab: record status', () => {
     expect(screen.queryByText(/None are being indexed right now/)).toBeNull();
   });
 
+  it('does not say records are being indexed while indexing is paused', async () => {
+    getConnectorProgress.mockResolvedValue(
+      idleProgress({ indexing: { waiting: 7, inProgress: 0, failed: 0, indexedRecently: 0, perMinute: 0, etaSeconds: null, waitingInLine: true, onHold: true } })
+    );
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ QUEUED: 7 })} />);
+    expect(await screen.findByText(/7 waiting\. Indexing is paused/)).toBeTruthy();
+    expect(section('Records').getByText('Waiting: indexing is paused')).toBeTruthy();
+    expect(screen.queryByText('Being indexed')).toBeNull();
+    expect(screen.queryByText('No estimate yet')).toBeNull();
+    expect(screen.queryByText(/may be waiting behind other work/)).toBeNull();
+  });
+
+  it('gives no "behind other work" hint under a paused line when there are no counts', async () => {
+    getConnectorProgress.mockResolvedValue(
+      idleProgress({ indexing: { waiting: 7, inProgress: 0, failed: 0, indexedRecently: 0, perMinute: 0, etaSeconds: null, waitingInLine: true, onHold: true } })
+    );
+    const { unmount } = renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={null} statsLoading />);
+    expect(await screen.findByText(/7 waiting\. Indexing is paused/)).toBeTruthy();
+    expect(screen.queryByText(/may be waiting behind other work/)).toBeNull();
+    unmount();
+
+    // Stats that failed leave no Records card at all, so nothing there can contradict the line.
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={null} />);
+    expect(await screen.findByText(/7 waiting\. Indexing is paused/)).toBeTruthy();
+    expect(screen.queryByText('Records')).toBeNull();
+    expect(screen.queryByText(/may be waiting behind other work/)).toBeNull();
+  });
+
   it('shows placeholders instead of numbers while stats load', () => {
     renderInTheme(
       <OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 40 })} statsLoading />

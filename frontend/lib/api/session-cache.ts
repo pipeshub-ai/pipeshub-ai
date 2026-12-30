@@ -18,6 +18,9 @@ export function onSessionEnd(reset: SessionResetter): () => void {
   };
 }
 
+/** Counts the sessions that have ended. */
+export const sessionGeneration = (): number => generation;
+
 /** Captures the current session; the returned check turns false once it ends. */
 export function captureSession(): () => boolean {
   const captured = generation;

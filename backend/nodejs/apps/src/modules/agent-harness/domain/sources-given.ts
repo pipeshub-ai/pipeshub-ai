@@ -5,6 +5,7 @@ import {
   readAsAgent,
   withoutReadAsAgent,
 } from './sources-read';
+import { parseTurnLabel } from './turn-labels';
 
 /**
  * The sources of the earlier answers an answer's run was given as the chat's history (`sourcesGiven` on its row). An
@@ -328,6 +329,20 @@ export function withUnnamedWords(given: SourcesGiven): SourcesGiven {
 }
 
 /**
+ * A copied answer after one the copy leaves out. `olderText` lets others read it while each answer before it is shown to
+ * them, and nothing in the copy tells of that one any more, so for them what it was given is not known in full. Its asker
+ * reads it as before.
+ */
+export function withoutOlderText<T extends { sourcesGiven?: unknown }>(
+  answer: T,
+): T {
+  const given = parseSourcesGiven(answer.sourcesGiven);
+  if (given?.olderText !== true) return answer;
+  const { olderText: _olderText, ...rest } = given;
+  return { ...answer, sourcesGiven: rest };
+}
+
+/**
  * A copied answer after a question whose words of others the copy leaves out: it may repeat them, and in the copy nothing
  * before it tells of them any more. One with no list gets one that says so, and that its asker is still judged by the
  * answers before it (`tooMany`).
@@ -396,10 +411,36 @@ export function parseSourcesGiven(value: unknown): SourcesGiven | undefined {
 }
 
 /**
- * Every record an answer's words may rest on: what its own run read and what the earlier answers it was given used, in
- * any way. Undefined when either is not known in full, or names something other than a record.
+ * The records an answer's label names and its lists don't: one from before the lists, or after such a one, says them
+ * there alone. A list says more of a record it names (whether it was used, and whom it was read as), and a live item
+ * leaves the lists of the answers after it cut (`readCut`).
+ */
+export const namedByLabelAlone = (row: object): string[] => {
+  const { label, sourcesRead, sourcesGiven } = row as {
+    label?: unknown;
+    sourcesRead?: unknown;
+    sourcesGiven?: unknown;
+  };
+  const given = parseSourcesGiven(sourcesGiven);
+  const listed = new Set([
+    ...(parseSourcesRead(sourcesRead)?.recordIds ?? []),
+    ...(given?.recordIds ?? []),
+    ...(given?.read ?? []),
+  ]);
+  return (parseTurnLabel(label ?? undefined)?.sources ?? []).flatMap(
+    (source) =>
+      source.kind === 'live' || listed.has(source.recordId)
+        ? []
+        : [source.recordId],
+  );
+};
+
+/**
+ * Every record an answer's words may rest on: what its own run read, what the earlier answers it was given used, in any
+ * way, and what only its label names. Undefined when a list is not known in full, or names something other than a record.
  */
 export function allBehind(row: {
+  label?: unknown;
   sourcesRead?: unknown;
   sourcesGiven?: unknown;
 }): string[] | undefined {
@@ -412,7 +453,7 @@ export function allBehind(row: {
     given.urls !== undefined
   )
     return undefined;
-  return [...new Set([...read, ...idsNamed(given)])];
+  return [...new Set([...read, ...namedByLabelAlone(row), ...idsNamed(given)])];
 }
 
 /**

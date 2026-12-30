@@ -18,18 +18,19 @@ from app.config.constants.ai_models import (
     validate_reasoning_effort,
 )
 from app.config.constants.arangodb import CollectionNames, Connectors
-from app.connectors.core.base.data_processor.permission_sync_gate import (
-    gated as gated_connector,
-)
 from app.connectors.core.base.data_store.graph_data_store import (
     GraphDataStore,
     ensure_written,
 )
 from app.connectors.core.registry.connector_builder import ConnectorScope
+from app.connectors.sources.custom_source.model import (
+    is_custom_source as is_custom_source_app,
+)
 from app.core.org_context import bound_org_id
 from app.harness.tool_identity.settings import instance_tool_ids_enabled
 from app.modules.agents.knowledge_scope import (
     UnreadableSourceLimitError,
+    open_to_everyone,
     read_source_limit,
 )
 from app.modules.agents.service.errors import AgentError, InvalidRequestError
@@ -1674,7 +1675,8 @@ async def _assert_service_account_knowledge(
     """A service-account agent may be used by anyone in the organisation, so it may only be
     given sources shared with the whole organisation: no personal connector, and a collection
     only when it is bound to a service account. Without a licence key, an unbound agent
-    searches as its creator, so it may only be given the connectors everyone can already see.
+    searches as its creator, so it may only be given the connectors everyone can already see,
+    and never a custom source, where who may read is decided item by item.
     A source that is not the organisation's (or no longer exists) is refused too. The run
     applies the same rule. A refusal names a source ``may_name`` refuses by its id."""
     ids = list(dict.fromkeys(connector_ids))
@@ -1715,8 +1717,14 @@ async def _assert_service_account_knowledge(
             f"Collections ({', '.join(collections)}) can be attached to a service-account agent only when it is "
             "bound to a service account."
         )
+    custom = [] if bound else [label(a) for a in apps if is_custom_source_app(a)]
+    if custom:
+        raise InvalidRequestError(
+            f"Custom sources ({', '.join(custom)}) can be attached to a service-account agent only when it is bound "
+            "to a service account, because who may read them is decided item by item."
+        )
     gated = [] if bound else [
-        label(a) for a in apps if a.get("type") != kb and gated_connector(a)
+        label(a) for a in apps if a.get("type") != kb and not open_to_everyone(a)
     ]
     if not gated:
         return

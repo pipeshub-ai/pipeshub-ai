@@ -35,6 +35,7 @@ from sharepoint_behaviour_fakes import (
     drive_path,
     drive_payload,
     file_item,
+    left_out,
     ready_connector,
     root_item,
     route_sharepoint_http,
@@ -553,7 +554,7 @@ class TestHeld:
         set_filter(connector, EXCLUDED)
         library.serve("x", graph_error(403, "accessDenied"))
 
-        with pytest.raises(SharePointSyncIncomplete):
+        with left_out(connector):
             await sync(connector, full=True)
 
         assert UNDER_EXCLUDED - {"x"} <= stored(db)
@@ -572,7 +573,7 @@ class TestHeld:
         library.serve("x", graph_error(status, "accessDenied" if status == 403 else "generalException"))
         library.changes["d1"] = ([folder("k", "Keep", "x")], "d2")
 
-        with pytest.raises(SharePointSyncIncomplete):
+        with left_out(connector):
             await sync(connector)
         assert {"k", "k1"} <= stored(db), "a held run removes nothing"
         assert connector.config_service.values[MARK] == {"applied": None}
@@ -819,7 +820,7 @@ class TestMoves:
         library.changes["d1"] = ([moved], "d2")
 
         # What is under y is missing until the next run: the run says it is not complete.
-        with pytest.raises(SharePointSyncIncomplete):
+        with left_out(connector):
             await sync(connector)
         assert "y" in stored(db) and "y1" not in stored(db)
         assert checkpoints.values_for(f"{SITE_ID}/{DRIVE_ID}") is None, "the library is listed in full next"
@@ -828,7 +829,7 @@ class TestMoves:
         assert {"y", "y1"} <= stored(db)
         assert token(checkpoints) == "d1"
 
-    async def test_something_under_a_new_folder_that_cannot_be_written_leaves_the_folder_for_the_next_run(
+    async def test_something_under_a_new_folder_that_cannot_be_written_does_not_hold_back_the_folder(
         self, connector: SharePointConnector, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401
     ) -> None:
         set_filter(connector, EXCLUDED)
@@ -848,12 +849,12 @@ class TestMoves:
         connector._process_drive_item = fail_y2
         with pytest.raises(SharePointSyncIncomplete):
             await sync(connector)
-        assert "y" not in stored(db), "written only once all that is under it is"
-        assert token(checkpoints) == "d1"
+        assert {"y", "y1"} <= stored(db) and "y2" not in stored(db)
+        assert db.records["y"].external_revision_id is None and token(checkpoints) == "d1", "so the next run looks into it again"
 
         connector._process_drive_item = process
         await sync(connector)
-        assert {"y", "y1", "y2"} <= stored(db)
+        assert {"y", "y1", "y2"} <= stored(db) and db.records["y"].external_revision_id
         assert token(checkpoints) == "d2"
 
     async def test_a_new_folder_is_listed_folder_by_folder_and_an_excluded_one_in_it_is_not(
@@ -1222,13 +1223,17 @@ class TestFilterChange:
         assert not UNDER_EXCLUDED & stored(db)
 
     async def test_a_run_that_could_not_read_a_part_removes_nothing_by_stored_places(
-        self, connector: SharePointConnector, api: Any, db: Any,  # noqa: ANN401
+        self, connector: SharePointConnector, api: Any, library: Library, db: Any,  # noqa: ANN401
     ) -> None:
+        """The library's own listing shows what lies outside now, and that goes whatever else is unread. Here it leaves these out,
+        and Graph still has them."""
         await sync(connector)
         set_filter(connector, EXCLUDED)
+        for item_id in UNDER_EXCLUDED:
+            del library.items[item_id]
         api.on("GET", PAGES, graph_error(403, "accessDenied"))
 
-        with pytest.raises(SharePointSyncIncomplete):
+        with left_out(connector):
             await sync(connector)
         assert UNDER_EXCLUDED <= stored(db), "a record of a part not read may have moved since it was stored"
 
@@ -1566,7 +1571,7 @@ class TestInclude:
         api.on("GET", PAGES, HOME_PAGE)
         library.serve("y", graph_error(403, "accessDenied"))
 
-        with pytest.raises(SharePointSyncIncomplete):
+        with left_out(connector):
             await included(connector, SUB)
 
         assert "pg1" in stored(db)
@@ -1655,6 +1660,7 @@ class TestInclude:
         await sync(connector)
         assert not UNDER_EXCLUDED & stored(db)
         set_filter(connector, SUB, operator="in")
+        connector.config_service.values[MARK] = {"applied": FolderIdScope(frozenset({SUB}), exclude=False).key()}  # else all is listed
         renamed = {**folder("x", "Excluded 2", children=2), "eTag": "e-x2"}
         library.items["x"] = renamed
         library.serve("x", read_of(renamed))
@@ -1858,7 +1864,7 @@ def add_item(library: Library, item: dict[str, Any], path: str) -> None:
 
 
 async def held_sync(connector: SharePointConnector) -> None:
-    with pytest.raises(SharePointSyncIncomplete):
+    with left_out(connector):
         await sync(connector)
 
 
@@ -2308,11 +2314,11 @@ class TestHeldThenMovedOut:
 
 
 class TestListingDetails:
-    async def test_a_child_whose_permissions_cannot_be_read_leaves_the_folder_for_the_next_run(
+    async def test_a_child_whose_permissions_cannot_be_read_does_not_hold_back_the_folder(
         self, connector: SharePointConnector, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401
     ) -> None:
-        """A new file under a folder moved out cannot be written without its permissions. The folder is not written
-        and the token holds, so the next run lists the folder again and writes the file."""
+        """A new file under a folder moved out cannot be written without its permissions. The folder is written without its
+        eTag and the token holds, so the next run lists the folder again and writes the file."""
         set_filter(connector, EXCLUDED)
         await sync(connector)
         moved = folder("y", "Sub", children=2)
@@ -2327,15 +2333,15 @@ class TestListingDetails:
             return await access(item, *args, **kwargs)
 
         connector._drive_item_access = unreadable_for_y2
-        with pytest.raises(SharePointSyncIncomplete):
+        with left_out(connector):
             await sync(connector)
-        assert "y2" not in stored(db)
-        assert "y" not in stored(db) or db.records["y"].is_placeholder
+        assert "y2" not in stored(db) and {"y", "y1"} <= stored(db)
+        assert not db.records["y"].is_placeholder and db.records["y"].external_revision_id is None
         assert token(checkpoints) == "d1"
 
         connector._drive_item_access = access
         await sync(connector)
-        assert {"y", "y1", "y2"} <= stored(db)
+        assert {"y", "y1", "y2"} <= stored(db) and db.records["y"].external_revision_id
         assert token(checkpoints) == "d2"
 
     async def test_a_newer_version_delta_reports_after_the_listing_is_written(

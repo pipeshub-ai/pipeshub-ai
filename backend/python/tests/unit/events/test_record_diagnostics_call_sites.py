@@ -162,6 +162,22 @@ class TestTheTerminalAndRequeueWrites:
         assert queued[0]["firstQueuedAt"] == 11, "continued from the record as stored now, not from the event's copy"
         gp.get_document.assert_awaited()
 
+    @pytest.mark.asyncio
+    async def test_a_duplicate_parked_behind_its_twin_drops_the_reason_of_an_earlier_attempt(self) -> None:
+        """A queued record shows its reason in the Knowledge Hub list: an earlier attempt's would read as why it waits for its twin."""
+        ep, _, _, gp = _make_event_processor()
+        gp.find_duplicate_records.return_value = [{
+            "_key": "dup-1", "virtualRecordId": "vr-1", "indexingStatus": IP, "extractionStatus": IP,
+        }]
+        gp.get_document = AsyncMock(return_value={"_key": "r1", "indexingStatus": IP, "reason": "Indexing hit a temporary problem."})
+        doc = {"_key": "r1", "md5Checksum": "abc", "recordType": "FILE", "sizeInBytes": 10, "reason": "Indexing hit a temporary problem."}
+
+        with patch.object(ep, "_attach_to_finished_twin", new=AsyncMock()):
+            await ep._check_duplicate_by_md5(b"x", doc, before_reusing_status=None)
+
+        queued = [c.args[2] for c in gp.update_node.await_args_list if c.args[2].get("indexingStatus") == Q]
+        assert queued and "reason" in queued[0] and queued[0]["reason"] is None
+
 
 class TestTheStartWrites:
     def test_a_sink_only_end_clears_the_start(self) -> None:

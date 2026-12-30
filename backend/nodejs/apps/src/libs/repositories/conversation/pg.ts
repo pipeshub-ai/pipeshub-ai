@@ -140,6 +140,7 @@ import type {
   RedactionRequestRef,
   UserSessionDto,
   MessageLabelRow,
+  LabelledAnswerRow,
   RunStepsRow,
   AnswerConsentDto,
   EndedAnswerShare,
@@ -3918,6 +3919,41 @@ export class PgConversationRepository
     });
   }
 
+  async listLabelledAnswers(
+    orgId: string,
+    sessionId: string,
+    maxSeq: number,
+  ): Promise<LabelledAnswerRow[]> {
+    const session = oidOf(sessionId);
+    if (!session) return [];
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{
+        seq: number | string;
+        label_ver: string | null;
+        label: unknown;
+        sources_read: unknown;
+        sources_given: unknown;
+      }>(
+        `/* pipeshub:conversation.list_labelled_answers */ SELECT m.seq, m.label_ver, m.label,
+            CASE WHEN m.label IS NOT NULL THEN m.harness->'sourcesRead' END AS sources_read,
+            CASE WHEN m.label IS NOT NULL THEN m.harness->'sourcesGiven' END AS sources_given
+          FROM conversation.chat_messages m
+          WHERE m.org_id = $1 AND m.session_id = $2::text AND m.message_type IN ('bot_response', 'error')
+            AND m.seq <= $3::bigint
+          ORDER BY m.seq`,
+        [k.orgId, session, maxSeq],
+      );
+      return rows.map((r) => ({
+        seq: Number(r.seq),
+        ...(r.label_ver !== null && { labelVer: r.label_ver }),
+        ...(r.label !== null && { label: r.label }),
+        ...(r.sources_read !== null && { sourcesRead: r.sources_read }),
+        ...(r.sources_given !== null && { sourcesGiven: r.sources_given }),
+      }));
+    });
+  }
+
   async findOpeningMessage(
     sessionId: string,
     orgId: string,
@@ -3996,8 +4032,8 @@ export class PgConversationRepository
       assertOrg(k, q.orgId);
       const text =
         order === 'desc'
-          ? '/* pipeshub:conversation.list_messages_desc */ SELECT @{M}@{LABEL} FROM conversation.chat_messages m WHERE m.org_id = $1 AND m.session_id = $2::text AND m.removed_at IS NULL AND ($5::int IS NULL OR m.seq > $5) AND ($6::int IS NULL OR m.seq <= $6::int) AND ($7::text[] IS NULL OR m.message_type = ANY($7::text[])) ORDER BY m.seq DESC OFFSET $3 LIMIT $4'
-          : '/* pipeshub:conversation.list_messages */ SELECT @{M}@{LABEL} FROM conversation.chat_messages m WHERE m.org_id = $1 AND m.session_id = $2::text AND m.removed_at IS NULL AND ($5::int IS NULL OR m.seq > $5) AND ($6::int IS NULL OR m.seq <= $6::int) AND ($7::text[] IS NULL OR m.message_type = ANY($7::text[])) ORDER BY m.seq OFFSET $3 LIMIT $4';
+          ? '/* pipeshub:conversation.list_messages_desc */ SELECT @{M}@{LABEL} FROM conversation.chat_messages m WHERE m.org_id = $1 AND m.session_id = $2::text AND m.removed_at IS NULL AND ($5::int IS NULL OR m.seq > $5) AND ($6::bigint IS NULL OR m.seq <= $6::bigint) AND ($7::text[] IS NULL OR m.message_type = ANY($7::text[])) ORDER BY m.seq DESC OFFSET $3 LIMIT $4'
+          : '/* pipeshub:conversation.list_messages */ SELECT @{M}@{LABEL} FROM conversation.chat_messages m WHERE m.org_id = $1 AND m.session_id = $2::text AND m.removed_at IS NULL AND ($5::int IS NULL OR m.seq > $5) AND ($6::bigint IS NULL OR m.seq <= $6::bigint) AND ($7::text[] IS NULL OR m.message_type = ANY($7::text[])) ORDER BY m.seq OFFSET $3 LIMIT $4';
       const { rows } = await k.query<MessageSqlRow>(
         SQL(text, { LABEL: withLabels ? ', m.label' : '' }),
         [
@@ -4063,7 +4099,7 @@ export class PgConversationRepository
     return inUnit(undefined, { write: false }, async (k) => {
       assertOrg(k, orgId);
       const { rows } = await k.query<{ n: number }>(
-        '/* pipeshub:conversation.count_messages */ SELECT count(*)::int AS n FROM conversation.chat_messages WHERE org_id = $1 AND session_id = $2::text AND removed_at IS NULL AND ($3::int IS NULL OR seq <= $3::int)',
+        '/* pipeshub:conversation.count_messages */ SELECT count(*)::int AS n FROM conversation.chat_messages WHERE org_id = $1 AND session_id = $2::text AND removed_at IS NULL AND ($3::bigint IS NULL OR seq <= $3::bigint)',
         [k.orgId, sid, opts.maxSeq ?? null],
       );
       return rows[0]?.n ?? 0;

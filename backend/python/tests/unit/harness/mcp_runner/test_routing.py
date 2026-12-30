@@ -46,13 +46,17 @@ def test_mw7_the_spec_is_the_instances_pinned_program(monkeypatch: pytest.Monkey
             args=["--stdio", "--read-only"],
             requiredEnv=["ECHO_API_TOKEN"],
             optionalEnv=["ECHO_REGION"],
-            declaredEgressHosts=["api.listed.test", "api.other.test:8080"],
+            declaredEgressHosts=["api.listed.test", "api.other.test:8080", "http://api.plain.test"],
         )
     )
     spec = runner_spec_for(config, SETTINGS)
     assert (spec.server_id, spec.command, spec.args) == ("mcp-echo", "/opt/mcp/bin/server", ("--stdio", "--read-only"))
     assert spec.env_names == frozenset({"ECHO_API_TOKEN", "ECHO_REGION"})
-    assert spec.egress == (RunnerEgressHost("api.listed.test", (80,)), RunnerEgressHost("api.other.test", (8080,)))
+    assert spec.egress == (
+        RunnerEgressHost("api.listed.test", (443,)),
+        RunnerEgressHost("api.other.test", (8080,)),
+        RunnerEgressHost("api.plain.test", (80,), https=False),
+    )
     assert spec.image == "pipeshub/sandbox:x"
     assert spec.isolation_floor is RuntimeMode.GVISOR
 
@@ -60,7 +64,7 @@ def test_mw7_the_spec_is_the_instances_pinned_program(monkeypatch: pytest.Monkey
 def test_mw7_a_catalog_instance_reaches_the_hosts_its_catalog_entry_declares() -> None:
     with echo_declares(["api.echo.test"]):
         config = instance_config_from_dict(stdio_instance(declaredEgressHosts=["elsewhere.test"]))
-    assert runner_spec_for(config, SETTINGS).egress == (RunnerEgressHost("api.echo.test", (80,)),)
+    assert runner_spec_for(config, SETTINGS).egress == (RunnerEgressHost("api.echo.test", (443,)),)
 
 
 def test_mw7_without_an_extension_per_server_runner_fields_on_the_record_change_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -71,7 +75,7 @@ def test_mw7_without_an_extension_per_server_runner_fields_on_the_record_change_
             stdio_instance(egressHosts=["anywhere.test"], runnerImage="registry.example/other@sha256:" + "b" * 64)
         )
     spec = runner_spec_for(config, SETTINGS)
-    assert spec.egress == (RunnerEgressHost("api.echo.test", (80,)),) and spec.image == SETTINGS.image
+    assert spec.egress == (RunnerEgressHost("api.echo.test", (443,)),) and spec.image == SETTINGS.image
 
 
 def test_mw7_an_extensions_runner_settings_apply_over_the_declaration(monkeypatch: pytest.MonkeyPatch) -> None:

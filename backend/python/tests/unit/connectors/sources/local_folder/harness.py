@@ -160,7 +160,7 @@ def make_connector(root, sync=None):
     graph.reindex_existing_records = AsyncMock()
     sync = {"root": str(root)} if sync is None else sync
     cfg = MagicMock()
-    cfg.get_config = AsyncMock(side_effect=lambda path: {"sync": sync})
+    cfg.get_config = AsyncMock(side_effect=lambda path, **_: {"sync": sync})
     c = RootedConnector(MagicMock(), graph, _Store(graph), cfg, "c1", "personal", "u1")
     c.record_sync_point = FakeSyncPoint()
     return c, graph, sync

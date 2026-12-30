@@ -112,9 +112,13 @@ COMMITS_IN_BATCHES = re.compile(r"\}\s*IN\s+(?:\S+\s+)?(?:CONCURRENT\s+)?TRANSAC
 _T = TypeVar("_T")
 
 
+class LinkedPersonGone(TransientError):
+    """Ours: a person to link was removed after the caller looked them up. The transaction is run again from the look-up on."""
+
+
 def is_write_conflict(error: BaseException) -> bool:
-    """A deadlock or lock timeout against a concurrent writer."""
-    return isinstance(error, TransientError) and error.code in WRITE_CONFLICT_CODES
+    """A deadlock or lock timeout against a concurrent writer, or a person it removed (``LinkedPersonGone``)."""
+    return isinstance(error, LinkedPersonGone) or (isinstance(error, TransientError) and error.code in WRITE_CONFLICT_CODES)
 
 
 def lost_to_a_delete(error: BaseException) -> bool:
@@ -192,7 +196,7 @@ def describe_neo4j_error(error: Exception) -> tuple[str | None, str, dict[str, o
         cls = "conflict"
     elif isinstance(code, str) and code.startswith("Neo.ClientError.Security."):
         cls = "misconfigured"
-    elif isinstance(code, str) and code.startswith(TRANSACTION_TIMED_OUT):
+    elif isinstance(code, str) and (code.startswith(TRANSACTION_TIMED_OUT) or code == LOCK_CLIENT_STOPPED):
         cls = "timeout"
     elif isinstance(gql_status, str) and gql_status.startswith("22"):
         cls = "bad_request"  # a data exception: a value the caller passed (the code may still say Statement.SyntaxError)

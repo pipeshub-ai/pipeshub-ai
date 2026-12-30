@@ -36,6 +36,7 @@ import { inMemoryBackend } from './support/in-memory-backend';
 import { testCipher } from './support/data-protection';
 import { HARNESS_ENABLED } from './support/rollout';
 import { workerEvent } from './support/journal-fixtures';
+import { answersWithoutLabels } from '../enterprise_search/helpers/unlabelled-store';
 
 const PRIVATE = 'rec-private-plan';
 const recorded = (runId: string, data: Record<string, unknown>) =>
@@ -418,7 +419,7 @@ describe('sourcesRead: what a durable run read', () => {
           ? { status: 'completed', outcome: 'answer' }
           : { status: 'failed', errorType };
       const journals = new JournalService(backend.payloads, testCipher());
-      const queued = (failed ?? []).filter((event) => event.type === 'input.queued');
+      const queued = (failed ?? []).filter((event) => event.type === 'input.queued' || event.type === 'x.pipeshub.history.labelled');
       if (queued.length > 0)
         await backend.journal.append(
           await journals.prepare({ orgId: run.orgId, sessionId: run.sessionId, streamId: journalStreamId(run), runId: RUN_ID, writer: 'node', events: queued }),
@@ -615,6 +616,27 @@ describe('sourcesRead: what a durable run read', () => {
         expect(transcript.parts?.some((part) => part['keptAnswer'] === true)).to.equal(false);
       });
 
+      it('keeps it beside a live item, its own or one of a turn the chat took over', async () => {
+        const label = { complete: true, sources: [{ kind: 'live', connector: 'JIRA', externalRecordId: 'KEY-1' }] };
+        const taken: JournalEventInput = {
+          type: 'x.pipeshub.history.labelled',
+          schemaVersion: 1,
+          critical: false,
+          visibility: 'owner',
+          data: { transcriptDigest: `sha256:${'a'.repeat(64)}`, label },
+        };
+        const written = steered.find((event) => event.type === 'x.pipeshub.answer.finalized');
+        if (written === undefined) throw new Error('the journal holds no written answer');
+        const steps = [...upTo('input.consumed'), { ...asInput(written), data: { ...written.data, outcome: 'error', label } }];
+        for (const events of [steps, [taken, ...steps]]) {
+          const transcript = await ending([read], undefined, true, events);
+          if (transcript.kind !== 'answer') throw new Error('expected an answer');
+          const { parts, sourcesRead } = transcript.completion;
+          expect((parts as Array<Record<string, unknown>>).filter((part) => part['keptAnswer'] === true)).to.have.length(1);
+          expect(sourcesRead).to.deep.include({ recordIds: [PRIVATE], complete: true });
+        }
+      });
+
       it('at its deadline too keeps an earlier answer only when what it read is known in full', async () => {
         const kept = async (event: JournalEventInput): Promise<unknown[]> => {
           const transcript = await ending([event], undefined, true, upTo('input.consumed'), 'deadline_exceeded');
@@ -708,7 +730,7 @@ describe('sourcesRead: what a durable run read', () => {
 
     /** Which answers `opens` lets the reader see, once every turn of the chat is written. */
     const shown = async (turns: readonly Turn[], opens: readonly string[], asAgent: boolean): Promise<boolean[]> => {
-      setConversationRepository({ listRedactedRecordIds: () => Promise.resolve([]) } as never);
+      setConversationRepository({ listLabelledAnswers: answersWithoutLabels, listRedactedRecordIds: () => Promise.resolve([]) } as never);
       const clock = contractClock();
       const backend = inMemoryBackend(clock);
       const h = createContractHarness(backend, clock);

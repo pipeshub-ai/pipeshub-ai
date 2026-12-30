@@ -70,6 +70,8 @@ describe('MongoDB code paths against a real MongoDB', function () {
       contactEmail: `owner-${randomUUID().slice(0, 8)}@example.com`,
       accountType: 'business',
       registeredName: 'Integration Test Org',
+      // As every new organisation has it: without the mark, bringing an account back asks the graph.
+      hadCustomSource: false,
     });
     return String(org._id);
   }
@@ -724,6 +726,12 @@ describe('MongoDB code paths against a real MongoDB', function () {
     after(() => race.restore());
     afterEach(() => setUserRepository());
 
+    /** What a way back does before it switches a removed person on. */
+    const closeFor = async (orgId: string, id: string) => {
+      const users = new MongoUserRepository();
+      expect(await users.noteClosed(orgId, await users.prepareReturn(orgId, [id]))).to.equal(true);
+    };
+
     const expectKeptAsAdmin = async (orgId: string, u: string, a: string, outcome: DeleteOutcome) => {
       expect(outcome.status).to.equal('refused');
       const error = (outcome as { error: Error }).error;
@@ -821,6 +829,7 @@ describe('MongoDB code paths against a real MongoDB', function () {
       await del.parked;
       del.release();
       await park.reached;
+      await closeFor(orgId, String(u._id));
       expect(await users.restoreByEmails(orgId, [u.email])).to.have.length(1);
       park.release();
       expect((await del.done).status).to.equal('deleted');
@@ -842,7 +851,8 @@ describe('MongoDB code paths against a real MongoDB', function () {
       expect(await memberOf()).to.equal(0);
 
       await UserGroups.updateOne({ _id: group._id }, { $push: { users: id } });
-      await users.restoreByEmails(org, [u.email]);
+      await closeFor(org, id);
+      expect(await users.restoreByEmails(org, [u.email])).to.have.length(1);
       const again = await asRequestUser({ orgId: org }, () => leaveGroups(removed, rsAvailable)).then(() => 'left', () => 'refused');
       expect([again, await memberOf()]).to.deep.equal(['refused', 1]);
     }));
@@ -870,7 +880,8 @@ describe('MongoDB code paths against a real MongoDB', function () {
       try {
         const slower = asRequestUser({ orgId }, () => endEarlierAccess(removed, rsAvailable));
         await reached.opened;
-        await users.restoreByEmails(orgId, [u.email]);
+        await closeFor(orgId, id);
+        expect(await users.restoreByEmails(orgId, [u.email])).to.have.length(1);
         await credentials.savePassword(id, orgId, 'hash-after', '10.0.0.1');
         released.open();
         await slower;
@@ -897,7 +908,8 @@ describe('MongoDB code paths against a real MongoDB', function () {
       const park = parkAfter(users, 'getAny');
       const clearing = asRequestUser({ orgId }, () => clearEarlierPassword(removed));
       await park.reached;
-      await users.restoreByEmails(orgId, [u.email]);
+      await closeFor(orgId, id);
+      expect(await users.restoreByEmails(orgId, [u.email])).to.have.length(1);
       await credentials.savePassword(id, orgId, 'hash-after', '10.0.0.1');
       park.release();
       await clearing;

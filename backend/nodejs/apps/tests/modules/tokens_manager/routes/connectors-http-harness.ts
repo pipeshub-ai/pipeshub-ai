@@ -192,6 +192,9 @@ export interface OAuthGrant {
   userId: string
   orgId: string
   scope: string
+  /** 'client-1' when absent; a `pat-system:` id makes it a personal access token. */
+  client_id?: string
+  knowledgeLimit?: unknown
 }
 
 export interface Harness {
@@ -247,7 +250,7 @@ export const startHarness = async ({
     verifyAccessToken: async (token: string) => {
       const grant = oauthGrants.get(token)
       if (!grant) throw new Error('unknown oauth token')
-      return { ...grant, client_id: 'client-1', fullName: 'OAuth Caller', accountType: 'business' }
+      return { client_id: 'client-1', ...grant, fullName: 'OAuth Caller', accountType: 'business' }
     },
   } as unknown as OAuthTokenService
   const authMiddleware = new AuthMiddleware(Logger.getInstance(), tokens, () => oauthService)
@@ -327,9 +330,15 @@ export const fetchConfigToken = (h: Harness, user: FakeUser): string =>
   h.tokens.generateScopedToken({ userId: user._id, orgId: user.orgId, scopes: [TokenScopes.FETCH_CONFIG] })
 
 /** An OAuth access token for `user` carrying only `scope`; its verification is faked, its claims are real. */
-export const oauthToken = (h: Harness, user: FakeUser, scope: string): string => {
-  const token = jwt.sign({ tokenType: 'oauth', client_id: 'client-1', iss: 'pipeshub', jti: `${user._id}-${scope}` }, 'unused')
-  h.oauthGrants.set(token, { userId: user._id, orgId: user.orgId, scope })
+export const oauthToken = (
+  h: Harness,
+  user: FakeUser,
+  scope: string,
+  extra: Pick<OAuthGrant, 'client_id' | 'knowledgeLimit'> = {},
+): string => {
+  const clientId = extra.client_id ?? 'client-1'
+  const token = jwt.sign({ tokenType: 'oauth', client_id: clientId, iss: 'pipeshub', jti: `${user._id}-${scope}-${h.oauthGrants.size}` }, 'unused')
+  h.oauthGrants.set(token, { userId: user._id, orgId: user.orgId, scope, ...extra })
   return token
 }
 

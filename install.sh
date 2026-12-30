@@ -22,9 +22,9 @@
 # requires a full git clone, so use option 1 for that.
 #
 # Optional environment overrides (standalone mode):
-#   PIPESHUB_REF   branch, tag, or commit SHA to install (default: the latest release; if that cannot be read the run
-#                  stops, and main is used only when you name it here)
-#   PIPESHUB_DIR   directory to download deployment files into (default: ./pipeshub)
+#   PIPESHUB_REF   branch, tag, or commit SHA to install (default: the release --version names, else the latest one; if
+#                  that cannot be read the run stops, and main is used only when you name it here)
+#   PIPESHUB_DIR   directory to download deployment files into (default: ./pipeshub, or this folder if it is the install)
 #
 # Run again in a directory that already has an install, it starts the files that are there and changes no version.
 # With --upgrade or --version it downloads that release's files first and keeps the ones it replaces in
@@ -77,6 +77,12 @@ fi
 DEST="${PIPESHUB_DIR:-$PWD/pipeshub}"
 
 die() { err "$@"; }
+# Run inside the install folder, that install is meant, never a second one below it.
+if [[ -z "${PIPESHUB_DIR:-}" && ! -e "$DEST/.env" && -e "$PWD/.env" && -f "$PWD/install.sh" && -f "$PWD/docker-compose.yml" ]]; then
+  [[ "$PWD" != */"$INNER_SUBPATH" || ! -f "$PWD/../../install.sh" ]] \
+    || err "This folder is part of a copy of the PipesHub repository. Update that copy to the release you want, then run ./install.sh --upgrade here. Nothing was changed."
+  DEST="$PWD"
+fi
 # ── Replacing an install's files ──────────────────────────────────────────────
 # The same in install.sh, rollback.sh and the one-line installer (the day-2 test compares them). Before the first file
 # changes, the old set is copied aside and .pipeshub-swap records what is about to change; it goes once the outcome is
@@ -123,12 +129,12 @@ saved_line() { # args: .env key -> the line that sets it, as written ("" when no
   { grep "^${2}=" "$1" 2>/dev/null || true; } | tail -1
 }
 # Puts the image digests back as they were: a pin names one release, so it goes back with the files and the tag of a
-# run that started nothing. args: .env app-line sandbox-line (as saved_line printed them)
+# run that started nothing. args: .env app-line sandbox-line migrate-line (as saved_line printed them)
 put_pins_back() {
   local env="$1" key line tmp
   [[ -f "$env" ]] || return 0
-  for key in PIPESHUB_APP_PINNED PIPESHUB_SANDBOX_PINNED; do
-    line="$2"; shift
+  for key in PIPESHUB_APP_PINNED PIPESHUB_SANDBOX_PINNED PIPESHUB_MIGRATE_PINNED; do
+    line="${2:-}"; shift
     [[ "$(saved_line "$env" "$key")" != "$line" ]] || continue
     # Written beside first: piped straight into .env, an awk that stops part way would leave .env cut short.
     tmp="$(mktemp)" || return 1
@@ -187,6 +193,7 @@ begin_swap() {
   local dir="$1" old="$2" keep="$3" mark="$4" env="$5" journal="$1/.pipeshub-swap"; shift 5
   { printf 'old=%s\nkeep=%s\nmark=%s\nenv=%s\nwas=%s\n' "$old" "$keep" "$mark" "$env" "$(version_tag "$dir/.env")"
     printf 'app_pin=%s\nsandbox_pin=%s\n' "$(saved_line "$dir/.env" PIPESHUB_APP_PINNED)" "$(saved_line "$dir/.env" PIPESHUB_SANDBOX_PINNED)"
+    printf 'migrate_pin=%s\n' "$(saved_line "$dir/.env" PIPESHUB_MIGRATE_PINNED)"
     printf 'owner=%s\nowner_since=%s\n' "$$" "$(proc_started "$$")"
     [[ $# -eq 0 ]] || printf 'file=%s\n' "$@"; } >"$journal.new" && mv -f "$journal.new" "$journal"
 }
@@ -195,7 +202,7 @@ begin_swap() {
 # already names it; otherwise the old files and image digests come back. A rollback that was cut off before starting is
 # undone with its whole .env.
 finish_cut_swap() { # args: install-folder
-  local dir="$1" journal="$1/.pipeshub-swap" line key val old="" keep="" mark="" env="" was="" app_pin="" sandbox_pin=""
+  local dir="$1" journal="$1/.pipeshub-swap" line key val old="" keep="" mark="" env="" was="" app_pin="" sandbox_pin="" migrate_pin=""
   local file from bad=false
   local -a files=()
   [[ -f "$journal" ]] || return 1
@@ -204,7 +211,7 @@ finish_cut_swap() { # args: install-folder
     key="${line%%=*}"; val="${line#*=}"
     case "$key" in
       old) old="$val" ;; keep) keep="$val" ;; mark) mark="$val" ;; env) env="$val" ;; was) was="$val" ;; file) files+=("$val") ;;
-      app_pin) app_pin="$val" ;; sandbox_pin) sandbox_pin="$val" ;;
+      app_pin) app_pin="$val" ;; sandbox_pin) sandbox_pin="$val" ;; migrate_pin) migrate_pin="$val" ;;
     esac
   done <"$journal"
   # old is a release or a branch and is only ever written into the marker; every other value is a path in this folder.
@@ -223,7 +230,7 @@ finish_cut_swap() { # args: install-folder
     if [[ -n "$env" && -f "$dir/$env" ]]; then
       write_env_file "$dir/.env" <"$dir/$env" || die "Could not put ${dir}/.env back; the earlier one is ${dir}/${env}."
     elif [[ -z "$env" ]]; then
-      put_pins_back "$dir/.env" "$app_pin" "$sandbox_pin" || die "Could not put the image digests back in ${dir}/.env."
+      put_pins_back "$dir/.env" "$app_pin" "$sandbox_pin" "$migrate_pin" || die "Could not put the image digests back in ${dir}/.env."
     fi
     for file in ${files[@]+"${files[@]}"}; do
       if [[ -f "$from/$file" ]]; then
@@ -314,7 +321,7 @@ for _arg in "$@"; do
   _prev_arg="$_arg"
 done
 # v1.2.3, as releases are tagged, names the image 1.2.3.
-[[ ! "$_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-slim)?$ ]] || _version="${_version#v}"
+[[ ! "$_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?(-slim)?$ ]] || _version="${_version#v}"
 
 saved_image_tag() { # -> IMAGE_TAG in the install's .env, unquoted
   sed -n 's/^IMAGE_TAG=//p' "$DEST/.env" 2>/dev/null | tail -1 | tr -d "\r\042\047" || true
@@ -336,10 +343,11 @@ run_installer() { # args: the installer's arguments
   fi
 }
 
-# An existing install, and nothing asked that changes its version: its own files run, and no newer image is pulled
+# An existing install, and nothing asked that changes its version (stopping, removing and --doctor never do, whatever version
+# is named): its own files run, and no newer image is pulled
 # (an installer from an earlier release re-pulls a rolling tag unless told not to).
 if [[ -f "$DEST/.env" && -f "$DEST/install.sh" && -f "$DEST/docker-compose.yml" \
-      && "$_upgrade" == false && -z "$_version" && -z "${PIPESHUB_REF:-}" ]]; then
+      && ( "$_leaving" == true || ( "$_upgrade" == false && -z "$_version" && -z "${PIPESHUB_REF:-}" ) ) ]]; then
   note "PipesHub is already installed in $DEST; running it as it is."
   note "To upgrade, run this again with: --upgrade --version X.Y.Z"
   export PIPESHUB_NO_PULL="${PIPESHUB_NO_PULL:-1}"
@@ -370,12 +378,12 @@ latest_release() {
     | awk -F'"' '/"tag_name"/ && !n++ { print $4 }' || true
 }
 
-# Resolve the ref to install: explicit override wins; on an existing install, the release of the image this run will
-# start; otherwise the latest published release. Never a branch nobody asked for.
+# Resolve the ref to install: explicit override wins; then the release of the image this run will start, named with
+# --version or saved by an existing install; otherwise the latest published release. Never a branch nobody asked for.
 REF="${PIPESHUB_REF:-}"
-if [[ -z "$REF" && -f "$DEST/.env" ]]; then
+if [[ -z "$REF" ]]; then
   _target="${_version:-$(saved_image_tag)}"
-  if [[ "${_target%-slim}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then REF="v${_target%-slim}"; fi
+  if [[ "${_target%-slim}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]; then REF="v${_target%-slim}"; fi
 fi
 if [[ -z "$REF" ]]; then
   REF="$(latest_release)"
@@ -411,6 +419,11 @@ stage() { # args: path below the compose directory, what needs it (for the error
 base_url="$RAW_BASE/$REPO/$REF/$INNER_SUBPATH"
 stage docker-compose.yml ""
 stage install.sh ""
+# Only the files of 2.0 and later keep the record that stops an older Qdrant from opening newer data.
+if [[ -f "$DEST/.env" ]] && grep -q pipeshub-qdrant-version "$DEST/docker-compose.yml" 2>/dev/null \
+   && ! grep -q pipeshub-qdrant-version "$_stage/docker-compose.yml"; then
+  err "This install cannot go back to $REF. 2.0 converts the search data (Qdrant), and a 1.x release opens converted data without an error, so search could be wrong with nothing to show it. Nothing was changed. To run 1.x again, restore the backup from before the upgrade: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#going-back-to-1x"
+fi
 # A copy of semver_gte in deployment/docker-compose/install.sh (installer_test.sh checks that both agree): 0 if the version
 # is at least the minimum, 1 if older, 2 if it has no leading number.
 semver_gte() {
@@ -457,12 +470,15 @@ compose_download_files() { # args: the compose file -> the paths beside it to do
     grep -oE '^[[:space:]]*-[[:space:]]+\./neo4j/[A-Za-z0-9_./-]+:' "$1" | sed -E 's|^[[:space:]]*-[[:space:]]+\./||; s|:$||'
   } | sort -u
 }
+store_override_files() { # args: the installer -> the Compose files beside it that a new install's stores need, one per line
+  sed -n 's/^PG_STORES_OVERRIDES="\(.*\)"$/\1/p' "$1" | tr ':' '\n'
+}
 while IFS= read -r _file; do
   [[ -n "$_file" ]] || continue
   stage "$_file" ", which docker-compose.yml needs"
   # A downloaded file has no execute bit, and the Neo4j container runs its wrapper directly as its entrypoint.
   case "$_file" in neo4j/*) chmod +x "$_stage/$_file" || err "Cannot make $_file executable" ;; esac
-done < <(compose_download_files "$_stage/docker-compose.yml")
+done < <(compose_download_files "$_stage/docker-compose.yml" || true; store_override_files "$_stage/install.sh")
 # Helper scripts the installer of $REF runs from its scripts/ directory (the local model's download for --ai-mode cpu),
 # from the same ref; a release whose installer names none downloads none.
 installer_download_files() { # args: the installer -> the scripts it runs beside it, one per line
@@ -583,9 +599,10 @@ _AT_EXIT='release_upgrade_lock "$DEST"'
 # A new installer that stops before it starts anything (a pull that fails) leaves the old containers running, so the
 # files that were there go back with them.
 run_replacing() { # args: the installer's arguments
-  local mark="$_mark" tag app_pin sandbox_pin rc=0 arg claim="$_version"
+  local mark="$_mark" tag app_pin sandbox_pin migrate_pin rc=0 arg claim="$_version"
   tag="$(saved_image_tag)"
   app_pin="$(saved_line "$DEST/.env" PIPESHUB_APP_PINNED)"; sandbox_pin="$(saved_line "$DEST/.env" PIPESHUB_SANDBOX_PINNED)"
+  migrate_pin="$(saved_line "$DEST/.env" PIPESHUB_MIGRATE_PINNED)"
   for arg in "$@"; do case "$arg" in --stop|--uninstall|--doctor|--status|--logs|--support-bundle|-h|--help) claim="" ;; esac; done
   # The installer keeps the files chosen here.
   export PIPESHUB_KEEP_FILES=1
@@ -604,7 +621,7 @@ run_replacing() { # args: the installer's arguments
   if (( rc != 0 )) && [[ ! -e "$mark" && "$(saved_image_tag)" == "$tag" ]]; then
     if cp -Rp "$_keep/." "$DEST/"; then
       if [[ "$_old" == previous ]]; then rm -f "$DEST/.pipeshub-release"; else printf '%s\n' "$_old" >"$DEST/.pipeshub-release"; fi
-      put_pins_back "$DEST/.env" "$app_pin" "$sandbox_pin" || note "Could not put the image digests back in $DEST/.env."
+      put_pins_back "$DEST/.env" "$app_pin" "$sandbox_pin" "$migrate_pin" || note "Could not put the image digests back in $DEST/.env."
       note "Nothing was started, so the files that were there are back."
     else
       note "Could not put every file back; they are in $_keep."

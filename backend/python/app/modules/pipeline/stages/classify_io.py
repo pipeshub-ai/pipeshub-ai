@@ -15,6 +15,7 @@ from app.config.configuration_service import ConfigurationService
 from app.core.org_context import org_of
 from app.models.blocks import BlocksContainer, SemanticMetadata
 from app.modules.artifacts.sidecars import ArtifactSidecars, classification_envelope
+from app.modules.indexing.derived_data import labels_lost
 from app.modules.pipeline.leases import RecordLeases, RevisionSuperseded
 from app.modules.pipeline.models import StageJob
 from app.modules.pipeline.policy import PipelinePolicy
@@ -111,6 +112,9 @@ class GraphClassifyIO(RecordStageIO):
             return None  # the stage records "nothing to classify"
         with stage("extract"):
             return await self._classifier(blocks, org_id, departments, name, record_type, self._job.record_ids[0])
+
+    async def labels_lost(self, job: StageJob) -> bool:
+        return await labels_lost(self._graph, await self._current(job))
 
     async def stored_metadata_present(self, job: StageJob) -> bool:
         stored = await self._stored_record(job)

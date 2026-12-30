@@ -1,5 +1,5 @@
 import { shownTitle } from '../../../../libs/utils/quoted-selection';
-import { RequestHandler, Router } from 'express';
+import { Request, RequestHandler, Router } from 'express';
 import { Container } from 'inversify';
 import { ownersFailures } from '../../../../libs/repositories/conversation/chat-files';
 import type { SessionRoleLookup } from '../../../agent-harness/ports/session-roles';
@@ -12,6 +12,7 @@ import { IUserDirectory } from '../../../user_management/services/user-directory
 import { AppConfig } from '../../../tokens_manager/config/config';
 import { TurnSession, IMessagePart } from '../../types/conversation.interfaces';
 import { sanitizeAnswerMessage } from '../../utils/answer-sanitizer';
+import type { DefaultChatModel } from '../../utils/default-chat-model';
 import { AccessView } from './domain/types';
 import {
   ConversationAccessGrant,
@@ -415,6 +416,16 @@ export interface ConversationRouteExtension {
    * from the org's own stored key; undefined (the default) reads the stored key.
    */
   aiModelsReader(): AiModelsReader | undefined;
+  /**
+   * For a build with its own models reader: the model to record on a chat whose named model is not in `llms`, given the
+   * one the list says stands in for it; null keeps the name as sent. Left out, every such name is kept.
+   */
+  standInModel?(
+    keyValueStoreService: Pick<KeyValueStoreService, 'get'>,
+    req: Request,
+    standIn: DefaultChatModel,
+    llms: readonly unknown[],
+  ): Promise<DefaultChatModel | null>;
 }
 
 /** `orgId` is the caller's org from `req.user`, for a request that reached the route with no org bound. */

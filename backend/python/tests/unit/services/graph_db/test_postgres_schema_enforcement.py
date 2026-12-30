@@ -257,6 +257,8 @@ CLASSIFICATION: dict[str, str] = {
                      "batch_create_entity_relations", "replace_record_entity_relations",
                      "replace_records_entity_relations"], "edge"),
     "set_connector_declaration": "targeted",     # one string on the app node, validated by the connector before it is written
+    "touch_source": "none",                      # a custom source's write counters on its app node: no caller payload
+    "close_push_doors": "none",                  # takes the door fields off user nodes: no caller payload
     "create_named_entities_if_absent": "create", "replace_named_entity_values": "replace",
     **dict.fromkeys(["schedule_named_entity_persist_retry", "schedule_named_entity_reextract", "schedule_named_entity_reproject"], "create"),
     **dict.fromkeys(["add_named_entity_aliases", "mark_orphan_named_entities"], "targeted"),
@@ -288,6 +290,7 @@ CLASSIFICATION: dict[str, str] = {
         "remove_sync_point", "delete_sync_points_by_connector_id", "stage_states_delete_for_virtual_records", "stage_states_delete_unheld_revisions", "sweep_deleted_connector_writes", "remove_orphan_owed_markers",
         "update_sync_point_if", "upsert_sync_point", "create_sync_point_if_absent",
     ], "none"),
+    "backfill_role_carriers": "none",            # the record type and role pairs its connector's stored edges hold, and the claim and cursor of the walk that reads them
 }
 #: Targeted writers whose every value comes from a typed argument that no schema narrows (a count, a free string, a constant), so no caller
 #: input can be invalid; they are classified for completeness and exercised only by the valid-path matrix where that is cheap.

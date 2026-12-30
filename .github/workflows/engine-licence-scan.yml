@@ -22,15 +22,29 @@ concurrency:
   group: engine-licence-scan-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
+env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   scan:
     name: Licence scan (${{ matrix.engine }})
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"scan"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         engine: [codex, opencode]
+        exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['scan'] || fromJSON('[]') }}
     steps:
       - name: Checkout code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

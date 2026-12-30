@@ -26,6 +26,7 @@ from app.services.graph_db.postgres.organizations import OrganizationsMixin
 from app.services.graph_db.postgres.people import PeopleMixin
 from app.services.graph_db.postgres.permissions import PermissionsMixin
 from app.services.graph_db.postgres.provider import PostgresGraphProvider, unimplemented
+from app.services.graph_db.postgres.record_query import RecordQueryMixin
 from app.services.graph_db.postgres.records import RecordsMixin
 from app.services.graph_db.postgres.sync_state import SyncStateMixin
 from app.services.graph_db.postgres.taxonomy import TaxonomyMixin
@@ -89,32 +90,37 @@ async def test_a_stubbed_method_raises_not_implemented_instead_of_returning_noth
         await p.execute_query("RETURN 1")
 
 
-# The record query and its role-carrier note are not served on PostgreSQL yet: a partial port would give wrong totals, so each
-# refuses, and ``serves`` tells the knowledge-graph policy, which then never offers find_records here.
-RECORD_QUERY_CALLS = {
-    "get_record_query_candidates": (("org-1",), {"connector_ids": [], "pushdown": None}),
-    "get_record_query_rows": (("org-1",), {"admitted": None, "pushdown": None}),
-    "get_role_carriers": (("org-1", ["app-1"]), {}),
-    "backfill_role_carriers": (("org-1", "app-1"), {}),
-}
-RECORD_QUERY_METHODS = tuple(RECORD_QUERY_CALLS)
+# The record query and its role-carrier note: the knowledge-graph policy offers find_records only where a store serves all of them.
+RECORD_QUERY_METHODS = ("get_record_query_candidates", "get_record_query_rows", "get_role_carriers", "backfill_role_carriers")
 
 
-def test_the_record_query_methods_are_stubbed_and_reported_as_not_served() -> None:
+def test_the_record_query_is_served_as_a_whole() -> None:
     p = PostgresGraphProvider(logging.getLogger("t"), MagicMock())
-    assert set(RECORD_QUERY_METHODS) <= set(unimplemented())
-    assert not any(p.serves(name) for name in RECORD_QUERY_METHODS)
-    assert "get_person_nodes" not in unimplemented() and p.serves("get_person_nodes")
-    assert p.serves("find_people") and not p.serves("execute_query")
+    assert set(RECORD_QUERY_METHODS).isdisjoint(unimplemented())
+    assert all(p.serves(name) for name in RECORD_QUERY_METHODS)
+    assert p.serves("get_person_nodes") and p.serves("find_people") and not p.serves("execute_query")
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name", RECORD_QUERY_METHODS)
-async def test_a_record_query_method_raises_not_implemented_when_called(name: str) -> None:
+async def test_a_record_query_call_with_no_org_bound_raises_and_one_for_another_org_too() -> None:
+    from app.core.org_context import MissingOrgContext, OrgContext, OrgMismatch, bind
+    from app.modules.retrieval.entity_permissions import AdmittedIds
+
     p = PostgresGraphProvider(logging.getLogger("t"), MagicMock())
-    with pytest.raises(NotImplementedInPostgres, match=name):
-        args, kwargs = RECORD_QUERY_CALLS[name]
-        await getattr(p, name)(*args, **kwargs)
+    calls = {
+        # Each asks for nothing: the answer would be empty, and a missing org must not look like that.
+        "get_record_query_candidates": lambda org: p.get_record_query_candidates(org, connector_ids=[], pushdown={}),
+        "get_record_query_rows": lambda org: p.get_record_query_rows(org, admitted=AdmittedIds.for_system_job(org, []), pushdown={}),
+        "get_role_carriers": lambda org: p.get_role_carriers(org, []),
+        "backfill_role_carriers": lambda org: p.backfill_role_carriers(org, "app-1"),
+    }
+    assert set(calls) == set(RECORD_QUERY_METHODS)
+    for name, call in calls.items():
+        with pytest.raises(MissingOrgContext):
+            await call("org-1")
+        with bind(OrgContext("org-1", None, "job", "job:t", "t")), pytest.raises(OrgMismatch):
+            await call("org-2")
+        assert not p._db.run.called, name
 
 
 def test_every_other_store_serves_every_method_by_default() -> None:
@@ -151,7 +157,7 @@ def _mismatches(name: str) -> list[str]:
 
 IMPLEMENTED = sorted(n for n, _ in inspect.getmembers(IGraphDBProvider, inspect.isfunction)
                      if not n.startswith("_") and n not in unimplemented() and n in {*vars(core.CoreMixin), *vars(PermissionsMixin), *vars(IdentityMixin), *vars(CodeGraphMixin), *vars(RecordsMixin), *vars(HierarchyMixin), *vars(HubMixin), *vars(TrashMixin), *vars(LookupsMixin), *vars(DeleteMixin), *vars(KbMixin), *vars(KbListingsMixin), *vars(SyncStateMixin), *vars(TaxonomyMixin), *vars(LegacyMigrationMixin),
-                                                       *vars(PeopleMixin), *vars(OrganizationsMixin)})
+                                                       *vars(PeopleMixin), *vars(OrganizationsMixin), *vars(RecordQueryMixin)})
 
 
 @pytest.mark.parametrize("name", IMPLEMENTED)
@@ -169,7 +175,7 @@ def test_the_foundation_implements_the_generic_documents_and_edges() -> None:
 def test_no_name_is_defined_by_a_mixin_and_the_base_class() -> None:
     """A name defined twice is silently decided by the MRO."""
     names = {m: {n for n in vars(m) if not (n.startswith("__") and n.endswith("__"))} for m in (core.CoreMixin, PermissionsMixin, IdentityMixin, CodeGraphMixin, RecordsMixin, HierarchyMixin, HubMixin, TrashMixin, LookupsMixin, DeleteMixin, KbMixin, KbListingsMixin, SyncStateMixin, TaxonomyMixin, LegacyMigrationMixin,
-                                                                                                 PeopleMixin, OrganizationsMixin)}
+                                                                                                 PeopleMixin, OrganizationsMixin, RecordQueryMixin)}
     mixins = list(names)
     assert not [n for i, a in enumerate(mixins) for b in mixins[i + 1:] for n in names[a] & names[b]], "defined by two mixins"
     assert not [n for ns in names.values() for n in ns if n in vars(PgBase)]
@@ -340,10 +346,11 @@ class TestReplaceRecordEntityRelations:
         provider.logger = logging.getLogger("t")
         calls: list = []
         locks: list = []
+        roles: list = []
 
         async def q(fn, transaction, write=False):  # noqa: ANN202
             tx = MagicMock()
-            tx.fetch = AsyncMock(side_effect=lambda sql, *args: locks.append(args))
+            tx.fetch = AsyncMock(side_effect=lambda sql, *args: (roles if "graph.new_role_carriers" in sql else locks).append((args, len(calls))) or [])
             tx.execute = AsyncMock(side_effect=lambda sql, *args: calls.append(args))
             await fn(tx)
 
@@ -351,7 +358,8 @@ class TestReplaceRecordEntityRelations:
         edge = {"_from": "records/r1", "_to": "users/u1", "edgeType": "OWNED_BY", "origin": "INFERRED", "createdAtTimestamp": 1}
         with bind(OrgContext("org-1", None, "job", "job:test", "t")):
             await provider.replace_records_entity_relations({"r1": [edge, {**edge, "createdAtTimestamp": 2}], "r2": []}, ["users"], "INFERRED")
-        assert len(calls) == 1 and locks == [("org-1", ["r1", "r2"])]
+        assert len(calls) == 1 and locks == [(("org-1", ["r1", "r2"]), 0)]
+        assert roles == [(("org-1", ["r1"], ["OWNED_BY"]), 0)]      # the roles the edges bring are noted before the edges
         rows = json.loads(calls[0][1])
         assert [r["doc"]["createdAtTimestamp"] for r in rows] == [2] and calls[0][2] == ["r1", "r2"]
 
@@ -383,26 +391,10 @@ async def test_the_reaper_raises_a_conflict_so_its_caller_runs_it_again(monkeypa
         await p.reap_stale_external_app_relations("app1", transaction="t1")
 
 
-def test_the_recent_record_keys_are_stubbed_and_not_served_on_postgres() -> None:
+def test_the_recent_record_keys_are_served_on_postgres() -> None:
+    """The empty-name people list (``lookup_recent_people``) asks ``serves`` before it scans, and lists the caller alone where the answer is no."""
     p = PostgresGraphProvider(logging.getLogger("t"), MagicMock())
-    assert "get_recent_record_keys" in unimplemented() and not p.serves("get_recent_record_keys")
-
-
-@pytest.mark.asyncio
-async def test_the_empty_name_people_list_is_the_caller_alone_on_postgres() -> None:
-    """The recent-authors list scans the caller's records (``get_recent_record_keys``), which this store refuses:
-    it answers the caller alone, never an error, and reads nothing."""
-    from app.modules.retrieval.entity_permissions import EntityAccessContext
-    from app.modules.retrieval.people_lookup import lookup_recent_people
-
-    p = PostgresGraphProvider(logging.getLogger("t"), MagicMock())
-    context = EntityAccessContext(
-        org_id="org-1", user_key="u1", app_level_app_ids=frozenset({"app-1"}), record_level_app_ids=frozenset(),
-        record_group_ids=frozenset(), app_names={},
-    )
-    caller = {"id": "u1", "name": "Ada", "isCurrentUser": True}
-    got = await lookup_recent_people(p, context, roles=("author",), limit=20, caller_nodes=[("users", "u1")], caller=caller)
-    assert got == [caller]
+    assert "get_recent_record_keys" not in unimplemented() and p.serves("get_recent_record_keys")
 
 
 # ---- the edge key: a field PARALLEL_EDGE_FIELDS names makes an edge of its own -------------------------------------------------------------

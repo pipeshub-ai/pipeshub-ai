@@ -40,6 +40,10 @@ def _twin(name: str, path: str) -> dict[str, Any]:
     }
 
 
+#: (organisation, id) of the finished copies these tests take as given: each is of the content its record names.
+FINISHED_COPIES = {(twin["orgId"], twin["virtualRecordId"]) for twin in (_twin("notes.txt", "docs/notes.txt"),)}
+
+
 def _world(name: str, path: str, *, real_parser_check: bool = False) -> World:
     """A record of the same bytes at ``path``, not yet on the twin's virtual record, and a store with no point of the twin's."""
     world = World(node={**REPO, "recordName": name, "externalRecordId": path, "contentRev": "older", "indexingStatus": "QUEUED"})
@@ -63,6 +67,7 @@ def _match(twin: dict[str, Any]) -> DuplicateMatch:
     return DuplicateMatch(record=twin, same_collection=True, is_processed=True)
 
 
+@pytest.mark.usefixtures("finished_copies_are_of_the_content")
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("twin_at", "copy_at"),
@@ -123,6 +128,7 @@ async def test_a_locale_file_that_can_hold_a_table_is_still_probed(name: str, mi
     world.ep._attach_to_finished_twin.assert_not_awaited()
 
 
+@pytest.mark.usefixtures("finished_copies_are_of_the_content")
 @pytest.mark.asyncio
 async def test_a_twin_with_points_is_attached_with_the_check_after_the_membership_sync() -> None:
     world = _world("notes.txt", "docs/copy/notes.txt")
@@ -155,10 +161,11 @@ async def test_the_real_parser_check_shares_an_unlabelled_copy_only_when_it_hold
     world = _world(name, f"locale/fr/{name}", real_parser_check=True)
     world.ep.processor.load_stored_blocks = AsyncMock(
         **({"side_effect": stored} if isinstance(stored, Exception) else {"return_value": stored}))
+    world.ep.processor.sink_orchestrator.blob_storage.get_record_from_storage = AsyncMock(return_value={"md5_hash": "md5-1"})
 
     with bind(OrgContext("org-1", None, "service", "envelope", "-")):
         decision = await world.ep._reuse_finished_duplicate(
-            world.state, _match({**_twin(name, f"locale/de/{name}"), **twin_fields}))
+            world.state, _match({**_twin(name, f"locale/de/{name}"), "md5Checksum": "md5-1", **twin_fields}))
 
     if stored is LINES and not twin_fields:
         world.ep.processor.load_stored_blocks.assert_awaited_once_with(TWIN_VRID, "org-1")

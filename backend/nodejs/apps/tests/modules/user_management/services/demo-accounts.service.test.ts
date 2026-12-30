@@ -10,9 +10,11 @@ import {
 } from '../../../../src/modules/user_management/services/demo-accounts.service';
 import * as docStore from '../../../../src/libs/repositories/doc-store';
 import * as outbox from '../../../../src/libs/repositories/outbox';
+import { stubHoldStore } from '../../../helpers/hold-store-stubs';
 import { setUserRepository } from '../../../../src/libs/repositories/user';
 
 describe('sample accounts', () => {
+  beforeEach(() => void stubHoldStore());
   afterEach(() => {
     sinon.restore();
     setUserRepository();
@@ -63,6 +65,30 @@ describe('sample accounts', () => {
     await setSampleAccountsSignIn('org-1', caller, true, { tokens, deactivation });
     expect(tokens.revokeEveryTokenForUser.called).to.equal(false);
     expect(deactivation.deactivate.called).to.equal(false);
+  });
+
+  it('switching them on closes the graph for each account first; while it cannot be closed nobody is switched on', async () => {
+    const caller = '64b7f0c2a1b2c3d4e5f60718';
+    const setDisabled = sinon.stub().resolves(1);
+    const prepareReturn = sinon.stub().resolves([]);
+    const listAllLive = async () => [
+      { _id: 'alice', email: 'alice@acme-demo.example', isDisabled: true },
+      { _id: 'bob', email: 'bob@acme-demo.example' },
+      { _id: caller, email: 'me@acme-demo.example', isDisabled: true },
+      { _id: 'dave', email: 'dave@acme.example', isDisabled: true },
+    ];
+    setUserRepository({ listAllLive, prepareReturn, setDisabledByEmailDomain: setDisabled } as never);
+    const config = { connectorBackend: 'http://127.0.0.1:1', scopedJwtSecret: 'secret' };
+
+    expect(await setSampleAccountsSignIn('org-1', caller, true, {}, config)).to.equal(1);
+    expect(prepareReturn.args).to.deep.equal([['org-1', ['alice']]]);
+    expect(prepareReturn.calledBefore(setDisabled)).to.equal(true);
+
+    setDisabled.resetHistory();
+    prepareReturn.rejects(new Error('no answer'));
+    const error = await setSampleAccountsSignIn('org-1', caller, true, {}, config).catch((e: unknown) => e);
+    expect((error as { statusCode?: number }).statusCode).to.equal(503);
+    expect(setDisabled.called).to.equal(false);
   });
 
   describe('releaseRemovedSampleAddress', () => {

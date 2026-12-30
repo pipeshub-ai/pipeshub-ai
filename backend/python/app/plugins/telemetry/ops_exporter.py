@@ -38,6 +38,7 @@ from prometheus_client import CollectorRegistry, generate_latest
 from prometheus_client.core import CounterMetricFamily, GaugeMetricFamily
 
 from app.config.constants.arangodb import ProgressStatus
+from app.plugins.telemetry import custom_source_series
 from app.services.resource_governor.explain import (
     DOWNSTREAM_NAMES,
     PRESSURE_REASONS,
@@ -70,7 +71,7 @@ STOP_JOIN_S = 2.0  # how long stop() waits for a round in progress before it lea
 MAX_FILES = 64
 CARRY_FILE = "counters-carry.json"
 _FOLDED_KEPT = 256
-MAX_SERIES = 320
+MAX_SERIES = 429
 DEFAULT_BIND = "0.0.0.0"  # the scraper is another pod; the chart narrows it to the pod IP
 MAX_CONNECTIONS = 16  # handler threads of the port; past them the oldest unfinished request is evicted
 ADMIT_WAIT_S = 1.0  # how long a queued connection waits for a slot before it gets a 503
@@ -184,6 +185,7 @@ SERIES: dict[str, SeriesSpec] = {
         ("status",), "max",
         "Records in the graph by indexing status, every org's, deleted (trashed) records included; unknown is a record with no "
         "status or one outside this set."),
+    **custom_source_series.series(_g, _c),
     # Parse admission and parsing (producers: parse workers and the in-process executor).
     "pipeshub_parse_units_total": _c(("class", "outcome"), "Parse units by outcome.", allowed={"outcome": _PARSE_OUTCOMES}),
     "pipeshub_parse_admission_running": _g(("pool", "class"), "sum", "Parse permits running.", allowed={"pool": _PARSE_POOLS}),
@@ -259,6 +261,7 @@ CLOSED_LABELS: dict[str, frozenset[str]] = {
     "by": frozenset({"rate", "window", "bytes", "records"}),
     "status": RECORD_STATUSES,
 }
+CLOSED_LABELS.update(custom_source_series.LABELS)
 # The values PIPESHUB_SERVICE takes (contracts section 16) plus the role names the governor reports:
 # the closed set of this container's own services. A name outside it is never a label value.
 SERVICE_NAMES = frozenset(ROLE_NAMES | {"parse-worker", "connectors", "parsing"})

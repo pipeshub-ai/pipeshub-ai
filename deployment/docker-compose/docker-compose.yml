@@ -342,6 +342,8 @@ services:
       # NEO4J_EXPLICIT_TRANSACTIONS defaults to true: a failed multi-statement write rolls back.
       # Set it to false for one auto-commit per query.
       - NEO4J_CREATE_TRANSACTIONS=${NEO4J_CREATE_TRANSACTIONS:-true}
+      # Seconds one write into Neo4j may last before it is rolled back whole.
+      - NEO4J_TRANSACTION_TIMEOUT=${NEO4J_TRANSACTION_TIMEOUT:-900}
 
       # Key-value store: "redis" (default, no extra container) | "etcd"
       - KV_STORE_TYPE=${KV_STORE_TYPE:-redis}
@@ -1126,12 +1128,15 @@ services:
     # re-initiated. The member host is the service name, which every client
     # on the Compose network resolves.
     healthcheck:
-      # mongosh boots a whole Node.js runtime per check. Under load that alone
-      # can outlast a 3s timeout while mongod keeps serving, so give each check
-      # 10s and tolerate about a minute of slow checks before calling it
-      # unhealthy; every 10s rather than 15s, since the first checks also bring
-      # up rs0. (start_interval would shorten the first wait but needs Docker
-      # Engine 25+.)
+      # mongosh boots a whole Node.js runtime per check, which on a loaded host
+      # can take over 10s while mongod keeps serving, so give each check 30s.
+      # A mongod that does not answer fails sooner than that: mongosh gives up on
+      # it by itself after a few seconds. So the number of tries sets how long
+      # such a stall is borne: six in a row make it unhealthy, after just over a
+      # minute when they fail that way and up to four when they hang. Every 10s
+      # rather than 15s, since the first checks also bring up rs0.
+      # (start_interval would shorten the first wait but needs Docker Engine
+      # 25+.)
       test:
         - CMD
         - mongosh
@@ -1154,7 +1159,7 @@ services:
           const hello = db.hello();
           quit(hello.setName === "rs0" && hello.isWritablePrimary ? 0 : 1);
       interval: 10s
-      timeout: 10s
+      timeout: 30s
       retries: 6
       start_period: 240s
 
@@ -1287,14 +1292,14 @@ services:
 
   # ---------------------------------------------------------------------------
   # PostgreSQL + PgBouncer — profile: postgres (opt-in)
-  # Image sources and the role/pooler setup: ./postgres/. Build it first (`docker compose --profile postgres build postgres`);
-  # no such image is published. Compose fills variables in before it drops inactive profiles, so the passwords are not checked
+  # Image sources and the role/pooler setup: ./postgres/. Each release from 2.0 publishes the image; a checkout whose revision is not
+  # published yet builds it. Compose fills variables in before it drops inactive profiles, so the passwords are not checked
   # with ${VAR:?}: the image's entrypoint refuses to start (exit 78) when one is empty.
   # ---------------------------------------------------------------------------
   postgres:
     <<: *hardened
     profiles: ["postgres"]
-    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-9}
+    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-11}
     # The postmaster must not be PID 1: it reaps orphaned exec processes (the healthcheck's pg_isready), and any one that
     # exits non-zero, as pg_isready does when the server is slow to answer, makes it restart every backend.
     init: true
@@ -1365,7 +1370,7 @@ services:
   pgbouncer:
     <<: *hardened
     profiles: ["postgres"]
-    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-9}
+    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-11}
     user: postgres
     # One descriptor per client (max_client_conn 1000 in postgres/pgbouncer.ini) and per server connection: the runtime's
     # default soft limit of 1024 refuses clients before max_client_conn does.
@@ -1407,14 +1412,14 @@ services:
 
   # Runs the schema migrations straight against postgres (a session and an advisory lock are needed, so not through the pooler; the
   # runner refuses one). Idempotent: a database at head is left as it is, and a failed run changes nothing on an installed database.
-  # Exit 4 means the catalog check found violations. Built from backend/db/Dockerfile (a repository checkout is needed). An empty
+  # Exit 4 means the catalog check found violations. Published with each release from 2.0 under the app image's tags, so both are of one
+  # release; `up --build` builds it from backend/db/Dockerfile (a repository checkout is needed). An empty
   # PG_MIGRATE_PASSWORD is not checked here (compose interpolates inactive services, so a required-variable check would break the default
   # config); the postgres service refuses to start with one, so the job fails closed.
   pipeshub-migrate:
     <<: *hardened
     profiles: ["postgres-migrate"]
-    image: ${PIPESHUB_MIGRATE_IMAGE:-pipeshubai/pipeshub-migrate}:${IMAGE_TAG:-latest}
-    pull_policy: build
+    image: ${PIPESHUB_MIGRATE_PINNED:-${PIPESHUB_MIGRATE_IMAGE:-pipeshubai/pipeshub-migrate}:${IMAGE_TAG:-latest}}
     build:
       context: ../..
       dockerfile: backend/db/Dockerfile

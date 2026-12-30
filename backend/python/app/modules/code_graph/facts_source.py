@@ -21,6 +21,7 @@ from app.modules.code_graph.block_projection import (
     block_key_for,
 )
 from app.modules.code_graph.version import PARSER_VERSION
+from app.modules.parsers.json.json_parser import JSONParser, _loads_allowing_comments
 
 if TYPE_CHECKING:
     from app.modules.transformers.blob_storage import BlobStorage
@@ -55,6 +56,15 @@ class RecordFacts:
     # A JSON file's parse as dot-path -> value (`compilerOptions.baseUrl` -> `.`): how a
     # tsconfig's settings reach the build. Empty for code.
     structured_fields: dict[str, str] = field(default_factory=dict)
+    # A non-code file stored as its own lines (a repository connector's data file): its text, rebuilt from them,
+    # for the caller that needs a parse of it (`structured_fields_from_source`). None otherwise.
+    source_text: str | None = None
+
+    def data_fields(self) -> dict[str, str]:
+        """``structured_fields``, else those of ``source_text`` read as JSON; empty when neither gives any."""
+        if self.structured_fields or not self.source_text:
+            return self.structured_fields
+        return structured_fields_from_source(self.source_text)
 
 
 class CodeFactsSource(Protocol):
@@ -82,6 +92,8 @@ def facts_from_blob_record(record_id: str, record: dict[str, Any]) -> RecordFact
     if items and not any(_code_metadata(item) for item in items):
         out.recognised = False
         out.structured_fields = _structured_fields(container.get("blocks") or [])
+        if not out.structured_fields:
+            out.source_text = _source_text(container.get("blocks") or [])
         return out
     for group in container.get("block_groups") or []:
         meta = _code_metadata(group)
@@ -116,6 +128,38 @@ def _structured_fields(blocks: list) -> dict[str, str]:
         for key, nxt in zip(keys, [*keys[1:], None]):
             fields[key.group(1)] = text[key.end():nxt.start() if nxt else len(text)]
     return fields
+
+
+def _source_text(blocks: list) -> str | None:
+    """The file text behind plain-text line blocks (``plain_text_to_blocks``), each placed at its first line's number.
+
+    A window drops the line break at its ends and a window of blank lines is dropped; the numbers put them back. A
+    piece of a line too long for one window starts on the line the previous piece ended on, so it joins it unbroken.
+    """
+    parts: list[str] = []
+    line = 1
+    for block in blocks:
+        text = block.get("data") if isinstance(block, dict) and block.get("format") in ("code", "txt") else None
+        if not isinstance(text, str):
+            continue
+        cite = block.get("citation_metadata")
+        start = cite.get("line_number") if isinstance(cite, dict) else None
+        start = start if isinstance(start, int) and start >= line else line + 1   # unknown place: break, never glue
+        parts.append("\n" * (start - line))
+        parts.append(text)
+        line = start + text.count("\n")
+    return "".join(parts) if parts else None
+
+
+def structured_fields_from_source(text: str) -> dict[str, str]:
+    """*text* read the way the JSON parser reads a data file, as ``structured_fields``; empty when it is not JSON."""
+    try:
+        data = _loads_allowing_comments(text.removeprefix("\ufeff"))   # the JSON route drops a BOM too (decode_text)
+        container = JSONParser().parse_data(data, "tsconfig.json")   # raises UnicodeEncodeError on a lone surrogate
+        blocks = container.model_dump(mode="json", exclude_none=True).get("blocks") or []
+    except (ValueError, RecursionError):
+        return {}
+    return _structured_fields(blocks)
 
 
 _FIELD_KEY = re.compile(r"(?:^|, )([^\s:,]+): ")

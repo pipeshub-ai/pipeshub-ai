@@ -55,6 +55,7 @@ class KSpec:
     roles_on: dict[tuple[str, str], str] = field(default_factory=dict)  # (user, node) -> collection role
     gate_out: dict[str, set[str]] = field(default_factory=dict)  # user -> apps the connector gate keeps them out of
     limits: dict[str, str] = field(default_factory=dict)  # app -> its accessLimit
+    types: dict[str, str] = field(default_factory=dict)  # app -> its connector type
 
 
 class KWorld:
@@ -80,7 +81,8 @@ class KWorld:
 
     async def get_nodes_by_field_in(self, collection: str, field_name: str, values: list, *a: object, **k: object) -> list:
         if collection == "apps":
-            return [{"_key": v, "accessLimit": self.spec.limits.get(v)} for v in values if v in self.spec.apps]
+            return [{"_key": v, "type": self.spec.types.get(v), "accessLimit": self.spec.limits.get(v)}
+                    for v in values if v in self.spec.apps]
         named = {"groups": self.spec.synced_groups, "roles": self.spec.roles}.get(collection, {})
         return [{"_key": v, "name": named[v]["name"], "connectorId": named[v].get("app")} for v in values if v in named]
 
@@ -718,6 +720,24 @@ def test_the_groups_of_a_connector_limited_to_its_creator_show_only_to_the_creat
     assert "group:Gsync" in ids_of(expand(graph, "ned", ["user:ned"]))
     graph.spec.limits["A"] = ""     # a value nobody writes still names nobody, as at the connector gate
     assert "group:Gsync" not in ids_of(expand(graph, "cara", ["user:cara"]))
+
+
+def test_the_groups_of_a_custom_source_show_only_to_whom_its_door_lets_in() -> None:
+    """The door of a custom source keeps people out without any limit on the source."""
+    graph = world()
+    graph.spec.synced_groups["Gsync"]["app"] = "A"
+    graph.spec.types["A"] = "Custom Source"
+    graph.spec.acl["cara"] = {*graph.spec.acl.get("cara", set()), "A"}
+    assert graph.spec.limits == {}
+    assert "group:Gsync" in ids_of(expand(graph, "cara", ["user:cara"]))
+
+    graph.spec.gate_out["cara"] = {"A"}
+    assert "group:Gsync" not in ids_of(expand(graph, "cara", ["user:cara"]))
+    assert expand(graph, "cara", ["group:Gsync"]).status_code == 404
+    assert search(graph, "cara", "layoffs").json()["nodes"] == []
+    assert revalidate(graph, "cara", ["group:Gsync"]).json()["visible"] == []
+    graph.spec.types["A"] = "Slack"     # without a door and without a limit a group is still the caller's own
+    assert "group:Gsync" in ids_of(expand(graph, "cara", ["user:cara"]))
 
 
 def test_an_unknown_edge_type_is_400_and_a_leaked_permission_edge_is_removed() -> None:

@@ -10,7 +10,10 @@ from pydantic import JsonValue
 from app.core.envelope import sign_message
 from app.services.messaging import broker_events
 from app.services.messaging.config import RedisStreamsConfig
-from app.services.messaging.interface.producer import IMessagingProducer
+from app.services.messaging.interface.producer import (
+    SEND_UNCONFIRMED,
+    IMessagingProducer,
+)
 from app.services.messaging.postgres.queue import PgQueue, joined
 from app.utils.error_class import error_text
 from app.utils.request_context import inject_envelope
@@ -83,11 +86,13 @@ class PgMessagingProducer(IMessagingProducer):
         if not messages:
             return []
         started = time.perf_counter()
+        publishing = False
         try:
             stamped = [
                 (key, json.dumps(sign_message(topic, inject_envelope(dict(m)))))
                 for key, m in messages
             ]
+            publishing = True
             await self.queue.publish(topic, stamped, [lane_of(m) for _, m in messages])  # one transaction: all or none
             for _key, m in messages:
                 broker_events.published(BROKER, topic, m, ok=True, started=started)
@@ -103,7 +108,8 @@ class PgMessagingProducer(IMessagingProducer):
                 topic,
                 error_text(e),
             )
-            return [False] * len(messages)
+            # A commit whose reply was lost may have landed.
+            return [SEND_UNCONFIRMED if publishing else False] * len(messages)
 
     @override
     async def send_event(

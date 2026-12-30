@@ -67,6 +67,7 @@ _ROUTERS = {
     "knowledge_publications": ("app.api.routes.knowledge_publications", "router"),
     "openai_models": ("app.api.routes.openai_models", "router"),
     "demo_data": ("app.modules.demo_data.router", "demo_data_router"),
+    "coding_sessions": ("app.api.routes.coding_sessions", "router"),
     "local_repos": ("app.api.routes.local_repos", "router"),
     "kb_push": ("app.connectors.sources.localKB.api.kb_router", "kb_push_router"),
     "permission_explain": (
@@ -75,6 +76,8 @@ _ROUTERS = {
     ),
     "user_access": ("app.connectors.api.user_access_router", "user_access_router"),
     "citation_verification": ("app.api.routes.citation_verification", "router"),
+    "custom_source": ("app.connectors.sources.custom_source.router", "ingest_router"),
+    "custom_source_admin": ("app.connectors.sources.custom_source.admin_router", "router"),
 }
 
 # Router routes the middleware never authenticates (the main's EXCLUDE_PATHS), so a
@@ -143,6 +146,8 @@ _SERVICE_TOKEN_ROUTES = {
     # Node's org erasure (CLEANUP-G1): one page of the token's org's uploads, artifacts and
     # skill drafts; the body names no org.
     ("chatbot", "POST", "/chat/org/erase"): {"conversation:erase"},
+    # ...and how many entries the memory index still holds for that org.
+    ("chatbot", "POST", "/chat/org/memory-entries"): {"conversation:erase"},
     # Node's session erasure step `traces` (CLEANUP-OPIK): a conversation's traces in Opik, ids checked against
     # the token's org's conversation and runs.
     ("chatbot", "POST", "/chat/traces/erase"): {"conversation:erase"},
@@ -164,6 +169,7 @@ _SERVICE_TOKEN_ROUTES = {
     ("parsing", "GET", "/api/v1/parse/providers"): {"document:parse"},
     ("extraction", "POST", "/api/v1/extract/classify"): {"document:classify"},
     ("entity", "PATCH", "/api/v1/entity/user/email"): {"entity:user:write"},
+    ("entity", "POST", "/api/v1/entity/internal/push-door/close"): {"push_door:close"},
     # Node user and org deletion (C-14): a deleted principal's personal toolset and MCP instances.
     ("entity", "POST", "/api/v1/entity/internal/personal-instances/erase"): {"principal:erase"},
     # Node's check of project files: takes away what a project doesn't give, never adds.

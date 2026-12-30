@@ -94,7 +94,7 @@ export function seedPendingApprovals(slotId: string, listed: ReadonlyArray<SSEAp
 /** The stream callbacks that keep a slot's approval cards in step with the run. */
 export function approvalStreamCallbacks(
   slotId: string,
-): Pick<StreamMessageCallbacks, 'onApprovalRequested' | 'onApprovalResolved' | 'onApprovalCounted' | 'onInteractionWaiting'> {
+): Pick<StreamMessageCallbacks, 'onApprovalRequested' | 'onApprovalResolved' | 'onApprovalCounted' | 'onAsksWithdrawn' | 'onInteractionWaiting'> {
   return {
     onInteractionWaiting: ({ childRunId, ...wait }) => {
       const slot = useChatStore.getState().slots[slotId];
@@ -118,6 +118,15 @@ export function approvalStreamCallbacks(
       const key = approvalSendKey({ ...data, runId: useChatStore.getState().slots[slotId]?.durableRun?.runId });
       if (cardSendState(key)) cancelCardSend(key);
       updateApprovals(slotId, (list, runId) => withApprovalResolved(list, { ...data, runId }));
+    },
+    // As after a reload: the run waits on for what was asked, or is stopped. A decision already sent still counts.
+    onAsksWithdrawn: () => {
+      const slot = useChatStore.getState().slots[slotId];
+      if (!slot) return;
+      useChatStore.getState().updateSlot(slotId, {
+        pendingApprovals: [],
+        ...(slot.pendingAskUserQuestion?.status === 'pending' ? { pendingAskUserQuestion: null } : {}),
+      });
     },
     onApprovalCounted: (data) => updateApprovals(slotId, (list) => withApprovalCounted(list, data)),
   };

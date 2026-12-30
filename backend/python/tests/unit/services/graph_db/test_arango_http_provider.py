@@ -3683,7 +3683,7 @@ class TestUpdateQueuedDuplicatesStatus:
     @pytest.mark.asyncio
     async def test_no_reference_record(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = []
-        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         assert result == 0
 
     @pytest.mark.asyncio
@@ -3691,7 +3691,7 @@ class TestUpdateQueuedDuplicatesStatus:
         connected_provider.http_client.execute_aql.return_value = [
             {"_key": "r1"}  # no md5Checksum
         ]
-        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         assert result == 0
 
     @pytest.mark.asyncio
@@ -3699,7 +3699,7 @@ class TestUpdateQueuedDuplicatesStatus:
         connected_provider.http_client.execute_aql.return_value = [
             {"_key": "r1", "md5Checksum": "abc123", "sizeInBytes": 100}
         ]
-        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         assert result == 0
         assert connected_provider.http_client.execute_aql.await_count == 1
 
@@ -3709,7 +3709,7 @@ class TestUpdateQueuedDuplicatesStatus:
             [{"_key": "r1", "orgId": "org-1", "md5Checksum": "abc123", "sizeInBytes": 100, "extractionStatus": "COMPLETED"}],
             [],
         ]
-        await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         call = connected_provider.http_client.execute_aql.await_args_list[1]
         assert "record.orgId == @org_id" in call.args[0]
         assert call.kwargs["bind_vars"]["org_id"] == "org-1"
@@ -3720,7 +3720,7 @@ class TestUpdateQueuedDuplicatesStatus:
             [{"_key": "r1", "orgId": "org-1", "md5Checksum": "abc123", "sizeInBytes": 100}],  # reference
             [],  # no queued duplicates
         ]
-        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         assert result == 0
 
     @pytest.mark.asyncio
@@ -3736,7 +3736,8 @@ class TestUpdateQueuedDuplicatesStatus:
             connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates)),
         ):
             result = await connected_provider.update_queued_duplicates_status(
-                "r1", "COMPLETED", virtual_record_id="vr1"
+                "r1", "COMPLETED", virtual_record_id="vr1",
+                run_md5="abc123",
             )
             assert result == 1
 
@@ -3752,7 +3753,7 @@ class TestUpdateQueuedDuplicatesStatus:
         ) as mock_update, patch.object(
             connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates)),
         ) as promote:
-            await connected_provider.update_queued_duplicates_status("r1", "EMPTY")
+            await connected_provider.update_queued_duplicates_status("r1", "EMPTY", run_md5="abc123")
             # Verify extraction status is EMPTY
             assert promote.call_args[0][0][0]["extractionStatus"] == "EMPTY"
             # The primary's reconcile flag is written first, in a batch of its own: a crash between the two writes leaves a marker
@@ -3777,7 +3778,7 @@ class TestUpdateQueuedDuplicatesStatus:
         ) as mock_update, patch.object(
             connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates)),
         ) as promote:
-            await connected_provider.update_queued_duplicates_status("r1", "FAILED")
+            await connected_provider.update_queued_duplicates_status("r1", "FAILED", run_md5="abc123")
             mock_update.assert_not_awaited()
             payload = promote.call_args[0][0]
             assert all("duplicateReconcilePending" not in row for row in payload)
@@ -3799,6 +3800,7 @@ class TestUpdateQueuedDuplicatesStatus:
                 "r1",
                 "FAILED",
                 reason="Primary duplicate indexing failed: timeout",
+                run_md5="abc123",
             )
             call_args = promote.call_args[0][0]
             assert call_args[0]["reason"] == "Primary duplicate indexing failed: timeout"
@@ -3806,7 +3808,7 @@ class TestUpdateQueuedDuplicatesStatus:
     @pytest.mark.asyncio
     async def test_exception_returns_negative_one(self, connected_provider):
         connected_provider.http_client.execute_aql.side_effect = Exception("fail")
-        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         assert result == -1
 
 
@@ -9420,7 +9422,7 @@ class TestUpdateQueuedDuplicatesStatusProvider:
     @pytest.mark.asyncio
     async def test_no_ref_record(self, connected_provider):
         connected_provider.http_client.execute_aql = AsyncMock(return_value=[])
-        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         assert result == 0
 
     @pytest.mark.asyncio
@@ -9428,7 +9430,7 @@ class TestUpdateQueuedDuplicatesStatusProvider:
         connected_provider.http_client.execute_aql = AsyncMock(
             return_value=[{"_key": "r1", "md5Checksum": None, "sizeInBytes": 100}]
         )
-        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         assert result == 0
 
     @pytest.mark.asyncio
@@ -9439,13 +9441,13 @@ class TestUpdateQueuedDuplicatesStatusProvider:
                 [],
             ]
         )
-        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         assert result == 0
 
     @pytest.mark.asyncio
     async def test_exception(self, connected_provider):
         connected_provider.http_client.execute_aql = AsyncMock(side_effect=Exception("fail"))
-        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         assert result == -1
 
 

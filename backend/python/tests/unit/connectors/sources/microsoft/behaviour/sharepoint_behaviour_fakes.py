@@ -10,8 +10,10 @@ and ``aiohttp`` whose client classes use it, so nothing else is affected.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
+import re
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -25,6 +27,7 @@ from ms_graph_fakes import (
     FakeRecordsDb,
     MicrosoftCloudStub,
     RecordingNotifications,
+    json_response,
     route_microsoft_http,
 )
 
@@ -33,6 +36,8 @@ from app.connectors.sources.microsoft.sharepoint_online.connector import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     import pytest
 
     from app.models.entities import RecordGroup
@@ -118,8 +123,20 @@ async def ready_connector(
         FakeConfigService(CONNECTOR_ID, sharepoint_config()), CONNECTOR_ID, "team", "creator-1",
     )
     connector._notification_service = RecordingNotifications()
+    connector._notification_cache = {}  # the class-wide repeat filter would carry over between tests
     assert await connector.init() is True
     return connector
+
+
+@contextlib.contextmanager
+def left_out(connector: SharePointConnector, *parts: str) -> Iterator[None]:
+    """The run in this block comes to its end without something it could not read, and says so: the platform records it as
+    partial. ``parts``: patterns its summary has to show."""
+    yield
+    coverage = connector.full_sync_coverage()
+    assert (coverage.complete, coverage.read_failed) == (True, True)
+    told = "; ".join(connector._health.problems)
+    assert all(re.search(part, told) for part in parts), told
 
 
 def drive_path(site_id: str = SITE_ID) -> str:
@@ -200,9 +217,16 @@ def guid_etag(unique_id: str, version: int = 1) -> str:
 LIST_ID = "bae38f78-8067-48b8-814b-9dc0e7b47dca"
 WEB_REST = "/sites/eng/_api/web"
 LIBRARY_REST = f"{WEB_REST}/lists(guid'{LIST_ID}')"
-SITE_PAGES_REST = f"{WEB_REST}/lists/getbytitle('Site Pages')"
+SITE_PAGES_REST = f"{WEB_REST}/GetList('/sites/eng/SitePages')"
 
-ROLE_TYPE_KINDS = {"Limited Access": 1, "Read": 2, "Contribute": 3, "Design": 4, "Full Control": 5, "Edit": 6}
+# A list with neither minor versions nor approval: every reader sees the current version of what is in it.
+NO_DRAFTS = {"EnableMinorVersions": False, "EnableModeration": False, "DraftVersionVisibility": 0}
+
+# SharePoint's own permission levels: RoleTypeKind and BasePermissions.Low, whose lowest bit is View Items.
+PERMISSION_LEVELS = {
+    "Limited Access": (1, 134287360), "Read": (2, 138612833), "Contribute": (3, 1011028719),
+    "Design": (4, 1012866047), "Full Control": (5, 4294967295), "Edit": (6, 1011030767),
+}
 
 
 def rest_body(payload: dict[str, Any]) -> dict[str, Any]:
@@ -216,8 +240,16 @@ def rest_results(*entries: dict[str, Any], next_url: str | None = None) -> dict[
     return {"d": body}
 
 
-def role_assignment(member: dict[str, Any], *role_names: str) -> dict[str, Any]:
-    bindings = [{"Name": name, "RoleTypeKind": ROLE_TYPE_KINDS.get(name, 0)} for name in role_names]
+def permission_level(name: str, kind: int | None = None, low: int | None = None) -> dict[str, Any]:
+    """A role definition as SharePoint REST sends it (64-bit numbers as text); ``kind`` and ``low`` for a level that
+    is not one of its English ones."""
+    own_kind, own_low = PERMISSION_LEVELS.get(name, (kind, low))
+    return {"Name": name, "RoleTypeKind": own_kind,
+            "BasePermissions": {"__metadata": {"type": "SP.BasePermissions"}, "High": "48", "Low": str(own_low)}}
+
+
+def role_assignment(member: dict[str, Any], *levels: str | dict[str, Any]) -> dict[str, Any]:
+    bindings = [permission_level(level) if isinstance(level, str) else level for level in levels]
     return {"Member": member, "RoleDefinitionBindings": {"results": bindings}}
 
 
@@ -237,13 +269,14 @@ def unique_list_items(*items: tuple[int, str]) -> dict[str, Any]:
 
 def serve_library_permissions(
     stub: MicrosoftCloudStub, *, unique: bool = False, unique_items: tuple[tuple[int, str], ...] = (),
-    role_assignments: tuple[dict[str, Any], ...] = (), drive_id: str = DRIVE_ID,
+    role_assignments: tuple[dict[str, Any], ...] = (), drive_id: str = DRIVE_ID, other_items: tuple[tuple[int, str], ...] = (),
 ) -> None:
-    """The drive's SharePoint ids on Graph, and its list on SharePoint REST."""
+    """The drive's SharePoint ids on Graph, and its list on SharePoint REST. ``other_items`` take their folder's access."""
     stub.on("GET", f"/v1.0/drives/{drive_id}",
             {"id": drive_id, "sharePointIds": {"listId": LIST_ID, "siteUrl": SITE_URL}})
-    stub.on("GET", LIBRARY_REST, rest_body({"Id": LIST_ID, "HasUniqueRoleAssignments": unique}))
-    stub.on("GET", f"{LIBRARY_REST}/items", unique_list_items(*unique_items))
+    stub.on("GET", LIBRARY_REST, rest_body({"Id": LIST_ID, "HasUniqueRoleAssignments": unique, **NO_DRAFTS}))
+    others = [{"Id": item_id, "UniqueId": unique_id, "HasUniqueRoleAssignments": False} for item_id, unique_id in other_items]
+    stub.on("GET", f"{LIBRARY_REST}/items", rest_results(*unique_list_items(*unique_items)["d"]["results"], *others))
     stub.on("GET", f"{LIBRARY_REST}/roleassignments", rest_results(*role_assignments))
 
 
@@ -251,10 +284,33 @@ def serve_site_pages_permissions(
     stub: MicrosoftCloudStub, unique_items: tuple[tuple[int, str], ...] = (),
     role_assignments_by_item: dict[int, tuple[dict[str, Any], ...]] | None = None,
 ) -> None:
-    stub.on("GET", SITE_PAGES_REST, rest_body({"HasUniqueRoleAssignments": False}))
-    stub.on("GET", f"{SITE_PAGES_REST}/items", unique_list_items(*unique_items))
-    for item_id, assignments in (role_assignments_by_item or {}).items():
-        stub.on("GET", f"{SITE_PAGES_REST}/items({item_id})/roleassignments", rest_results(*assignments))
+    """A Site Pages library that follows its site, with every page the site shows; these do not follow it."""
+    pages = [page_library_item(item_id, unique_id, f"{unique_id}.aspx", unique=True) for item_id, unique_id in unique_items]
+    serve_page_library(stub, *pages, grants=role_assignments_by_item, all_pages=True)
+
+
+def page_library_item(item_id: int, unique_id: str, place: str, *, unique: bool = False) -> dict[str, Any]:
+    """A page or folder of the Site Pages library, ``place`` below it."""
+    return {"Id": item_id, "UniqueId": unique_id, "HasUniqueRoleAssignments": unique, "FileRef": f"/sites/eng/SitePages/{place}"}
+
+
+def serve_page_library(
+    stub: MicrosoftCloudStub, *items: dict[str, Any], unique: bool = False,
+    grants: dict[int | None, tuple[dict[str, Any], ...]] | None = None, all_pages: bool = False,
+) -> None:
+    """The Site Pages library with what is in it, and with ``all_pages`` what else the site shows. ``grants``: role assignments by
+    item Id, the library's under None."""
+    def listed(request: httpx.Request) -> httpx.Response:
+        asked, named = stub.query(request)["$select"].split(","), {item["UniqueId"].lower() for item in items}
+        shown = [p["id"] for p in stub.shown(f"/v1.0/sites/{SITE_ID}/pages").get("value", [])] if all_pages else []
+        others = [page_library_item(100 + n, page_id, f"{page_id}.aspx") for n, page_id in enumerate(shown) if page_id.lower() not in named]
+        return json_response(rest_results(*({field: item[field] for field in asked} for item in (*items, *others))))
+
+    stub.on("GET", SITE_PAGES_REST, rest_body({"HasUniqueRoleAssignments": unique, **NO_DRAFTS}))
+    stub.on("GET", f"{SITE_PAGES_REST}/items", listed)
+    for item_id, assignments in (grants or {}).items():
+        holder = SITE_PAGES_REST if item_id is None else f"{SITE_PAGES_REST}/items({item_id})"
+        stub.on("GET", f"{holder}/roleassignments", rest_results(*assignments))
 
 
 def serve_item(stub: MicrosoftCloudStub, item_id: str, permissions: object, drive_id: str = DRIVE_ID) -> None:

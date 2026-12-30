@@ -170,10 +170,31 @@ _CLAIM_READERS = {
     "services/graph_db/postgres/records.py", "services/graph_db/postgres/record_query.py",
     # names the claim fields a whole-record replacement keeps and refuses; reads no value
     "services/graph_db/attr_rev.py",
+    # empties the map when the text it was read from is replaced; hands no value on
+    "modules/indexing/replaced_content.py",
+    # compares a record's stored map with the one just read from Salesforce, to skip an unchanged row; returns only a yes or no
+    "connectors/sources/salesforce/connector.py",
+}
+#: The one statement of each of these modules that may name a claim map: it takes the map out of a copy and reads no value.
+_TAKES_OUT = {
+    "agents/actions/knowledge_graph/listing_citations.py": "listed[record_id].pop('sourceAttributes', None)",
+    "utils/pattern_match.py": "graph_rec.pop('sourceAttributes', None)",
 }
 
 
 _CLAIM_MAPS = ("sourceAttributes", "extractedAttributes")
+
+
+def _claim_maps_named(text: str, takes_out: str | None = None) -> set[str]:
+    """The claim maps ``text`` holds as a string anywhere but in the statement ``takes_out``."""
+    tree = ast.parse(text)
+    allowed = {
+        id(inner) for node in ast.walk(tree) if takes_out and isinstance(node, (ast.Expr, ast.Assign))
+        and ast.unparse(node) == takes_out for inner in ast.walk(node)
+    }
+    return {
+        n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and n.value in _CLAIM_MAPS and id(n) not in allowed
+    }
 
 
 @functools.cache
@@ -185,8 +206,7 @@ def _claim_map_readers() -> dict[str, tuple[str, ...]]:
         rel = path.relative_to(APP).as_posix()
         if rel in _CLAIM_READERS:
             continue
-        named = {n.value for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Constant) and n.value in found}
-        for name in named:
+        for name in _claim_maps_named(text, _TAKES_OUT.get(rel)):
             found[name].append(rel)
     return {name: tuple(rels) for name, rels in found.items()}
 
@@ -198,6 +218,15 @@ def test_no_other_module_reads_a_claim_map(name: str) -> None:
     """A route or tool that reads a claim map by name would send it past ``strip_claims``: a new reader is added
     here only with the reason it is safe."""
     assert _claim_map_readers()[name] == ()
+
+
+@pytest.mark.parametrize(("rel", "takes_out"), _TAKES_OUT.items())
+def test_a_module_that_takes_a_claim_map_out_may_not_read_one(rel: str, takes_out: str) -> None:
+    text = (APP / rel).read_text(encoding="utf-8")
+    assert _claim_maps_named(text) == {"sourceAttributes"}  # the statement is still there
+    assert _claim_maps_named(text, takes_out) == set()
+    for read in (f"value = {takes_out}", "x = doc['sourceAttributes']", "x = doc.get('extractedAttributes')"):
+        assert _claim_maps_named(f"{text}\n{read}\n", takes_out), read
 
 
 def test_a_pass_pages_through_the_source_one_call_a_page_and_writes_each_page() -> None:
