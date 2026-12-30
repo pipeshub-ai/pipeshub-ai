@@ -801,7 +801,23 @@ const customReasoningEffortSchema = z
   .superRefine((value, ctx) => {
     const message = customEffortProblem(value);
     if (message) ctx.addIssue({ code: 'custom', message });
-  });
+  })
+  .describe(
+    'Reasoning effort sent to the provider as typed when a request does not choose one',
+  );
+
+function refuseTwoEfforts(
+  configuration: Record<string, unknown>,
+  ctx: z.RefinementCtx,
+): void {
+  if (hasTwoEfforts(configuration)) {
+    ctx.addIssue({
+      code: 'custom',
+      message: TWO_EFFORTS_SET,
+      path: ['customReasoningEffort'],
+    });
+  }
+}
 
 export const configurationSchema = z.object({
     model: z
@@ -856,13 +872,8 @@ export const configurationSchema = z.object({
       },
     )
     .describe('Reasoning effort used when a request does not choose one'),
-  customReasoningEffort: customReasoningEffortSchema.describe(
-    'Reasoning effort sent to the provider as typed when a request does not choose one',
-  ),
-}).loose().refine((data) => !hasTwoEfforts(data), {
-  message: TWO_EFFORTS_SET,
-  path: ['customReasoningEffort'],
-}).refine(
+    customReasoningEffort: customReasoningEffortSchema,
+}).loose().superRefine(refuseTwoEfforts).refine(
   (data) => {
     // If modelFriendlyName is provided, model must be a single model (not comma-separated)
     if (data.modelFriendlyName && data.modelFriendlyName.trim() !== '') {

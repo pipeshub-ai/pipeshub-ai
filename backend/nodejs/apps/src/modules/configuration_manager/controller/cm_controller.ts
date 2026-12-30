@@ -4319,7 +4319,9 @@ export const addAIModelProvider =
         contextLength,
         ...localityMark(locality),
         correctEndpoint: true,
-        ...(hasCustomEffort(configuration) ? { checkReasoningEffort: true } : {}),
+        ...(hasCustomEffort(configuration as Record<string, unknown>)
+          ? { checkReasoningEffort: true }
+          : {}),
       };
       if (modelType === 'embedding') {
         // Only the model that will embed may reshape the vector store; any
