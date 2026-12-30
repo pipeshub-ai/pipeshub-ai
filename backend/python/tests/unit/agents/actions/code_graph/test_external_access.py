@@ -755,7 +755,19 @@ async def test_a_sample_read_that_fails_is_a_503_not_a_shorter_list() -> None:
     assert _client(graph).get("/api/v1/code-graph/repos").status_code == 503
 
 
-class _Partial(Repos):
+class _StatesByKey(Repos):
+    """Serves /repos' one-call state read from the per-key ``get_nodes_by_filters`` a subclass overrides."""
+
+    async def get_nodes_by_field_in(self, collection, field_name, field_values, return_fields=None,
+                                    transaction=None, raise_on_error=False) -> list[dict]:
+        if collection == "syncPoints":
+            return [{"orgId": ORG, "syncPointKey": k, **(await self.get_nodes_by_filters(
+                collection, {"syncPointKey": k}))[0]} for k in field_values]
+        return await super().get_nodes_by_field_in(collection, field_name, field_values, return_fields,
+                                                   transaction, raise_on_error)
+
+
+class _Partial(_StatesByKey):
     """shop is partial with failed and stuck files; admin failed after a partial build, its gap fields left in place."""
 
     async def get_nodes_by_filters(self, collection, filters, return_fields=None, transaction=None,
@@ -780,7 +792,7 @@ async def test_the_repos_route_lists_the_files_a_partial_graph_leaves_out() -> N
     assert "missing_files" not in by_repo["acme/admin"], "gaps an earlier build left are not shown beside another status"
 
 
-class _StuckOnly(Repos):
+class _StuckOnly(_StatesByKey):
     async def get_nodes_by_filters(self, collection, filters, return_fields=None, transaction=None,
                                    raise_on_error=False) -> list[dict]:
         if collection == "syncPoints":
