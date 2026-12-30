@@ -48,7 +48,7 @@ from app.modules.retrieval.entity_permissions import (
     admitted_node_ids,
 )
 from app.modules.retrieval.person_identity import MAX_PERSON_NODES, people_of
-from app.modules.retrieval.record_fields import FIELDS, ROLE_EDGES, Store
+from app.modules.retrieval.record_fields import FIELDS, ROLE_EDGES, FieldKind, Store
 from app.modules.retrieval.record_fields import field as field_spec
 from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query import policy
@@ -1148,7 +1148,7 @@ def _result(
         unknown=dict(found.unknown), unjudged=found.unjudged, lacking=dict(found.lacking),
         never_carried=dict(sorted(found.never_carried.items())), included_without_value=dict(found.included), described=_described(query, matched), no_state_category=dict(no_state_category.most_common()),
         no_state_category_unjudged=sum(found.no_state_category.values()),
-        rows=[row_view(r, app_names) for r in shown], offset=start, next_cursor=next_cursor, page_stopped=page_stopped,
+        rows=[row_view(r, app_names, query) for r in shown], offset=start, next_cursor=next_cursor, page_stopped=page_stopped,
         not_classified=[_first_use_doc(r) for r in list(waiting.values())[:MAX_TO_CLASSIFY]],
         matched_rows=list(matched) if query.text is not None else [],
         matched_ids=frozenset(str(r["_key"]) for r in matched),
@@ -1243,9 +1243,17 @@ def _percent(share: float | None) -> str | None:
     return None if share is None else f"{round(float(share) * 100)}%"
 
 
-def row_view(row: Row, app_names: Mapping[str, str] | None = None) -> dict[str, Any]:
+def _read_by(query: RecordQuery) -> list[str]:
+    """The date and number fields ``query`` filters or sorts by."""
+    names = [c.field for c in walk_conditions(query.where) if isinstance(c, FieldCondition)]
+    names.append(query.sort.partition(" ")[0])
+    return [n for n in names if n in FIELDS and FIELDS[n].kind in (FieldKind.DATE, FieldKind.NUMBER)]
+
+
+def row_view(row: Row, app_names: Mapping[str, str] | None = None, query: RecordQuery | None = None) -> dict[str, Any]:
     """A row as the agent reads it: names, not ids, first; empty values left
-    out. ``app_names`` (connector id to the app's name) names the source in a state category."""
+    out. ``app_names`` (connector id to the app's name) names the source in a state category. ``query``: the row also
+    states each date and number that query reads it by, so the answer need not open the record for it."""
     project = row.get("project") or {}
     people: dict[str, list[str]] = {}
     for p in row.get("people") or []:
@@ -1255,12 +1263,15 @@ def row_view(row: Row, app_names: Mapping[str, str] | None = None) -> dict[str, 
     def stored(name: str) -> Any:  # noqa: ANN401 - as the provider returned it
         return stored_value(row, FIELDS[name])
 
+    read_by = {n: field_value(row, n) for n in (_read_by(query) if query is not None else ())}
     view = {
         "title": row.get("recordName"), "type": stored("record_type"), "item_type": stored("item_type"),
         "source": stored("source"),
         "status": stored("source_status") or stored("status") or stored("project_status"),
         # A project's priority and lead are shown but are not fields a query filters on.
         "state_category": _state_category_view(row, app_names or {}), "priority": stored("priority") or project.get("priority"),
+        # One the view holds anyway is overwritten below by the view's own form of it.
+        **{n: _day(v) if FIELDS[n].kind is FieldKind.DATE else v for n, v in read_by.items()},
         "created": _day(stored("created")), "updated": _day(stored("updated")),
         "resolved": _day(stored("resolved")),
         "releases": stored("release"), "milestone": stored("milestone"),

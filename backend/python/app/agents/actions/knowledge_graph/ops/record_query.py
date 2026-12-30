@@ -214,7 +214,7 @@ MENTIONS_NOTE = (
 # Share of matched plus unclassified records above which the answer is said to be mostly unknown.
 _UNKNOWN_DOMINATES = 0.5
 # Row facts a citation quotes (row_view names), in this order.
-_CITED_FACTS = ("type", "item_type", "source", "status", "state_category", "priority", "created", "updated", "resolved",
+_CITED_FACTS = ("type", "item_type", "source", "status", "state_category", "priority", "due", "created", "updated", "resolved",
                 "releases", "points", "health", "progress", "target_date", "completed", "amount", "outcome",
                 "close_date")
 LIST_GROUP_NOTE = "a record with several values counts under each"
@@ -547,7 +547,7 @@ async def execute_find_records(
         shown = [r for r in shown if judged.of(str(r.get("_key"))) is not Verdict.CONTRADICTS]
     # Each row is cited for the facts it shows, as navigate and list_files cite
     # theirs; totals and groups are computed, not quoted, so they get none.
-    possible = [row_view(r, context.app_names) for r in shown]
+    possible = [row_view(r, context.app_names, query) for r in shown]
     if possible:
         remember_record_ids(state, [r["record_id"] for r in possible],
                             names={r["record_id"]: r.get("title") or "" for r in possible})
@@ -706,7 +706,7 @@ async def _run_text(
         outcome = await run_text_step(query.text, matches, searcher, approximate=result.approximate,
                                       limit=_ranked_limit(query), correlation_id=qid)
     by_id = {str(r["_key"]): r for r in result.matched_rows}
-    rows = [row_view(by_id[i], context.app_names) for i in outcome.ranked if i in by_id]
+    rows = [row_view(by_id[i], context.app_names, query) for i in outcome.ranked if i in by_id]
     _keep_outcome(result, outcome, rows)
     if rows:
         remember_record_ids(state, [r["record_id"] for r in rows], names={r["record_id"]: r.get("title") or "" for r in rows})
@@ -983,7 +983,7 @@ async def _judge(
         own = passages.get(_passage_key(key)) or passages.get(
             _passage_key(virtual_id=str(row.get("virtualRecordId") or ""))) or []
         # The judge reads a row as the answer shows it: enum options by label, never their stored ids.
-        known = {k: v for k, v in _with_attributes(row_view(row, app_names), binding).items() if k != "record_id"}
+        known = {k: v for k, v in _with_attributes(row_view(row, app_names, query), binding).items() if k != "record_id"}
         candidates.append(Candidate(key, known, judge_module.bounded_passages(own)))
 
     async def model() -> Any:  # noqa: ANN401

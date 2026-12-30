@@ -6,8 +6,10 @@ Every answer is also asked in a world without the records the asker cannot open:
 from __future__ import annotations
 
 import copy
+import json
 import uuid
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from dataclasses import field as dataclass_field
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -25,6 +27,7 @@ from app.connectors.utils.value_mapper import ValueMapper
 from app.modules.retrieval.entity_permissions import EntityAccessError
 from app.modules.retrieval.record_fields import VALUE_ALIASES
 from app.modules.retrieval.record_query import policy
+from app.modules.retrieval.record_query.model import day_start_ms
 from app.utils.chat_helpers import RecordIdShortener
 from tests.unit.modules.retrieval.record_query_conformance.graph import (
     Node,
@@ -40,8 +43,15 @@ MEMBERS = {"ann": "Ann Lee", "bob": "Bob Ray"}
 OUTSIDERS = {"max": "Max Raymond"}
 
 
+@dataclass
 class Graph(WorkGraph):
-    """The graph with the organisation's members beside its records."""
+    """The graph with the organisation's members beside its records, and what a ticket holds besides its state."""
+
+    ticket: dict[str, dict[str, Any]] = dataclass_field(default_factory=dict)
+
+    def _row(self, node: Node, *, parents: bool) -> dict[str, Any]:
+        row = super()._row(node, parents=parents)
+        return {**row, "ticket": row["ticket"] and {**row["ticket"], **self.ticket.get(node.id, {})}}
 
     async def get_person_nodes(self, org_id: str, ids: list[str], *, limit: int = 200) -> list[dict[str, Any]]:
         return [{"id": i, "collection": "users", "name": MEMBERS[i], "email": f"{i}@acme.example"} for i in ids if i in MEMBERS]
@@ -363,3 +373,47 @@ class TestTheSourcesOwnWords:
         for word in ("Urgent", "URGENT", "urgent"):
             assert f'"in":["{stored.value}"]' in await ask(Graph(), field("priority", word))
         assert VALUE_ALIASES["priority"]["URGENT"] == stored.value
+
+
+def rows(text: str) -> list[dict[str, Any]]:
+    return [json.loads(line.removeprefix("- ")) for line in text.splitlines() if line.startswith("- {")]
+
+
+class TestTheDateAQuestionReadsByStandsInTheRow:
+    """A list of what is past due that states no due date was read again record by record."""
+
+    @staticmethod
+    def tracker() -> Graph:
+        g = Graph()
+        for i, day in (("T1", "2026-03-04"), ("T2", "2026-03-02")):
+            g.add(Node(i, i))
+            g.ticket[i] = {"dueAt": day_start_ms(day), "resolvedAt": day_start_ms("2026-03-09"), "createdAt": 0}
+        g.add(Node("T3", "No date"))
+        g.add(Node("T4", "Not for the asker"), readable=False)
+        g.ticket["T4"] = {"dueAt": day_start_ms("2026-03-03")}
+        return g
+
+    @pytest.mark.parametrize("args", [
+        {"where": [{"field": "due", "to": "2026-03-31"}], "sort": "due asc"},
+        {"where": [{"any_of": [{"field": "due", "from": "2026-01-01"}, field("priority", "HIGH")]}], "sort": "due asc"},
+        {"where": [{"field": "due", "missing": False}], "sort": "due asc"},
+    ])
+    async def test_a_row_states_the_date_it_is_filtered_and_sorted_by(self, ask: Asker, args: dict[str, Any]) -> None:
+        where = args.pop("where")
+        assert [(r["title"], r["due"]) for r in rows(await ask(self.tracker(), *where, **args))] == [
+            ("T2", "2026-03-02"), ("T1", "2026-03-04")]
+
+    async def test_a_sort_alone_shows_it_and_a_record_without_one_shows_none(self, ask: Asker) -> None:
+        listed = rows(await ask(self.tracker(), field("record_type", "TICKET"), sort="due desc"))
+        assert [r.get("due") for r in listed] == ["2026-03-04", "2026-03-02", None]
+
+    async def test_a_number_the_rows_are_sorted_by_is_shown_too(self, ask: Asker) -> None:
+        listed = rows(await ask(self.tracker(), field("record_type", "TICKET"), sort="resolution_days desc"))
+        assert isinstance(listed[0]["resolution_days"], int)
+
+    async def test_a_question_that_does_not_read_by_it_gets_no_longer_rows(self, ask: Asker) -> None:
+        listed = rows(await ask(self.tracker(), field("record_type", "TICKET")))
+        assert listed and not any({"due", "resolution_days"} & r.keys() for r in listed)
+
+    def test_an_answer_can_cite_the_row_for_it(self) -> None:
+        assert op.row_facts({"title": "T1", "type": "TICKET", "due": "2026-03-04"}) == "type TICKET · due 2026-03-04"
