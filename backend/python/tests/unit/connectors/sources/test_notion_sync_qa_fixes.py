@@ -107,7 +107,7 @@ async def test_recheck_leaves_a_page_whose_comments_did_not_change_unsaved() -> 
     await conn._recheck_page_comments({"p1": _page("p1")}, {"p1"})
     conn._fetch_page_attachments_and_comments.assert_awaited_once()
     conn.data_entities_processor.on_new_records.assert_not_awaited()
-    assert conn.pages_sync_point.update_sync_point.await_args.args[1] == {"after": "p1", "at": ANY}
+    assert conn.pages_sync_point.update_sync_point.await_args.args[1] == {"after": "p1", "at": ANY, "retry": []}
     assert not conn._sync_incomplete
 
     conn._fetch_page_attachments_and_comments = AsyncMock(return_value=([], {}))
@@ -258,7 +258,7 @@ async def test_recheck_rotates_through_the_stored_pages() -> None:
     await conn._recheck_page_comments(live, {"a", "b", "c", "walked"})
     assert [c.args[0]["id"] for c in conn._records_for_search_object.await_args_list] == ["a", "b"]
     assert all(c.kwargs == {"recheck_comments": True} for c in conn._records_for_search_object.await_args_list)
-    assert conn.pages_sync_point.update_sync_point.await_args.args[1] == {"after": "b", "at": ANY}
+    assert conn.pages_sync_point.update_sync_point.await_args.args[1] == {"after": "b", "at": ANY, "retry": []}
 
     conn._records_for_search_object.reset_mock()
     conn.pages_sync_point.read_sync_point = AsyncMock(return_value={"after": "b"})

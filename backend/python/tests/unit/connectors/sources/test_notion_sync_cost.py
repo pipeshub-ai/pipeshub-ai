@@ -39,7 +39,8 @@ class _SyncPoint:
         return self.values.get(key, self.initial)
 
     async def update_sync_point(self, key: str, value: dict) -> None:
-        self.values[key] = value
+        # As the stores do: a write merges into the point, so a key left out keeps its old value.
+        self.values[key] = {**(self.values.get(key) or self.initial or {}), **value}
 
     @property
     def point(self) -> dict:
@@ -67,7 +68,7 @@ def _bare(sync_point: dict | None = None, *, comments_status: int = 200) -> Noti
     connector._save_content_records = AsyncMock()
     datasource = MagicMock()
     datasource.retrieve_comments = AsyncMock(return_value=SimpleNamespace(status_code=comments_status))
-    datasource.retrieve_bot_user = AsyncMock(return_value=SimpleNamespace(status_code=200))
+    datasource.retrieve_bot_user = AsyncMock(return_value=SimpleNamespace(status_code=200, success=True, data=None))
     connector._get_fresh_datasource = AsyncMock(return_value=datasource)
     return connector
 
@@ -118,7 +119,7 @@ async def test_one_recheck_per_page_however_many_people_are_connected() -> None:
     reads = _reading(connector)
     await _run(connector, patches)
     assert [page for _, page in reads] == stored[:15]
-    assert connector.pages_sync_point.point == {"after": "p14", "at": connector.pages_sync_point.point["at"]}
+    assert connector.pages_sync_point.point == {"after": "p14", "at": connector.pages_sync_point.point["at"], "retry": []}
 
 
 @pytest.mark.asyncio
@@ -220,13 +221,12 @@ async def test_a_save_that_raises_leaves_the_pages_to_be_read_again() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("second_view", "kept"), [(["b"], None), (None, ["x"])])
+@pytest.mark.parametrize(("second_view", "kept"), [(["b"], []), (None, ["x"])])
 async def test_a_page_nobody_lists_is_kept_only_while_a_view_is_missing(second_view: list | None, kept: list | None) -> None:
     connector, patches = _per_user_run({"u1": ["a"], "u2": second_view}, ["a", "b", "x"])
     _reading(connector)
     await _run(connector, patches)
-    retry = connector.pages_sync_point.point.get("retry")
-    assert retry == (None if kept is None else ["b", "x"])
+    assert connector.pages_sync_point.point["retry"] == (["b", "x"] if kept else [])
 
 
 @pytest.mark.asyncio
@@ -243,7 +243,7 @@ async def test_workspace_reconcile_drops_a_stored_page_search_does_not_list() ->
     connector._note_stored_files_kept = AsyncMock()
     await connector._reconcile_with_source()
     assert reads == [(None, "a")]
-    assert "retry" not in connector.pages_sync_point.point
+    assert connector.pages_sync_point.point["retry"] == []
 
 
 @pytest.mark.asyncio
@@ -528,3 +528,76 @@ async def test_a_person_left_out_before_the_passes_still_has_a_line(u2_exists: b
     lines = {line["target_user_id"]: line for line in await _run(connector, patches)}
     assert set(lines) == {"u1", "u2"}
     assert (lines["u2"]["complete"], lines["u2"]["skipped"]) == (False, skipped)
+
+
+@pytest.mark.asyncio
+async def test_a_page_read_after_all_leaves_the_stored_retry_list() -> None:
+    connector = _bare({"after": "", "at": 0, "retry": ["a"]})
+    _reading(connector)
+    await connector._recheck_page_comments(_objects("a"), {"a"})
+    assert connector.pages_sync_point.point["retry"] == []
+
+
+# ---- a reader who may not see comments ----------------------------------------------------------------
+
+def _comments_answer(status: int, code: str | None = None) -> SimpleNamespace:
+    body = {"object": "error", "code": code} if code else {"results": []}
+    return SimpleNamespace(success=status == 200, status_code=status, error=None,
+                           data=SimpleNamespace(json=lambda: body))
+
+
+async def _walk_one_page(connector: NotionConnector, answer: SimpleNamespace) -> None:
+    """Read p1's comments for real, then save it the way a walk does."""
+    datasource = await connector._get_fresh_datasource()
+    datasource.retrieve_comments.return_value = answer
+    connector._fetch_attachment_blocks_and_block_ids_recursive = AsyncMock(return_value=([], []))
+    await connector._fetch_page_attachments_and_comments("p1")
+    connector._walked_pages = {"p1"}
+    with patch(f"{_MOD}.save_synced_records", new=AsyncMock()), \
+            patch(f"{_MOD}.carry_stored_version", return_value=False), \
+            patch(f"{_MOD}.synced", side_effect=lambda r, p, e: (r, p)):
+        await connector._save_content_records([(_record("p1"), [])])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusal", [
+    _comments_answer(403), _comments_answer(200, "restricted_resource"),
+], ids=["status", "error_body"])
+async def test_a_walk_by_someone_who_may_not_see_comments_leaves_the_page_to_recheck(refusal: SimpleNamespace) -> None:
+    connector = _bare()
+    del connector._save_content_records
+    connector.data_entities_processor.get_record_by_external_id.return_value = None
+    await _walk_one_page(connector, _comments_answer(200))
+    assert connector._comments_saved == {"p1"}
+    await _walk_one_page(connector, refusal)  # saved over the first one, without comments
+    assert connector._comments_saved == set()
+    await _walk_one_page(connector, _comments_answer(200))
+    assert connector._comments_saved == {"p1"}
+
+
+@pytest.mark.asyncio
+async def test_a_recheck_refused_the_comments_does_not_count_the_page_as_read() -> None:
+    connector = _bare()
+
+    async def refused(obj: dict, _type: str, *, recheck_comments: bool = False) -> None:
+        connector._comments_refused.add(obj["id"])
+
+    connector._records_for_search_object = AsyncMock(side_effect=refused)
+    await connector._recheck_page_comments(_objects("a"), {"a"})
+    assert connector._comments_saved == set()
+    assert connector.pages_sync_point.point["retry"] == ["a"]
+
+
+# ---- a pass that is interrupted ------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken", ["_run_user_pass", "_update_connection"])
+@pytest.mark.parametrize("error", [asyncio.CancelledError, RuntimeError])
+async def test_an_interrupted_pass_still_leaves_its_line(broken: str, error: type[BaseException]) -> None:
+    connector, (p1, p2, p3) = _per_user_run({"u1": ["a"]}, ["a"])
+    _reading(connector)
+    with p1, p2, p3, patch(f"{_MOD}.log_event") as log, \
+            patch.object(connector, broken, new=AsyncMock(side_effect=error)), pytest.raises(error):
+        await connector._run_per_user_sync()
+    lines = [c.kwargs for c in log.call_args_list if c.args[1] == "notion.user_pass.end"]
+    assert [(line["target_user_id"], line["complete"]) for line in lines] == [("u1", False)]

@@ -312,7 +312,7 @@ async def test_failed_recheck_is_retried_first_next_sync() -> None:
     conn._forget_last_run()  # the next run
     await conn._recheck_page_comments(live, set(live))
     assert [c.args[0]["id"] for c in conn._records_for_search_object.await_args_list] == ["a", "c", "d"]
-    assert conn.pages_sync_point.update_sync_point.await_args.args[1] == {"after": "d", "at": ANY}
+    assert conn.pages_sync_point.update_sync_point.await_args.args[1] == {"after": "d", "at": ANY, "retry": []}
 
 
 # ---- 8. failure notifications de-duplicate -------------------------------------------------------------------
