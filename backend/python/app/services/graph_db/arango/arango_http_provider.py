@@ -7466,12 +7466,20 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             "id: doc._key" if f == "id" else f"{f}: doc.{f}" for f in return_fields
         ) + "}" if return_fields is not None else "doc"
         seek = _CODE_FILE_PREFIX_SEEK_FIELDS.get(frozenset(filters or ())) if (collection, field_name) == (CollectionNames.CODE_FILES.value, "filePath") else None
-        try:
-            hint = ""
-            if seek and all(isinstance((filters or {})[f], str) for f in seek[:-1]) and (name := await self._index_name_by_fields(collection, seek)):
+        hint = ""
+        if seek and all(isinstance((filters or {})[f], str) for f in seek[:-1]):
+            try:
+                name = await self._index_name_by_fields(collection, seek)
+            except Exception as error:
+                # The hint only speeds the read up: an unreadable index list leaves it unhinted rather than unanswered.
+                error_class.log_failure(self.logger, "graph.provider.step_failed", error, include_error_text=False,
+                                        level=logging.WARNING, op="get_nodes_by_field_prefix", collection=collection)
+                name = None
+            if name:
                 # Left to itself the optimizer may take (orgId, filePath, ...), whose range is the organisation's files under the prefix.
                 bind_vars["prefix_index"] = name
                 hint = "OPTIONS { indexHint: @prefix_index }"
+        try:
             query = f"""
         FOR doc IN {collection} {hint}
             FILTER {" AND ".join(conditions)}
