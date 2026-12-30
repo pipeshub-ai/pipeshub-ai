@@ -7,6 +7,7 @@ user's access away; nothing a failed or partial read saw takes anyone else's acc
 
 import asyncio
 import contextlib
+import logging
 import random
 from collections.abc import Iterator, Sequence
 from types import SimpleNamespace
@@ -54,6 +55,7 @@ from app.services.graph_db.conditions import holds
 from app.services.graph_db.interface.graph_db_provider import REVISION_BOUND_FIELDS
 from app.utils.encryption.encryption_service import SecretUnavailable
 from tests.support.config_double import bridge_cas
+from tests.support.log_capture import assert_not_logged, assert_not_logged_mock
 
 _MOD = "app.connectors.sources.notion.connector"
 
@@ -169,7 +171,9 @@ class TestCheckTokenWorkspace:
 
 
 class TestVerifyToken:
-    async def _verify(self, me: dict, member: AsyncMock | None = None):  # noqa: ANN202
+    async def _verify(  # noqa: ANN202
+        self, me: dict, member: AsyncMock | None = None, token: str = "tok", logger: object = None,
+    ):
         def answer(body: dict) -> SimpleNamespace:
             return SimpleNamespace(status_code=200, success=True, error=None,
                                    data=SimpleNamespace(json=lambda: body))
@@ -185,7 +189,9 @@ class TestVerifyToken:
         client_class = MagicMock(return_value=user_client, build_from_services=AsyncMock(return_value=admin_client))
         with patch(f"{module}.NotionClient", client_class), patch(f"{module}.NotionRESTClientViaToken"), \
                 patch(f"{module}.NotionDataSource", side_effect=sources.__getitem__):
-            return await verify_token("tok", connector_id="notion-1", config_service=AsyncMock(), logger=MagicMock())
+            return await verify_token(
+                token, connector_id="notion-1", config_service=AsyncMock(), logger=logger or MagicMock(),
+            )
 
     async def test_only_a_token_of_the_connectors_workspace_connects(self) -> None:
         assert (await self._verify(_bot("ws-1"))).workspace_id == "ws-1"
@@ -601,8 +607,11 @@ class TestUserPass:
 class TestTokenWorkspaceInAPass:
     """A stored connection is checked each pass: what it was saved with names the connector's workspace, not the token's."""
 
-    async def _pass(self, me: object, connection: UserConnection | None = None, **answer) -> tuple:
+    async def _pass(
+        self, me: object, connection: UserConnection | None = None, logger: object = None, **answer,
+    ) -> tuple:
         connector = _connector()
+        connector.logger = logger or connector.logger
         datasource = MagicMock()
         response = {"status_code": 200, "success": True, "data": SimpleNamespace(json=lambda: me), **answer}
         datasource.retrieve_bot_user = AsyncMock(return_value=SimpleNamespace(**response))
@@ -656,7 +665,20 @@ class TestTokenWorkspaceInAPass:
             assert complete is True and connection.active
             connector.data_entities_processor.withdraw_user_from_connector.assert_not_awaited()
             (message, *args), _ = connector.logger.warning.call_args
-            assert "did not name the workspace" in message and "notion-1" in args and "tok-1" not in str(args)
+            assert "did not name the workspace" in message and "notion-1" in args
+            assert_not_logged_mock(connector.logger, "tok-1")
+
+    async def test_the_missing_workspace_warning_holds_ids_only(self, caplog) -> None:
+        token = "ntn_Zq7Xv2Kp9Lm4Rt8Wc3Yh6"
+        me = _bot(None)
+        me["name"] = me["bot"]["workspace_name"] = "Acme Payroll"
+        logger = logging.getLogger("tests.notion_token_log")
+        with caplog.at_level(logging.DEBUG, logger=logger.name):
+            await self._pass(me, _connection(token=token), logger=logger)
+            await TestVerifyToken()._verify(me, token=token, logger=logger)
+        warnings = [r for r in caplog.records if "did not name the workspace" in r.msg]
+        assert [r.args for r in warnings] == [("notion-1", "p1")] * 2  # one from the pass, one at connect
+        assert_not_logged(caplog.records, token, token[4:12], token[-8:], "ann@acme.com", "Acme Payroll")
 
 
 class _GrantStore:
