@@ -437,6 +437,18 @@ describe('AccessCheckDialog', () => {
     expect(await screen.findByText('The search did not work. You can still paste an item ID.')).toBeTruthy();
   });
 
+  it('tells an admin who can open nothing in the connector why there are no items, and how to get an id', async () => {
+    searchNodes.mockRejectedValue({ type: 'NOT_FOUND', message: 'Node not found', statusCode: 404 });
+    await open();
+    await pickDana();
+
+    fireEvent.change(screen.getByLabelText('Item'), { target: { value: 'README' } });
+    const words = await screen.findByText(/^You cannot open anything in this connector yourself/);
+    expect(words.textContent).toMatch(/your own account in the source is not linked.*ask a person who can open the item for its link/);
+    expect(screen.queryByText(/The search did not work/)).toBeNull();
+    expect((screen.getByRole('button', { name: 'Check' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it('drops the matches for an earlier query that arrive after the text changed', async () => {
     let late: (v: unknown) => void = () => {};
     searchNodes.mockImplementation(({ q }: { q: string }) =>

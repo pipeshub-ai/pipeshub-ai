@@ -5654,6 +5654,7 @@
         "recordHint": "Cerca per nome o incolla l'ID di un elemento. La ricerca mostra solo gli elementi che puoi aprire.",
         "recordSearching": "Ricerca in corso...",
         "recordSearchFailed": "La ricerca non ha funzionato. Puoi comunque incollare l'ID di un elemento.",
+        "recordNoneReadable": "Tu non puoi aprire nulla in questo connettore, quindi non ci sono elementi tra cui scegliere. Di solito significa che il tuo account nell'origine non è collegato. Per controllare qualcuno, chiedi a una persona che può aprire l'elemento il suo link in PipesHub e incolla qui l'ID dell'elemento contenuto in quel link.",
         "recordNoMatches": "Nessun elemento che puoi aprire corrisponde. Puoi comunque incollare l'ID di un elemento.",
         "recordMatches": "Elementi corrispondenti",
         "check": "Verifica",

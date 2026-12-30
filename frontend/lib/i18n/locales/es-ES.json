@@ -5525,6 +5525,7 @@
         "recordHint": "Busque por nombre o pegue un ID de elemento. La búsqueda solo muestra elementos que puede abrir.",
         "recordSearching": "Buscando...",
         "recordSearchFailed": "La búsqueda falló. Aún puede pegar un ID de elemento.",
+        "recordNoneReadable": "Usted no puede abrir nada en este conector, así que no hay elementos para elegir. Lo más habitual es que su propia cuenta en el origen no esté vinculada. Para comprobar a alguien, pida a una persona que pueda abrir el elemento su enlace en PipesHub y pegue aquí el ID del elemento que aparece en ese enlace.",
         "recordNoMatches": "No coincide nada que pueda abrir. Aun así puede pegar un ID de elemento.",
         "recordMatches": "Elementos encontrados",
         "check": "Comprobar",

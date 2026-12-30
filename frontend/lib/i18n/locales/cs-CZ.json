@@ -5721,6 +5721,7 @@
         "recordHint": "Hledejte podle názvu, nebo vložte ID položky. Hledání ukazuje jen položky, které můžete otevřít.",
         "recordSearching": "Hledání...",
         "recordSearchFailed": "Hledání se nezdařilo. ID položky můžete i tak vložit.",
+        "recordNoneReadable": "Sami v tomto konektoru nemůžete nic otevřít, takže není z čeho vybírat. Obvykle to znamená, že váš vlastní účet ve zdroji není propojený. Chcete-li někoho zkontrolovat, požádejte osobu, která položku může otevřít, o její odkaz v PipesHubu a vložte sem ID položky z tohoto odkazu.",
         "recordNoMatches": "Neodpovídá nic, co můžete otevřít. ID položky můžete přesto vložit.",
         "recordMatches": "Nalezené položky",
         "check": "Zkontrolovat",

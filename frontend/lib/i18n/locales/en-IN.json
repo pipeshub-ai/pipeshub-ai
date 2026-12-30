@@ -5453,6 +5453,7 @@
         "recordHint": "Search by name, or paste an item ID. The search shows only items you can open.",
         "recordSearching": "Searching...",
         "recordSearchFailed": "The search did not work. You can still paste an item ID.",
+        "recordNoneReadable": "You cannot open anything in this connector yourself, so there are no items to choose from. Usually this means that your own account in the source is not linked. To check someone, ask a person who can open the item for its link in PipesHub, and paste the item ID from that link here.",
         "recordNoMatches": "Nothing you can open matches. You can still paste an item ID.",
         "recordMatches": "Matching items",
         "check": "Check",

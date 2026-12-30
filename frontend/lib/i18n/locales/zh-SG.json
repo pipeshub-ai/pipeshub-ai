@@ -5541,6 +5541,7 @@
         "recordHint": "按名称搜索，或粘贴项目 ID。搜索只显示您能打开的项目。",
         "recordSearching": "正在搜索...",
         "recordSearchFailed": "搜索失败。您仍可以粘贴项目 ID。",
+        "recordNoneReadable": "您自己无法打开此连接器中的任何内容，因此没有可供选择的项目。通常这表示您在源端的账户尚未关联。要检查某人，请向能打开该项目的人索取其在 PipesHub 中的链接，并将链接中的项目 ID 粘贴到此处。",
         "recordNoMatches": "没有您能打开的项目匹配。您仍可以粘贴项目 ID。",
         "recordMatches": "匹配的项目",
         "check": "检查",

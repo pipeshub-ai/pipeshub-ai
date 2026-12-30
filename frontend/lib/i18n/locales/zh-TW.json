@@ -5541,6 +5541,7 @@
         "recordHint": "依名稱搜尋，或貼上項目 ID。搜尋只會顯示您能開啟的項目。",
         "recordSearching": "正在搜尋...",
         "recordSearchFailed": "搜尋失敗。您仍可以貼上項目 ID。",
+        "recordNoneReadable": "您自己無法開啟此連接器中的任何內容，因此沒有可供選擇的項目。通常這表示您在來源端的帳戶尚未連結。若要檢查某人，請向能開啟該項目的人索取其在 PipesHub 中的連結，並將連結中的項目 ID 貼到此處。",
         "recordNoMatches": "沒有您能開啟的項目符合。您仍可以貼上項目 ID。",
         "recordMatches": "相符的項目",
         "check": "檢查",
