@@ -74,7 +74,7 @@ from app.modules.retrieval.record_query.engine import (
     prune_walk,
     run_record_query,
 )
-from app.modules.retrieval.record_query.evaluate import state_category
+from app.modules.retrieval.record_query.evaluate import field_value, state_category
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import (
     Pushdown,
@@ -318,6 +318,9 @@ def _record(g: Graph, name: str, spec: Spec) -> Record:
         d = spec.deal or {}
         return DealRecord(**base, record_type=RecordType.DEAL, amount=d["amount"], close_date=d["closeDate"],
                           is_won=d["isWon"], is_closed=d["isClosed"])
+    if name == "f1":
+        return FileRecord(**base, record_type=RecordType.FILE, is_file=True, extension="pdf", size_in_bytes=2048,
+                          mime_type="application/pdf")
     return FileRecord(**base, record_type=RecordType.FILE, is_file=True)
 
 
@@ -557,7 +560,7 @@ def _expected_row(g: Graph, name: str, pushed: Pushdown | None = None) -> dict[s
         "version": 1, "sourceAttributes": None, "extractedAttributes": None, "valuesAsOf": None, "sourceVersion": None,
         "contentState": None,
         # No seeded record has commenters read.
-        "commenterCount": None, "commenterEdges": 0,
+        "commenterCount": None, "commenterEdges": 0, "assigneeStated": False if spec.kind == "ticket" else None,
         "entities": [e for e in (pushed or {}).get("entities", [])
                      if e["type"] in CLASSIFIED_ENTITY_TYPES and _entity_holds(g, name, e)],
     }
@@ -649,10 +652,10 @@ def _normal(row: dict[str, Any]) -> dict[str, Any]:
     def key(item: dict[str, Any]) -> tuple[str, ...]:
         return tuple(f"{k}={item[k]}" for k in sorted(item))
 
-    # What first use needs to queue classification, and what tells whether search can read the record: checked in tests
-    # of their own.
+    # What first use needs to queue classification, what tells whether search can read the record, and a file's own
+    # facts: checked in tests of their own.
     kept = {k: v for k, v in row.items()
-            if k not in ("indexingStatus", "hasIndexedCopy", "virtualRecordId", "contentRev", "mimeType")}
+            if k not in ("indexingStatus", "hasIndexedCopy", "virtualRecordId", "contentRev", "mimeType", "file", "sizeInBytes")}
     return {**kept, **{k: sorted(row[k], key=key) for k in ("people", "organizations", "links", "entities")}}
 
 
@@ -807,8 +810,14 @@ async def test_hydration_shapes_and_missing_values(seeded: Graph) -> None:
                             "webUrl", "createdAt", "updatedAt", "ticket", "deal", "project", "pullRequest", "people", "organizations", "links",
                             "extractionStatus", "indexingStatus", "hasIndexedCopy", "virtualRecordId", "contentRev", "mimeType", "version",
                             "sourceAttributes", "extractedAttributes", "valuesAsOf", "sourceVersion", "contentState", "entities",
-                            "commenterCount", "commenterEdges"}
+                            "commenterCount", "commenterEdges", "assigneeStated", "file", "sizeInBytes"}
     assert by_key["u3"]["extractionStatus"] == "FAILED"
+    # A file's own facts come from the record and its file node, and read as the fields name them.
+    assert by_key["f1"]["file"] == {"extension": "pdf", "isFile": True, "sizeInBytes": None}
+    assert (field_value(by_key["f1"], "extension"), field_value(by_key["f1"], "size_bytes"),
+            field_value(by_key["f1"], "mime_type")) == ("pdf", 2048, "application/pdf")
+    assert field_value(by_key["u1"], "mime_type") is None  # stored as application/unknown
+    assert by_key["t1"]["file"] is None and by_key["d1"]["file"] is None
     assert by_key["u1"]["extractionStatus"] == "NOT_STARTED" and by_key["t1"]["extractionStatus"] == "COMPLETED"
     assert by_key["u1"]["indexingStatus"] == "COMPLETED" and by_key["u1"]["entities"] == []
     assert by_key["t3"]["ticket"] == {"status": None, "sourceStatus": None, "priority": None,
@@ -1642,6 +1651,9 @@ def _walk_record(g: Graph, name: str, spec: NodeSpec) -> Record:
         return WebpageRecord(**base, record_type=RecordType.WEBPAGE)
     if spec.kind == "comment":
         return CommentRecord(**base, record_type=RecordType.COMMENT, author_source_id="someone")
+    if name == "f1":
+        return FileRecord(**base, record_type=RecordType.FILE, is_file=True, extension="pdf", size_in_bytes=2048,
+                          mime_type="application/pdf")
     return FileRecord(**base, record_type=RecordType.FILE, is_file=True)
 
 
@@ -3047,6 +3059,37 @@ async def _row_of(g: Graph, name: str) -> dict[str, Any]:
         g.org, admitted=AdmittedIds.for_system_job(g.org, [g.rid(name)]), pushdown=Pushdown(), timeout_seconds=30)
     assert len(rows) == 1
     return rows[0]
+
+
+@pytest.mark.parametrize("named", [{"assignee": "Lee"}, {"assignee_email": "lee@example.test"}, {"assignee_source_id": ["src-1"]}])
+async def test_a_row_says_whether_the_ticket_names_an_assignee_with_or_without_an_edge(seeded: Graph, named: dict[str, Any]) -> None:
+    g = seeded
+    record = _record(g, "t4", SPECS["t4"])
+    for name, value in named.items():
+        setattr(record, name, value)
+    # Saved without linking its people, as when the assignee could not be written.
+    await g.graph.batch_upsert_records([record])
+    row = await _row_of(g, "t4")
+    assert row["assigneeStated"] is True and "Lee" not in str(row) and "lee@example.test" not in str(row)
+    # Nobody assigned any more: the stored name goes with the next sync.
+    await g.graph.batch_upsert_records([_record(g, "t4", SPECS["t4"])])
+    assert (await _row_of(g, "t4"))["assigneeStated"] is False
+
+
+async def test_a_row_says_whether_a_pull_request_names_an_assignee_and_nothing_for_a_record_that_cannot(seeded: Graph) -> None:
+    g = seeded
+    base = {"org_id": g.org, "origin": OriginTypes.CONNECTOR, "connector_name": JIRA, "connector_id": g.app(JIRA), "version": 1,
+            "record_type": RecordType.PULL_REQUEST, "status": "OPEN"}
+    named = {"login": {"assignee": ["lee"]}, "mail": {"assignee_email": ["lee@example.test"]}, "none": {}}
+    pulls = {key: PullRequestRecord(**base, id=f"{g.org}-pr-{key}", external_record_id=f"pr-{key}", record_name=key, **who)
+             for key, who in named.items()}
+    await g.graph.batch_upsert_records(list(pulls.values()))
+    ids = [p.id for p in pulls.values()]
+    rows = await g.graph.get_record_query_rows(
+        g.org, admitted=AdmittedIds.for_system_job(g.org, ids), pushdown=Pushdown())
+    assert {r["recordName"]: r["assigneeStated"] for r in rows} == {"login": True, "mail": True, "none": False}
+    deal = next(name for name in LIVE if SPECS[name].kind == "deal")
+    assert (await _row_of(g, deal))["assigneeStated"] is None
 
 
 async def test_a_row_carries_the_commenter_count_and_the_stores_own_count_of_commenter_edges(seeded: Graph) -> None:

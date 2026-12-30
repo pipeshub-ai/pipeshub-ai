@@ -6,7 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from app.core.db.uow import ABORT_TIMEOUT_S
 from app.utils.request_deadline import (
+    code_graph_deadline_seconds,
     deadline_after,
     knowledge_hub_deadline_seconds,
     search_deadline_seconds,
@@ -16,6 +18,7 @@ from app.utils.request_deadline import (
 GATEWAY_KB_CONTROLLERS = (
     Path(__file__).resolve().parents[4] / "nodejs/apps/src/modules/knowledge_base/controllers/kb_controllers.ts"
 )
+NODE_SRC = Path(__file__).resolve().parents[4] / "nodejs/apps/src/modules"
 
 
 def test_no_deadline_unless_one_is_set() -> None:
@@ -89,3 +92,30 @@ def test_the_default_knowledge_hub_deadline_ends_before_the_gateway_stops_waitin
     default = knowledge_hub_deadline_seconds()
     assert default is not None
     assert default < gateway_wait_seconds
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [(None, 45.0), ("", 45.0), ("12.5", 12.5), ("0", None), ("-1", None), ("abc", 45.0), ("nan", 45.0)],
+)
+def test_the_code_graph_deadline_setting(monkeypatch: pytest.MonkeyPatch, raw: str | None, expected: float | None) -> None:
+    if raw is None:
+        monkeypatch.delenv("CODE_GRAPH_DEADLINE_SECONDS", raising=False)
+    else:
+        monkeypatch.setenv("CODE_GRAPH_DEADLINE_SECONDS", raw)
+    assert code_graph_deadline_seconds() == expected
+
+
+def test_the_default_code_graph_deadline_ends_before_node_stops_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The MCP server (``TIMEOUT_MS``) and the web relay for a code tool (``CODE_TOOL_TIMEOUT_MS``) stop waiting at 60 s.
+    The 503 must reach them first, after a cancelled PostgreSQL unit's rollback wait (``ABORT_TIMEOUT_S``)."""
+    waits = []
+    for rel, name in (("mcp/code-graph.tools.ts", "TIMEOUT_MS"),
+                      ("enterprise_search/routes/code-graph.routes.ts", "CODE_TOOL_TIMEOUT_MS")):
+        declared = re.search(rf"^const {name} = ([\d_]+);", (NODE_SRC / rel).read_text(encoding="utf-8"), re.MULTILINE)
+        assert declared, f"{name} is not declared as a plain number in {rel}"
+        waits.append(int(declared.group(1)) / 1000)
+    monkeypatch.delenv("CODE_GRAPH_DEADLINE_SECONDS", raising=False)
+    default = code_graph_deadline_seconds()
+    assert default is not None
+    assert default + ABORT_TIMEOUT_S < min(waits), (default, waits)

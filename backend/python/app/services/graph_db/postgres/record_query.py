@@ -322,13 +322,14 @@ _PROJECT = {"status": "status", "priority": "priority", "leadName": "leadName", 
             "targetAt": "targetDateTimestamp", "completedAt": "completedAtTimestamp", "stateCategory": "stateCategory"}
 # The part of a row each type node fills: (collection, row key -> stored property).
 _TYPED = {"ticket": (CollectionNames.TICKETS.value, _TICKET), "project": (CollectionNames.PROJECTS.value, _PROJECT), "pullRequest": (CollectionNames.PULLREQUESTS.value, {"status": "status", "stateCategory": "stateCategory"}),
-          "deal": (CollectionNames.DEALS.value, {"amount": "amount", "closeDate": "closeDate", "isWon": "isWon", "isClosed": "isClosed"})}
+          "deal": (CollectionNames.DEALS.value, {"amount": "amount", "closeDate": "closeDate", "isWon": "isWon", "isClosed": "isClosed"}),
+          "file": (CollectionNames.FILES.value, {"extension": "extension", "isFile": "isFile", "sizeInBytes": "sizeInBytes"})}
 _TYPED_COLLECTIONS = "(" + ", ".join(f"'{collection}'" for collection, _ in _TYPED.values()) + ")"
 _RECORD = {"externalRecordId": "externalRecordId", "recordName": "recordName", "recordType": "recordType", "connectorName": "connectorName", "connectorId": "connectorId",
            "recordGroupId": "recordGroupId", "webUrl": "webUrl", "createdAt": "sourceCreatedAtTimestamp", "updatedAt": "sourceLastModifiedTimestamp", "version": "version",
            "sourceAttributes": "sourceAttributes", "extractedAttributes": "extractedAttributes", "valuesAsOf": "valuesAsOf", "sourceVersion": "sourceVersion",
            "contentState": "contentState", "extractionStatus": "extractionStatus", "indexingStatus": "indexingStatus", "hasIndexedCopy": "hasIndexedCopy",
-           "virtualRecordId": "virtualRecordId", "contentRev": "contentRev", "mimeType": "mimeType", COMMENTER_COUNT_FIELD: COMMENTER_COUNT_FIELD}
+           "virtualRecordId": "virtualRecordId", "contentRev": "contentRev", "mimeType": "mimeType", "sizeInBytes": "sizeInBytes", COMMENTER_COUNT_FIELD: COMMENTER_COUNT_FIELD}
 
 
 def _whole_and_capped(select: str, decides: str | None, cap: str) -> str:
@@ -388,6 +389,8 @@ def _row(record_id: str, doc: dict[str, Any], typed: dict[str, Any]) -> dict[str
     for part, (collection, properties) in _TYPED.items():
         node = typed.get(collection)
         row[part] = None if node is None else {key: node.get(prop) for key, prop in properties.items()}
+    work = typed.get(CollectionNames.TICKETS.value) or typed.get(CollectionNames.PULLREQUESTS.value)
+    row["assigneeStated"] = None if work is None else any(work.get(prop) for prop in ("assignee", "assigneeEmail", "assignee_source_id"))
     return row
 
 

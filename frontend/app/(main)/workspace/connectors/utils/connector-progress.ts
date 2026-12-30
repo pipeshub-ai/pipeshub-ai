@@ -175,7 +175,9 @@ function describeRun(t: TFunction, run: SyncRun, source: string, now: number): P
       moving: true,
     };
   }
-  if (run.unit && run.unit.total) {
+  // One site says nothing until it is finished, and what the filters leave out is work too: both looked stuck for hours.
+  const leftOut = counts.filtered > 0 ? ` · ${t(`${K}.run.leftOut`, { n: counts.filtered })}` : '';
+  if (run.unit && run.unit.total && (run.unit.total > 1 || run.unit.done > 0)) {
     return {
       tone: 'busy',
       text: t(`${K}.run.units`, {
@@ -185,7 +187,7 @@ function describeRun(t: TFunction, run: SyncRun, source: string, now: number): P
         done: run.unit.done,
         total: run.unit.total,
         found: counts.found,
-      }),
+      }) + leftOut,
       percent: clampPercent(run.unit.done, run.unit.total),
       moving: true,
     };
@@ -203,7 +205,7 @@ function describeRun(t: TFunction, run: SyncRun, source: string, now: number): P
     run.phase === 'people' ? 'people'
       : run.phase === 'containers' ? 'containers'
         : run.phase === 'finishing' ? 'finishing'
-          : counts.found > 0 ? 'content'
+          : counts.found > 0 || leftOut ? 'content'
             : 'starting';
   return {
     tone: 'busy',
@@ -212,7 +214,7 @@ function describeRun(t: TFunction, run: SyncRun, source: string, now: number): P
       found: counts.found,
       changed: counts.new + counts.changed,
       containers: counts.containers,
-    }),
+    }) + leftOut,
     percent: null,
     moving: true,
   };

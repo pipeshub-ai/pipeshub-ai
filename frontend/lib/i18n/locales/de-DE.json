@@ -5181,6 +5181,16 @@
             "label": "robots.txt beachten",
             "help": "Seiten überspringen, die Crawler laut Website nicht besuchen oder indexieren sollen."
           }
+        },
+        "notion": {
+          "accessMode": {
+            "label": "Wer synchronisierte Seiten sehen kann",
+            "help": "Mitglieder des Notion-Workspace in Ihrer Organisation: Personen, deren E-Mail-Adresse zu einem Mitglied des Notion-Workspace passt, können jede Seite durchsuchen, die dieser Konnektor lesen kann. Notion-Gäste sind nicht enthalten. Nur Personen, die ihr Notion-Konto verbinden: Jede Person findet nur die Seiten, die sie aus diesem Konto freigibt, und wer nicht verbunden ist, findet nichts. Nach einer Änderung werden die Suchergebnisse bei der nächsten Synchronisierung aktualisiert. Beim Wechsel auf verbundene Personen lassen sich Seiten möglicherweise sofort nicht mehr öffnen.",
+            "options": {
+              "workspace": "Mitglieder des Notion-Workspace in Ihrer Organisation",
+              "per_user": "Nur Personen, die ihr Notion-Konto verbinden"
+            }
+          }
         }
       },
       "fieldGroups": {
@@ -5202,7 +5212,12 @@
         "summaryOn": "{{label}} an",
         "summaryOff": "{{label}} aus",
         "summaryValue": "{{label}}: {{value}}",
-        "number": "{{value, number}}"
+        "number": "{{value, number}}",
+        "notion": {
+          "access": {
+            "title": "Zugriff"
+          }
+        }
       },
       "presets": {
         "title": "Ausgangspunkt",
@@ -5274,6 +5289,7 @@
           "content": "Lesen aus {{source}} · gefunden: {{found, number}} · neu oder geändert: {{changed, number}}",
           "finishing": "Abschluss: Was {{source}} nicht mehr enthält, wird entfernt",
           "units": "Lesen aus {{source}} · {{unitName}}: {{done, number}} von {{total, number}} · gefunden: {{found, number}}",
+          "leftOut": "durch Filter ausgeschlossen: {{n, number}}",
           "ofTotal": "Lesen aus {{source}} · {{found, number}} von {{total, number}}",
           "throttled": "Pausiert: {{source}} hat um langsameres Lesen gebeten · weiter ca. {{time}}",
           "stalled": "Seit {{n, number}} Min. kein Fortschritt. Die Quelle ist eventuell langsam oder nicht erreichbar."
@@ -5577,7 +5593,8 @@
           "signInHint": "{{source}} listet nur Seiten auf, auf die Sie vollen Zugriff haben. Unterseiten einer ausgewählten Seite sind enthalten, auch neue. Um später weitere Seiten hinzuzufügen, melden Sie sich erneut an.",
           "signingIn": "Warten auf {{source}}…",
           "signInFailed": "Die Anmeldung wurde nicht abgeschlossen. Versuchen Sie es erneut.",
-          "popupBlocked": "Ihr Browser hat das Anmeldefenster blockiert. Erlauben Sie Pop-ups für diese Website und versuchen Sie es erneut."
+          "popupBlocked": "Ihr Browser hat das Anmeldefenster blockiert. Erlauben Sie Pop-ups für diese Website und versuchen Sie es erneut.",
+          "signInHintInApp": "{{source}} listet nur Seiten auf, auf die Sie vollen Zugriff haben. Nur die von Ihnen ausgewählten Seiten werden synchronisiert, einschließlich ihrer Unterseiten, auch später hinzugefügter."
         },
         "admin": {
           "title": "Verbundene Benutzer",
@@ -5625,10 +5642,10 @@
           "needReconnect_one": "{{count}} muss sich neu verbinden",
           "needReconnect_other": "{{count}} müssen sich neu verbinden",
           "search": "Personen nach Name oder E-Mail suchen",
-          "inviteEveryoneHint": "Alle, die sich noch nicht verbunden haben",
           "inviteEveryone": "Alle einladen ({{count}})",
           "noMatches": "Niemand passt zu „{{q}}“",
-          "nobody": "Noch niemand zu sehen. Personen erscheinen nach der nächsten Synchronisierung."
+          "nobody": "Noch niemand zu sehen. Personen erscheinen nach der nächsten Synchronisierung.",
+          "peopleList": "Personen, die sich verbinden können"
         },
         "link": {
           "title": "Verbinden Sie Ihr {{source}}-Konto",
@@ -5650,7 +5667,21 @@
           "rateLimited": "Zu viele Versuche. Versuchen Sie es in einer Minute erneut.",
           "cancelled": "Sie haben die Anmeldung abgebrochen.",
           "signInFailed": "Die Anmeldung wurde nicht abgeschlossen. Versuchen Sie es erneut."
-        }
+        },
+        "mine": {
+          "title": "Konnektoren, die Ihr Konto benötigen",
+          "description": "Verbinden Sie Ihr Konto, um in Suche und Chat zu sehen, was Sie dort öffnen können.",
+          "loadError": "Die Konnektoren, die Ihr Konto benötigen, konnten nicht geladen werden."
+        },
+        "disconnect": "Trennen",
+        "disconnectWho": "Ihr Konto von {{name}} trennen",
+        "disconnectDialog": {
+          "title": "Ihr Konto von {{name}} trennen?",
+          "message": "Sie sehen keine Ergebnisse dieses Konnektors mehr, bis Sie sich erneut verbinden.",
+          "pickAgain": "Um sich erneut zu verbinden, melden Sie sich bei {{source}} an und wählen Ihre Seiten neu aus.",
+          "confirming": "Wird getrennt…"
+        },
+        "disconnected": "Von {{name}} getrennt"
       },
       "indexPriorityNotice": "Indexierung für diesen Connector priorisieren",
       "indexPriorityNoticeEnterprise": "Die Indexierungspriorität ist Teil der Enterprise Edition."

@@ -87,9 +87,9 @@ class NotionIdentity:
 
 
 def parse_identity(me: dict[str, Any]) -> NotionIdentity:
-    """Read ``GET /v1/users/me``. A personal access token acts as a person; an OAuth token is a
-    bot owned by a person. A bot owned by the workspace (an integration secret) is nobody's
-    own view and is refused."""
+    """Read ``GET /v1/users/me``. An OAuth token or a personal access token is a bot owned by a
+    person (or answers as the person). A bot owned by the workspace (an integration secret) is
+    nobody's own view and is refused."""
     kind = me.get("type")
     if kind == "person" and me.get("id"):
         return NotionIdentity(str(me["id"]), _email(me), None)
@@ -98,12 +98,18 @@ def parse_identity(me: dict[str, Any]) -> NotionIdentity:
         owner = bot.get("owner") or {}
         user = owner.get("user") or {}
         if owner.get("type") == "user" and user.get("id"):
-            return NotionIdentity(str(user["id"]), _email(user), bot.get("workspace_id"))
+            return NotionIdentity(str(user["id"]), _email(user), _workspace_id(bot))
         raise NotionAccessError(
             "This is an integration secret, which is not tied to a person. "
             "Paste a personal access token created under your own Notion account."
         )
     raise NotionAccessError("Notion did not say who this token belongs to.")
+
+
+def _workspace_id(bot: dict[str, Any]) -> str | None:
+    """The workspace a bot names; None for none, a blank or anything but text."""
+    workspace_id = bot.get("workspace_id")
+    return workspace_id if isinstance(workspace_id, str) and workspace_id.strip() else None
 
 
 def _email(user: dict[str, Any]) -> str | None:
@@ -132,18 +138,19 @@ async def verify_token(
             raise NotionAccessError("Notion did not accept this token. Check that it was copied in full.")
         if not me.success or me.data is None:
             raise RuntimeError(f"Notion could not be asked who the token belongs to: {me.error}")
-        identity = parse_identity(me.data.json())
+        body = me.data.json()
+        identity = parse_identity(body)
 
         admin_me = await NotionDataSource(admin_client).retrieve_bot_user()
         workspace_id = ((admin_me.data.json() or {}).get("bot") or {}).get("workspace_id") if admin_me.success and admin_me.data else None
         if not workspace_id:
             raise RuntimeError(f"Could not read the connector's Notion workspace: {admin_me.error}")
-        check_identity(identity, connector_workspace_id=workspace_id)
+        check_token_workspace(body, connector_workspace_id=workspace_id, connector_id=connector_id, logger=logger)
 
-        if identity.workspace_id is None:
-            # A personal access token names no workspace: the connector's own integration must know the person.
-            # shortcut: a person's id is the same in every workspace they belong to, so a token made in another
-            # workspace passes; what it lists is still granted only to its owner. Upgrade once /users/me shows it.
+        if not identity.workspace_id:
+            # The answer names no workspace: the connector's own integration must know the person.
+            # shortcut: a person's id is the same in every workspace they belong to, so such a token from another
+            # workspace passes; what it lists is still granted only to its owner.
             member = await NotionDataSource(admin_client).retrieve_user(identity.user_id)
             if member.status_code in (_NOT_FOUND, _BAD_REQUEST):
                 raise NotionAccessError("This Notion account is not a member of the connector's workspace.")
@@ -158,12 +165,21 @@ async def verify_token(
                 logger.warning("Failed to close a Notion client: %s", e)
 
 
-def check_identity(identity: NotionIdentity, *, connector_workspace_id: str | None) -> None:
-    """Refuse a credential for another workspace. A credential whose workspace ``/users/me`` does not
-    name is checked against the workspace by the caller. The account's email may differ from the
-    person's PipesHub email (people often try PipesHub with another address); the caller refuses an
-    account whose email is another PipesHub user's."""
-    if identity.workspace_id and connector_workspace_id and identity.workspace_id != connector_workspace_id:
+def check_token_workspace(
+    me: dict[str, Any], *, connector_workspace_id: str | None, connector_id: str, logger: Logger,
+) -> None:
+    """Refuse a token whose ``/users/me`` is a bot of another workspace. A bot that names no workspace
+    is logged and let through: that alone does not show it is another one."""
+    if me.get("type") != "bot":
+        return
+    bot = me.get("bot") or {}
+    workspace_id = _workspace_id(bot)
+    if workspace_id is None:
+        logger.warning(
+            "Notion did not name the workspace of a connected account on connector %s (Notion user %s)",
+            connector_id, ((bot.get("owner") or {}).get("user") or {}).get("id"),
+        )
+    elif workspace_id != connector_workspace_id:
         raise NotionAccessError("This token belongs to a different Notion workspace than this connector.")
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 from app.connectors.sources.atlassian.jira import custom_attributes as ca
 from app.models import entities
 from app.models.entities import TicketRecord, parse_source_attributes
+from app.modules.attributes.claims import Unreadable, unreadable
 from app.modules.attributes.definition import Cardinality
 from app.modules.record_index.catalog import AttributeType
 
@@ -86,6 +87,17 @@ def test_issue_values_are_read_per_field_type_and_empty_ones_left_out() -> None:
     values = ca.issue_attributes(issue, _defs())
     assert values == {"jira-1/customfield_1": 5, "jira-1/customfield_2": "2026-03-01", "jira-1/customfield_3": "Gold",
                       "jira-1/customfield_4": ["Web", "iOS"], "jira-1/customfield_5": "EMEA / France"}
+
+
+def test_a_select_given_by_id_alone_is_unreadable_never_empty() -> None:
+    """Jira holds an option there; with neither its value nor its name we cannot say which, so the record must not count
+    as holding none."""
+    assert ca.SOURCE.plain_value({"id": "11"}) is Unreadable.READ_FAILED
+    assert ca.SOURCE.plain_value({"id": "11", "name": None}) is Unreadable.READ_FAILED
+    assert ca.SOURCE.plain_value({}) is None
+    assert ca.SOURCE.plain_value({"name": "Gold", "id": "11"}) == "Gold"
+    values = ca.issue_attributes({"customfield_3": {"id": "11"}, "customfield_1": 5}, _defs())
+    assert values == {"jira-1/customfield_1": 5, "jira-1/customfield_3": unreadable(Unreadable.READ_FAILED)}
 
 
 def test_a_ticket_stores_its_source_attributes_on_the_record_as_text_every_graph_holds(monkeypatch) -> None:

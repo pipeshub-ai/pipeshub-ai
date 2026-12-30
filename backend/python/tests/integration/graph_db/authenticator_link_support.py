@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
-from app.config.constants.arangodb import CollectionNames, Connectors
+from app.config.constants.arangodb import CollectionNames, Connectors, OriginTypes
 from app.connectors.core.base.connector.listed_authenticators import (
     LISTED_AUTHENTICATORS_KEY,
 )
@@ -26,7 +26,9 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
-from app.models.entities import AppUser, Org
+from app.connectors.sources.notion.connector import NotionConnector
+from app.models.entities import AppUser, Org, RecordType, WebpageRecord
+from app.models.permission import EntityType, Permission, PermissionType
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -414,3 +416,43 @@ async def a_failed_app_read_stops_the_link_decision(
         else:
             raise AssertionError("the link decision went ahead without the connector's app")
     assert await linked_to(w) == {source}
+
+
+# --- a Notion connector switched to "each user, through their own Notion account" ---------------------------------
+
+
+async def a_per_person_sync_ends_the_view_through_the_sign_in(w: LinkWorld) -> None:
+    """The peer's own Notion account signed the connector in while everyone in the workspace could read. Once each person
+    connects their own, the page granted to the peer is the peer's alone: the creator, who never connected, opens nothing."""
+    assert await w.graph.update_node(w.connector_id, APPS, {"name": "Notion", "type": Connectors.NOTION.value, "appGroup": "Notion"})
+    processor, account = w.processor(), f"N-peer-{w.run}"
+    await processor.on_new_app_users([AppUser(
+        app_name=Connectors.NOTION, connector_id=w.connector_id, source_user_id=account,
+        org_id=w.org_id, email=w.peer[2], full_name="Peer",
+    )])
+    listed = listing(w, "peer")
+    linked = await processor.link_authenticator_to_source_user(
+        w.connector_id, w.creator[0], w.peer[2], account, Connectors.NOTION, presence=listed.presence(w.creator[2]))
+    assert linked.outcome is AuthenticatorLink.LINKED
+    now = get_epoch_timestamp_in_ms()
+    page = WebpageRecord(
+        id=f"page-{w.run}", org_id=w.org_id, record_name="Private page", record_type=RecordType.WEBPAGE,
+        external_record_id=f"ext-page-{w.run}", version=1, origin=OriginTypes.CONNECTOR, connector_name=Connectors.NOTION,
+        connector_id=w.connector_id, inherit_permissions=False, created_at=now, updated_at=now,
+        source_created_at=now, source_updated_at=now,
+    )
+    await processor.on_new_records([(page, [Permission(email=w.peer[2], type=PermissionType.READ, entity_type=EntityType.USER)])])
+
+    async def readers() -> set[str]:
+        return {name for name in ("creator", "peer")
+                if (await w.graph.check_access(w.user(name)[1], w.org_id, node_ids=[page.id])).node_ids}
+
+    assert await readers() == {"creator", "peer"}, "the link no longer opens the page: this case proves nothing"
+    connector = NotionConnector(
+        logger=logger, data_entities_processor=processor, data_store_provider=processor.data_store_provider,
+        config_service=w.config, connector_id=w.connector_id, scope="team", created_by=w.creator[0],
+    )
+    connector._get_fresh_datasource = AsyncMock(side_effect=ConnectionError("Notion is down"))
+    with contextlib.suppress(ConnectionError):
+        await connector._run_per_user_sync()
+    assert await readers() == {"peer"}, "a sync that stopped at its first request left the view in place"

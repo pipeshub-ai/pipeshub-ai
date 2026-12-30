@@ -66,8 +66,8 @@ async def test_tool_output_has_no_padding() -> None:
     tool = cg.CodeGraph({"org_id": ORG, "user_id": USER,
                          "graph_provider": FakeGraphProvider(), "blob_store": object()})
     _ok, raw = tool._to_output({"a": [1, 2], "b": {"c": None}})
-    assert raw == '{"a":[1,2],"b":{"c":null}}'
-    assert json.loads(raw) == {"a": [1, 2], "b": {"c": None}}
+    assert raw == '{"a":[1,2],"b":{"c":null},"complete":true}'
+    assert json.loads(raw) == {"a": [1, 2], "b": {"c": None}, "complete": True}
 
 
 async def test_read_source_is_marked_as_data_and_errors_are_not() -> None:

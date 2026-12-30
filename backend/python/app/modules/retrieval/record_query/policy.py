@@ -52,14 +52,42 @@ NOT_A_CARRIER_MSG = ("attached_to reads the files a ticket, page, mail, message,
 PERSON_NOT_MEMBER_ZERO = ("Person {person_id} is not a member's id, and this query matched nothing: if the id came "
                           "from an earlier answer, find the person again with search_entities.")
 
+# --- states of work ---------------------------------------------------------------------------------------------------
+
+# People say "open" for all that is not done; the state ``open`` holds only what its source calls neither started nor not
+# started. Said when a question names some of those states and reads as asking for all; counts of records the asker can open.
+OPEN_LEFT_OUT = 'Left out: {counts} (not done either: for everyday "open" ask for not_started, in_progress and open together).'
+
 # --- links ------------------------------------------------------------------------------------------------------------
 
 # The row read and the scan match a link of a relation in either direction, so the number counts both sides: the
 # line says so until direction is read (a relation is then a verb with an inverse).
 EITHER_DIRECTION = ("Counted in either direction: records with a {relation} link to or from these records.")
 
+# --- ids ----------------------------------------------------------------------------------------------------------------
+
+# A condition that takes ids got something no id looks like. Told from the form of the value alone, so a name that exists
+# and one that does not get the same answer; run as it stands, it would match nothing and that zero would be called exact.
+CONTAINER_TAKES_IDS = ("container takes ids, not names: find the project, team, space, channel or folder with search_entities "
+                       "and pass its entityId.")
+RECORDS_TAKE_IDS = ("{condition} takes record ids, not names, keys or links: find the record with lookup_record (a key or link) "
+                    "or search_entities (a title) and pass its id.")
+# An id of a container the asker can open, or that this turn showed them, where a record's id is needed. Both ways are named: told
+# of ``container`` alone, a model gave a team the tickets of its sub-teams as its own.
+CONTAINER_NOT_A_RECORD = ('{id} is a container (a project, team, space, channel or folder), not a record: instead of {condition} use '
+                          '{{"entity": {{"type": "record_group", "id": "{id}"}}}} for what lies directly in it, or '
+                          '{{"field": "container", "in": ["{id}"]}} to count what lies in containers nested in it (sub-teams) as well.')
+# The same of a source of the asker's, which is no record group: only ``container`` counts it.
+SOURCE_NOT_A_RECORD = ('{id} is a whole source, not a record: use {{"field": "container", "in": ["{id}"]}} instead of {condition}.')
+# Counted as one condition, the records of the source would be missing from a number called exact.
+SOURCES_AMONG_CONTAINERS = ("container takes whole sources (a knowledge base, an app) or containers inside one, not both together: "
+                            "ask once for each.")
+
 # --- people in a role -----------------------------------------------------------------------------------------------
 
+# Withholds "exact" while a source in scope is still being read for the roles it writes (``role_carriers``) and a record the
+# asker can open waits for the answer.
+ROLES_STILL_CHECKED = "not complete yet: which roles a source records is still being checked, ask again in a moment"
 ROLE_NOT_WRITTEN = ("Not counted: {n} records whose source does not record a {role} for their record type, or has not "
                     "been checked for it yet: whether anyone holds it is unknown, neither a match nor a miss.")
 
@@ -145,6 +173,8 @@ __all__ = [
     "ARCHIVED_NOT_COUNTED_UNSURE",
     "ARCHIVED_NOT_LISTED",
     "ARCHIVED_NOUNS",
+    "CONTAINER_NOT_A_RECORD",
+    "CONTAINER_TAKES_IDS",
     "DEPTH_SENTENCE",
     "HIERARCHY_GUIDE",
     "INSIDE_NOT_OFFERED_MSG",
@@ -156,9 +186,14 @@ __all__ = [
     "PERSON_NOT_MEMBER_ZERO",
     "NOT_A_CARRIER_MSG",
     "NO_READABLE_PARENT",
+    "OPEN_LEFT_OUT",
     "EITHER_DIRECTION",
     "OTHER_GROUP",
+    "RECORDS_TAKE_IDS",
+    "ROLES_STILL_CHECKED",
     "ROLE_NOT_WRITTEN",
+    "SOURCES_AMONG_CONTAINERS",
+    "SOURCE_NOT_A_RECORD",
     "STALE_MEMBERSHIP",
     "STOPPED_BEFORE_ANY_MSG",
     "TOP_GROUPS_CAPPED",

@@ -142,7 +142,7 @@
     "qs": "6.16.1",
     "fast-xml-parser": "5.12.1",
     "glob": "14.0.7",
-    "minimatch": "11.0.10",
+    "minimatch": "11.0.31",
     "hono": "4.13.26",
     "@pipeshub-ai/mcp": {
       "@modelcontextprotocol/sdk": "1.32.0"

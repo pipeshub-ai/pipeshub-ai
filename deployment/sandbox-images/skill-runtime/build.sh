@@ -5,8 +5,8 @@
 #
 # Bases come from backend/python/harness_engines/allowlist.json: opencode's `variants.tools` image and
 # Codex's `image`, which must already be built (their own build.sh verifies the release assets). The Codex
-# image's binary digest label must equal the allowlist's binaryDigest before anything is built, and the
-# Dockerfile checks the copied binary once more. Default tags: pxh-sk1-opencode:test, pxh-sk1-codex:test.
+# image's binary digest label must be one the allowlist pins for Codex (its binaryDigest, or a platform's) before
+# anything is built, and the Dockerfile checks the copied binary against it once more. Default tags: pxh-sk1-opencode:test, pxh-sk1-codex:test.
 set -eu
 
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -39,10 +39,18 @@ EOF
 TOOLS_IMAGE=$(field opencode variants.tools)
 CODEX_IMAGE=$(field codex image)
 CODEX_VERSION=$(field codex version)
-CODEX_DIGEST=$(field codex binaryDigest)
+CODEX_DIGESTS=$(python3 - "$ALLOWLIST" <<'EOF'
+import json, sys
+entry = next(e for e in json.load(open(sys.argv[1]))["engines"] if e["kind"] == "codex")
+print(entry["binaryDigest"], *(p["binaryDigest"] for p in entry.get("platforms", {}).values() if "binaryDigest" in p))
+EOF
+)
 LABELLED=$(docker image inspect "$CODEX_IMAGE" --format '{{ index .Config.Labels "io.pipeshub.engine.binary-digest" }}') \
     || { echo "missing $CODEX_IMAGE: build deployment/sandbox-images/codex/build.sh first" >&2; exit 1; }
-[ "$LABELLED" = "$CODEX_DIGEST" ] || { echo "$CODEX_IMAGE carries $LABELLED, the allowlist pins $CODEX_DIGEST" >&2; exit 1; }
+case " $CODEX_DIGESTS " in
+    *" ${LABELLED:-none} "*) ;;
+    *) echo "$CODEX_IMAGE carries ${LABELLED:-no digest}, the allowlist pins $CODEX_DIGESTS" >&2; exit 1 ;;
+esac
 docker image inspect "$TOOLS_IMAGE" >/dev/null \
     || { echo "missing $TOOLS_IMAGE: build deployment/sandbox-images/opencode/build.sh --variant tools first" >&2; exit 1; }
 
@@ -58,6 +66,6 @@ docker build --target "$TARGET" \
     --build-arg "TOOLS_IMAGE=$TOOLS_IMAGE" \
     --build-arg "CODEX_IMAGE=$CODEX_IMAGE" \
     --build-arg "CODEX_VERSION=$CODEX_VERSION" \
-    --build-arg "CODEX_SHA256=${CODEX_DIGEST#sha256:}" \
+    --build-arg "CODEX_SHA256=${LABELLED#sha256:}" \
     --label pipeshub.harness.owner=x-lead \
     -t "$TAG" "$CONTEXT"

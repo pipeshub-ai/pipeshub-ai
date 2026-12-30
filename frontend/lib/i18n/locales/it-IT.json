@@ -5367,6 +5367,16 @@
             "label": "Rispetta robots.txt",
             "help": "Salta le pagine che il sito chiede ai crawler di non visitare o indicizzare."
           }
+        },
+        "notion": {
+          "accessMode": {
+            "label": "Chi può vedere le pagine sincronizzate",
+            "help": "Membri del workspace Notion nella tua organizzazione: le persone la cui email corrisponde a un membro del workspace Notion possono cercare in ogni pagina che questo connettore può leggere. Gli ospiti di Notion non sono inclusi. Solo le persone che collegano il proprio account Notion: ognuno trova solo le pagine che condivide da quell'account, e chi non si è collegato non trova nulla. Dopo una modifica, i risultati di ricerca si aggiornano alla prossima sincronizzazione. Passando alle sole persone collegate, alcune pagine potrebbero non aprirsi più subito.",
+            "options": {
+              "workspace": "Membri del workspace Notion nella tua organizzazione",
+              "per_user": "Solo le persone che collegano il proprio account Notion"
+            }
+          }
         }
       },
       "fieldGroups": {
@@ -5388,7 +5398,12 @@
         "summaryOn": "{{label}} attivo",
         "summaryOff": "{{label}} disattivato",
         "summaryValue": "{{label}}: {{value}}",
-        "number": "{{value, number}}"
+        "number": "{{value, number}}",
+        "notion": {
+          "access": {
+            "title": "Accesso"
+          }
+        }
       },
       "presets": {
         "title": "Parti da",
@@ -5460,6 +5475,7 @@
           "content": "Lettura da {{source}} · {{found, number}} trovati · {{changed, number}} nuovi o modificati",
           "finishing": "Completamento: rimozione di ciò che {{source}} non contiene più",
           "units": "Lettura da {{source}} · {{unitName}}: {{done, number}} di {{total, number}} · {{found, number}} trovati",
+          "leftOut": "{{n, number}} esclusi dai filtri",
           "ofTotal": "Lettura da {{source}} · {{found, number}} di {{total, number}}",
           "throttled": "In pausa: {{source}} ha chiesto di rallentare · riprende circa {{time}}",
           "stalled": "Nessun avanzamento da {{n, number}} min. La fonte potrebbe essere lenta o irraggiungibile."
@@ -5764,7 +5780,8 @@
           "signInHint": "{{source}} elenca solo le pagine a cui hai accesso completo. Le sottopagine di una pagina scelta sono incluse, anche quelle nuove. Per aggiungere altre pagine in seguito, accedi di nuovo.",
           "signingIn": "In attesa di {{source}}…",
           "signInFailed": "L'accesso non è stato completato. Riprova.",
-          "popupBlocked": "Il browser ha bloccato la finestra di accesso. Consenti i pop-up per questo sito e riprova."
+          "popupBlocked": "Il browser ha bloccato la finestra di accesso. Consenti i pop-up per questo sito e riprova.",
+          "signInHintInApp": "{{source}} elenca solo le pagine a cui hai accesso completo. Vengono sincronizzate solo le pagine che scegli, con le relative sottopagine, comprese quelle aggiunte in seguito."
         },
         "admin": {
           "title": "Utenti connessi",
@@ -5816,10 +5833,10 @@
           "needReconnect_other": "{{count}} devono riconnettersi",
           "needReconnect_many": "{{count}} devono riconnettersi",
           "search": "Cerca persone per nome o email",
-          "inviteEveryoneHint": "Tutti quelli che non si sono ancora connessi",
           "inviteEveryone": "Invita tutti ({{count}})",
           "noMatches": "Nessuno corrisponde a “{{q}}”",
-          "nobody": "Ancora nessuno da mostrare. Le persone appaiono dopo la prossima sincronizzazione."
+          "nobody": "Ancora nessuno da mostrare. Le persone appaiono dopo la prossima sincronizzazione.",
+          "peopleList": "Persone che possono collegarsi"
         },
         "link": {
           "title": "Collega il tuo account {{source}}",
@@ -5841,7 +5858,21 @@
           "rateLimited": "Troppi tentativi, riprova tra un minuto.",
           "cancelled": "Hai annullato l'accesso.",
           "signInFailed": "L'accesso non è stato completato. Riprova."
-        }
+        },
+        "mine": {
+          "title": "Connettori che richiedono il tuo account",
+          "description": "Collega il tuo account per vedere in ricerca e chat ciò che puoi aprire lì.",
+          "loadError": "Non è stato possibile caricare i connettori che richiedono il tuo account."
+        },
+        "disconnect": "Scollega",
+        "disconnectWho": "Scollega il tuo account da {{name}}",
+        "disconnectDialog": {
+          "title": "Scollegare il tuo account da {{name}}?",
+          "message": "Non vedrai più i risultati di questo connettore finché non ti ricolleghi.",
+          "pickAgain": "Per ricollegarti, accedi a {{source}} e scegli di nuovo le tue pagine.",
+          "confirming": "Scollegamento…"
+        },
+        "disconnected": "Scollegato da {{name}}"
       },
       "indexPriorityNotice": "Dai priorità all'indicizzazione di questo connettore",
       "indexPriorityNoticeEnterprise": "La priorità di indicizzazione fa parte della Enterprise Edition."
