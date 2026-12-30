@@ -172,6 +172,23 @@ def _connector_ids(context: EntityAccessContext, query: RecordQuery) -> list[str
     return sorted(connectors)
 
 
+def _without_apps(query: RecordQuery, context: EntityAccessContext) -> tuple[RecordQuery, set[str] | None]:
+    """``query`` without the container conditions that name whole apps of the asker, and the apps that meet them all (None without
+    one). A record names its group, never its app, and an upload into a knowledge base names no group: asked of the store, such
+    a condition matched nothing. The apps narrow the connectors read instead."""
+    kept: list[Condition] = []
+    apps: set[str] | None = None
+    for cond in query.where:
+        named = set(cond.in_ or ()) if isinstance(cond, FieldCondition) and cond.field == "container" else set()
+        if not named & context.app_ids:
+            kept.append(cond)
+        elif named <= context.app_ids:
+            apps = named if apps is None else apps & named
+        else:
+            raise QueryNotRunnable(policy.SOURCES_AMONG_CONTAINERS)
+    return (query if apps is None else query.model_copy(update={"where": kept})), apps
+
+
 def _attribute_connectors(query: RecordQuery, binding: attr.AttributeBinding | None) -> set[str] | None:
     """The connectors a top-level attribute condition that must hold leaves: only records of the key's connector can
     hold its value. None when no such condition narrows (none, ``missing``, or a key every source carries)."""
@@ -229,8 +246,10 @@ async def run_record_query(
     request's policy: without it a row carries no person or organisation."""
     qid = correlation_id or uuid.uuid4().hex[:12]
     query.anchor_time(anchor or TimeAnchor.current())
+    query, apps_read = _without_apps(query, context)
     connector_ids = _connector_ids(context, query)
-    apps_read = None if apps is None else set(apps)
+    if apps is not None:
+        apps_read = set(apps) if apps_read is None else apps_read & set(apps)
     if apps_read is not None:
         connector_ids = [c for c in connector_ids if c in apps_read]
     if (holding := _attribute_connectors(query, attributes)) is not None:

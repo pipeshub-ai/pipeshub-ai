@@ -35,7 +35,7 @@ graph providers, or the `find_records` agent tool.
 | --- | --- | --- | --- |
 | `source` | value | all | `Record.connectorName` |
 | `record_type` | value | all | `Record.recordType` |
-| `container` | id | all | `Record.recordGroupId` (descendants included) |
+| `container` | id | all | `Record.recordGroupId` (descendants included), or a whole source (below) |
 | `created` | date | all | `Record.sourceCreatedAtTimestamp` (ms) |
 | `updated` | date | all | `Record.sourceLastModifiedTimestamp` (ms) |
 | `status` | value (`Status`) | ticket | `Ticket.status` |
@@ -378,9 +378,17 @@ zero would be called exact, so a value that has not the form of an id (a
 UUID) is refused before any read, with where to look the id up. The form
 alone decides: a name that exists and one that does not get the same words.
 The id of a container in `inside` or `parent`, which walk down from records,
-is refused with the condition to use only when it is one the asker can reach
-(`EntityAccessContext.record_group_ids`, a collection of theirs) or one this
-turn showed them; any other id reads as one that names nothing.
+is refused with the conditions to use only when it is one the asker can reach
+(`EntityAccessContext.record_group_ids`, `app_ids`) or one this turn showed
+them; any other id reads as one that names nothing.
+
+**A whole source as `container`.** A record names the group it is in, never
+its source, and a file uploaded into a knowledge base names no group. So a
+`container` condition whose ids are all sources of the asker (`app_ids`)
+never reaches the store: the engine narrows the connectors it reads to them
+(`engine._without_apps`). Sources and containers inside one in the same
+condition are refused, since the source's records would be missing from an
+exact count.
 
 **A person by name** is resolved by the tool before the engine runs, as
 `find_records_by_person` resolves one (`people.match_people`): `me` is the

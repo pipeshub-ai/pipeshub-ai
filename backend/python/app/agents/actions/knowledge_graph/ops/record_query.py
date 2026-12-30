@@ -51,7 +51,6 @@ from app.agents.actions.knowledge_graph.ops.scope import search_scope
 from app.agents.actions.knowledge_graph.views import CITE_NOTE
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.agents.agent_loop.protocol.run_usage import llm_usage_reporter
-from app.config.constants.arangodb import Connectors
 from app.exceptions.fastapi_responses import Status
 from app.models.work_state import StateCategory
 from app.modules.agents.privacy.ledger import note_shown, note_unnamed
@@ -121,6 +120,7 @@ from app.modules.retrieval.record_query.policy import (
     OPEN_LEFT_OUT,
     RECORDS_TAKE_IDS,
     ROLE_NOT_WRITTEN,
+    SOURCE_NOT_A_RECORD,
     STOPPED_BEFORE_ANY_MSG,
     TOP_GROUPS_CAPPED,
     WORDS_ONLY_RANKING,
@@ -376,8 +376,9 @@ def _container_for_record(state: ChatState, context: EntityAccessContext, condit
     shown = state.get(RECORD_SCOPED_ENTITY_CACHE_KEY) or {}
     for name, ids in map(_record_ids, conditions):
         for i in ids if name in ("inside", "parent") else ():
-            if (i in context.record_group_ids or shown.get(i) == RECORD_GROUP_ENTITY_TYPE
-                    or context.app_types.get(i) == Connectors.KNOWLEDGE_BASE.value):
+            if i in context.app_ids:
+                return SOURCE_NOT_A_RECORD.format(id=i, condition=name)
+            if i in context.record_group_ids or shown.get(i) == RECORD_GROUP_ENTITY_TYPE:
                 return CONTAINER_NOT_A_RECORD.format(id=i, condition=name)
     return None
 
@@ -845,7 +846,8 @@ async def _open_left_out(
     others = query.model_copy(update={
         "where": [FieldCondition.model_validate({"field": STATE_CATEGORY, "in": _states_left_out(c)}) if c is asked else c
                   for c in query.where],
-        "group_by": GroupBy(field=STATE_CATEGORY), "aggregate": Aggregate(), "limit": 0, "describe": [], "text": None,
+        "group_by": GroupBy(field=STATE_CATEGORY), "top": len(_NOT_DONE), "aggregate": Aggregate(), "limit": 0, "describe": [],
+        "text": None,
     })
     try:
         found = await run_record_query(

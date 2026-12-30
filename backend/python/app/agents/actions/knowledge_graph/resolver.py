@@ -449,6 +449,8 @@ class RecordResolver:
         searched_types: list[str] = []
 
         for strategy in strategies:
+            if is_url and strategy.connector_types and ref.connector_hint not in strategy.connector_types:
+                continue  # An address names its source: a ticket of another one may have the same key.
             connectors = self._resolve_connectors(strategy, effective_hint)
             if strategy.connector_types is not None and not connectors:
                 # Typed strategy but no matching connectors in catalog — skip
@@ -584,12 +586,12 @@ class RecordResolver:
     async def _typed(self, rec: Record) -> Record:
         """Swap a base ``Record`` for its typed subclass when it has one.
 
-        ``get_record_by_external_id`` returns a
-        base ``Record`` on both graph providers, so its ``to_llm_context()``
-        carries no type-specific fields: a pull request looked up by URL showed
-        no merge state, a ticket no status. ``get_record_by_id`` joins the type
-        document. Same id, so the caller's ACL gate is unchanged; on any miss
-        the base record is kept, as before.
+        ``get_record_by_external_id`` returns a base ``Record`` on every graph
+        provider, ``get_record_by_issue_key`` on most, so its
+        ``to_llm_context()`` carries no type-specific fields: a pull request
+        looked up by URL showed no merge state, a ticket no status.
+        ``get_record_by_id`` joins the type document. Same id, so the caller's
+        ACL gate is unchanged; on any miss the base record is kept, as before.
         """
         if type(rec) is not Record or not rec.id:
             return rec
@@ -622,7 +624,7 @@ class RecordResolver:
                 continue
             if workspace is not None and _workspace(_stored_address(rec)) != workspace:
                 continue
-            m = await self._match(rec, raw)
+            m = await self._match(await self._typed(rec), raw)
             if m and m.id:
                 matches.append(m)
         return matches

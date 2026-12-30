@@ -11,7 +11,7 @@ import uuid
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from functools import partial
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -35,6 +35,9 @@ from tests.unit.modules.retrieval.record_query_conformance.graph import (
     context,
 )
 
+if TYPE_CHECKING:
+    from app.services.graph_db.common.record_query_rows import RecordCandidates
+
 ASSIGNED = "ASSIGNED_TO"
 MEMBERS = {"ann": "Ann Lee", "bob": "Bob Ray"}
 
@@ -48,6 +51,13 @@ class Graph(WorkGraph):
     """The graph with the organisation's members beside its records, and what a ticket holds besides its state."""
 
     ticket: dict[str, dict[str, Any]] = dataclass_field(default_factory=dict)
+    # Record id -> the group it names; one in none is left out here.
+    groups: dict[str, str] = dataclass_field(default_factory=dict)
+
+    async def get_record_query_candidates(self, org_id: str, **kw: Any) -> RecordCandidates:  # noqa: ANN401
+        found = await super().get_record_query_candidates(org_id, **kw)
+        within = kw["pushdown"].get("containers", [])
+        return replace(found, keys=[k for k in found.keys if all(self.groups.get(k.id) in named for named in within)])
 
     def _row(self, node: Node, *, parents: bool) -> dict[str, Any]:
         row = super()._row(node, parents=parents)
@@ -147,6 +157,10 @@ class TestOpenIsMoreThanTheStateOpen:
     async def test_the_count_keeps_to_the_other_conditions(self, ask: Asker) -> None:
         text = await ask(self.tracker(), field("state_category", "open"), {"person": {"role": "assignee", "ids": ["bob"]}})
         assert policy.OPEN_LEFT_OUT.format(counts="1 in_progress, 1 not_started") in text.splitlines()
+
+    async def test_every_state_left_out_is_named_however_few_groups_the_question_asks_for(self, ask: Asker) -> None:
+        text = await ask(self.tracker(stored_open=5), field("state_category", "open"), group_by={"person_role": "assignee"}, top=1)
+        assert policy.OPEN_LEFT_OUT.format(counts="3 not_started, 2 in_progress") in text.splitlines()
 
     @pytest.mark.parametrize("states", [
         ("not_started", "in_progress", "open"), ("in_progress",), ("not_started",), ("done", "cancelled"),
@@ -267,14 +281,71 @@ class TestAContainersIdWhereARecordIsNeeded:
         remember_record_groups(state, [self.TEAM])
         await self.refused(Asker(monkeypatch, **state), "inside")
 
-    async def test_a_collection_does_too(self, ask: Asker) -> None:
-        ask.access.return_value = replace(context("tracker"), app_types={self.TEAM: "KB", "tracker": "JIRA"})
-        await self.refused(ask, "inside")
+    @pytest.mark.parametrize("name", ["inside", "parent"])
+    async def test_a_whole_source_is_counted_by_one_condition_alone(self, ask: Asker, name: str) -> None:
+        ask.access.return_value = context("tracker", self.TEAM)
+        said = await ask(TestANameWhereAnIdIsNeeded.project(), takes_ids(name, self.TEAM))
+        assert said == policy.SOURCE_NOT_A_RECORD.format(id=self.TEAM, condition=name) and "record_group" not in said
 
     async def test_one_the_asker_cannot_open_reads_as_an_id_that_names_nothing(self, ask: Asker) -> None:
         g = TestANameWhereAnIdIsNeeded.project()
         hidden, nothing = [await ask(g, takes_ids("inside", i)) for i in (self.TEAM, uid("nowhere"))]
         assert hidden.replace(self.TEAM, "ID") == nothing.replace(uid("nowhere"), "ID") and "container" not in hidden
+
+
+class TestAWholeSourceAsContainer:
+    """A record names its group and never its source, and a file of a knowledge base is in no group: asked of the store, a source as
+    container held "0 (exact)" records, and a listing and the refusal above sent the model there."""
+
+    KB, TRACKER, PROJECT = uid("kb"), uid("tracker"), uid("project")
+
+    @pytest.fixture(autouse=True)
+    def _two_sources(self, ask: Asker) -> None:
+        ask.access.return_value = replace(context(self.KB, self.TRACKER), record_group_ids=frozenset({self.PROJECT}))
+
+    @classmethod
+    def world(cls) -> Graph:
+        g = Graph()
+        for i in range(4):
+            g.add(Node(f"file-{i}", f"file {i}", record_type="FILE", connector_id=cls.KB, connector_name="KB", state=None), readable=i > 0)
+        for i in range(6):
+            g.add(Node(f"ticket-{i}", f"ticket {i}", connector_id=cls.TRACKER), readable=i > 0)
+        g.groups = {"ticket-0": cls.PROJECT, "ticket-1": cls.PROJECT, "ticket-2": cls.PROJECT}
+        return g
+
+    @staticmethod
+    def total(text: str) -> str:
+        return next(line for line in text.splitlines() if line.startswith("Total: "))
+
+    @pytest.mark.parametrize(("containers", "n"), [
+        ([[KB]], 3), ([[TRACKER]], 5), ([[KB, TRACKER]], 8), ([[PROJECT]], 2), ([[TRACKER], [PROJECT]], 2), ([[KB], [PROJECT]], 0), ([[KB], [TRACKER]], 0),
+    ])
+    async def test_it_counts_what_the_asker_can_open_there(self, ask: Asker, containers: list[list[str]], n: int) -> None:
+        where = [field("container", *ids) for ids in containers]
+        text = await ask(self.world(), *where)
+        assert self.total(text) == f"Total: {n} matching records you can open (exact)"
+        # Said back as it was asked.
+        assert f"Conditions as applied: {json.dumps(where, separators=(',', ':'))}" in text.splitlines()
+
+    async def test_the_condition_the_refusal_of_inside_names_gives_the_number(self, ask: Asker) -> None:
+        text = await ask(self.world(), takes_ids("inside", self.KB))
+        condition = json.loads(text[text.index("{"):text.index("}") + 1])
+        assert self.total(await ask(self.world(), condition)) == "Total: 3 matching records you can open (exact)"
+
+    async def test_a_source_the_caller_narrowed_to_holds_too(self, ask: Asker) -> None:
+        _, text = await ask.once(self.world(), where=[field("container", self.KB, self.TRACKER)], sources=[self.TRACKER])
+        assert self.total(text) == "Total: 5 matching records you can open (exact)"
+
+    @pytest.mark.parametrize("name", ["container", "inside", "parent"])
+    async def test_a_source_of_somebody_else_reads_as_an_id_that_names_nothing(self, ask: Asker, name: str) -> None:
+        g = self.world()
+        g.add(Node("theirs", "in a source the asker does not have", connector_id=uid("theirs")))
+        said = [(await ask(g, takes_ids(name, i))).replace(i, "ID") for i in (uid("theirs"), uid("nowhere"))]
+        assert said[0] == said[1] and self.total(said[0]) == "Total: 0 matching records you can open (exact)"
+
+    async def test_a_source_beside_a_project_is_refused_rather_than_left_out(self, ask: Asker) -> None:
+        for other in (self.PROJECT, uid("nowhere")):
+            assert await ask(self.world(), field("container", self.KB, other)) == policy.SOURCES_AMONG_CONTAINERS
 
 
 class TestARoleStillBeingChecked:

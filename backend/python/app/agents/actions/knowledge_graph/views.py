@@ -104,13 +104,13 @@ def not_the_whole_list(first: int | None, last: int | None, total: str) -> str:
 def _more_below(view: NavigationView) -> str:
     """Said at the total of a page of direct children when one of its records has children of its own: read as the size of
     the whole, "191" left out the 59 sub-tasks below them."""
-    if view.counts_all is None or not view.direct or not any(row.is_record and row.has_children for row in view.rows):
+    if view.count_call is None or not view.direct or not any(row.is_record and row.has_children for row in view.rows):
         return ""
     pag = view.pagination
     counted = pag is not None and pag.total > 0 and not view.rows_filtered
     listed = f"{'At least ' if pag.total_capped else ''}{pag.total} directly here" if counted else "Only what lies directly here"
     return f"{listed}; more lies below the rows with children: depth=2 lists it" + (
-        f", {view.counts_all} counts all" if view.counts_all else "") + "."
+        f"; to count, use {view.count_call}" if view.count_call else "") + "."
 
 
 def unnamed_sources_note(count: int) -> str:

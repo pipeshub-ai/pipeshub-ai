@@ -41,11 +41,11 @@ async def _listing(*, find_records: bool = True, parents: int = 3, **asked: Any)
     return text.splitlines()
 
 
-async def test_the_total_says_that_more_lies_below_and_what_counts_it_all() -> None:
+async def test_the_total_says_that_more_lies_below_and_what_counts_it() -> None:
     lines = await _listing()
     at = lines.index("Children 1-50 of 191:")
     # Above the heading: a listing is cut from its rows on, so the line stays with the total.
-    assert lines[at - 2:at] == [f"{WHOLE}, knowledgegraph__find_records with container counts all.", ""]
+    assert lines[at - 2:at] == [f"{WHOLE}; to count, use knowledgegraph__find_records with container (nested ones included).", ""]
     assert sum(BELOW in line for line in lines) == 1
 
 
@@ -67,7 +67,7 @@ async def test_people_are_listed_at_every_depth_so_nothing_is_said() -> None:
 def _page(**extra: Any) -> Any:  # noqa: ANN401
     rows = [_node_row(i) for i in range(20)]
     rows[0].has_children = True
-    return _view(rows, 0, 20, 191, direct=True, counts_all="", **extra)
+    return _view(rows, 0, 20, 191, direct=True, count_call="", **extra)
 
 
 def test_a_total_the_page_does_not_know_is_not_stated() -> None:
@@ -87,7 +87,7 @@ def test_projects_under_a_connector_are_not_counted_as_records() -> None:
 
 def test_where_nobody_asked_for_the_line_the_listing_is_as_it_was() -> None:
     page = _page()
-    page.counts_all = None
+    page.count_call = None
     assert BELOW not in render_navigation_view_with_ids(page, 1)[0]
 
 

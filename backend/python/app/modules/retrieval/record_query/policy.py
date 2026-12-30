@@ -66,9 +66,16 @@ CONTAINER_TAKES_IDS = ("container takes ids, not names: find the project, team, 
                        "and pass its entityId.")
 RECORDS_TAKE_IDS = ("{condition} takes record ids, not names, keys or links: find the record with lookup_record (a key or link) "
                     "or search_entities (a title) and pass its id.")
-# An id of a container the asker can open, or that this turn showed them, where a record's id is needed.
-CONTAINER_NOT_A_RECORD = ('{id} is a container (a project, team, space, channel or folder), not a record: use '
-                          '{{"field": "container", "in": ["{id}"]}} instead of {condition}.')
+# An id of a container the asker can open, or that this turn showed them, where a record's id is needed. Both ways are named: told
+# of ``container`` alone, a model gave a team the tickets of its sub-teams as its own.
+CONTAINER_NOT_A_RECORD = ('{id} is a container (a project, team, space, channel or folder), not a record: instead of {condition} use '
+                          '{{"entity": {{"type": "record_group", "id": "{id}"}}}} for what lies directly in it, or '
+                          '{{"field": "container", "in": ["{id}"]}} to count what lies in containers nested in it (sub-teams) as well.')
+# The same of a source of the asker's, which is no record group: only ``container`` counts it.
+SOURCE_NOT_A_RECORD = ('{id} is a whole source, not a record: use {{"field": "container", "in": ["{id}"]}} instead of {condition}.')
+# Counted as one condition, the records of the source would be missing from a number called exact.
+SOURCES_AMONG_CONTAINERS = ("container takes whole sources (a knowledge base, an app) or containers inside one, not both together: "
+                            "ask once for each.")
 
 # --- people in a role -----------------------------------------------------------------------------------------------
 
@@ -179,6 +186,8 @@ __all__ = [
     "RECORDS_TAKE_IDS",
     "ROLES_STILL_CHECKED",
     "ROLE_NOT_WRITTEN",
+    "SOURCES_AMONG_CONTAINERS",
+    "SOURCE_NOT_A_RECORD",
     "STALE_MEMBERSHIP",
     "STOPPED_BEFORE_ANY_MSG",
     "TOP_GROUPS_CAPPED",
