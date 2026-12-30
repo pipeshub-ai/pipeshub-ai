@@ -1,0 +1,248 @@
+"""A language that starts to parse re-indexes the repos holding its files as text, per connector's record typing (CG32 S1).
+
+GitHub and GitLab file every repository file as CODE_FILE; the Local Repository connector (and the folder walk it runs)
+files a source file it has no parser for as FILE, in the folder's own group. The records here are built the way each
+connector builds them, so a field-name or typing drift fails here.
+"""
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from app.config.constants.arangodb import Connectors, MimeTypes
+from app.connectors.sources.local_folder import scan
+from app.connectors.sources.local_folder.connector import FolderConnector
+from app.connectors.sources.local_repo.connector import LocalRepoConnector
+from app.migrations import code_graph_backfill
+from app.migrations.code_graph_backfill import find_stale_repos, run_code_graph_backfill
+from app.models.entities import CodeFileRecord, FileRecord
+from app.modules.code_graph import version
+from app.modules.code_graph.version import PARSER_VERSION
+from app.modules.parsers.code_parser.lang_config import (
+    config_for_language,
+    detect_language,
+)
+from tests.support.config_double import bridge_cas
+
+pytestmark = pytest.mark.asyncio
+
+_NEW = "2099.01.01"
+# What S2 adds, stood in here: a config claiming the extensions, and the language's own version moved.
+_NEW_LANGUAGES = {"sql": frozenset({"sql"}), "bash": frozenset({"sh", "bash"})}
+
+
+@pytest.fixture(autouse=True)
+def _backfill_on(monkeypatch) -> None:
+    monkeypatch.setenv("CODE_GRAPH_BACKFILL", "true")
+
+
+@pytest.fixture
+def new_languages(monkeypatch) -> None:
+    for language in _NEW_LANGUAGES:
+        monkeypatch.setitem(version.LANGUAGE_PARSER_VERSIONS, language, _NEW)
+    monkeypatch.setattr(code_graph_backfill, "config_for_language", lambda language: (
+        SimpleNamespace(extensions=_NEW_LANGUAGES[language]) if language in _NEW_LANGUAGES
+        else config_for_language(language)))
+
+
+class _Store:
+    """Records and blocks, filtered by equality as every store filters them; records paged by key."""
+
+    def __init__(self, records: list[dict], blocks: list[dict]) -> None:
+        self.records, self.blocks, self.queries = records, blocks, []
+        self.fail_on: dict | None = None
+
+    async def get_documents_paginated(self, *, collection, limit, sort_field, after_key, raise_on_error, filters,
+                                      return_fields) -> list[dict]:
+        assert collection == "records" and sort_field == "_key" and raise_on_error
+        self.queries.append(filters)
+        if self.fail_on is not None and self.fail_on.items() <= filters.items():
+            raise RuntimeError("store down")
+        rows = sorted((r for r in self.records if all(r.get(k) == v for k, v in filters.items())),
+                      key=lambda r: r["_key"])
+        rows = [r for r in rows if after_key is None or r["_key"] > after_key][:limit]
+        return [{k: r.get(k) for k in return_fields} for r in rows]
+
+    async def count_nodes_by_filters(self, collection, filters) -> int:
+        assert collection == "blocks"
+        return sum(all(b.get(k) == v for k, v in filters.items()) for b in self.blocks)
+
+
+def _stored(record, group: str, status: str = "COMPLETED") -> dict:
+    """The record row the data processor writes: its group resolved from the connector's external group."""
+    return {**record.to_arango_base_record(), "recordGroupId": group, "indexingStatus": status}
+
+
+def _repo_file(name: str, group: str, connector: str) -> dict:
+    """A GitHub or GitLab repository file: always CODE_FILE, ``language`` from the name (github_teams/repos.py,
+    gitlab/repos.py)."""
+    return _stored(CodeFileRecord(
+        id=f"{connector}:{group}:{name}", org_id="org", record_name=name.rsplit("/", 1)[-1],
+        record_type="CODE_FILE", external_record_id=f"{group}/{name}", version=0, origin="CONNECTOR",
+        connector_name=connector, connector_id=f"c-{connector}", external_record_group_id=group, file_path=name,
+        extension=name.rsplit(".", 1)[-1], language=detect_language(name)), group)
+
+
+def _attachment(name: str, group: str, connector: str) -> dict:
+    """A FILE record of a connector that files repository code as CODE_FILE: an issue attachment, a drive file."""
+    return _stored(FileRecord(
+        id=f"{connector}:{group}:{name}", org_id="org", record_name=name, record_type="FILE",
+        external_record_id=f"{group}/att/{name}", version=0, origin="CONNECTOR", connector_name=connector,
+        connector_id=f"c-{connector}", external_record_group_id=group, is_file=True,
+        extension=name.rsplit(".", 1)[-1]), group)
+
+
+def _walked(cls: type, rels: list[str], repos: tuple[str, ...] = ()) -> list[dict]:
+    """Records as the folder walk makes them (`FolderConnector._file_record`), stored in their own group."""
+    c = cls.__new__(cls)
+    c.data_entities_processor = SimpleNamespace(org_id="org")
+    c.connector_id, c.connector_name, c.web_base, c._repos = "c-local", cls.CONNECTOR, "", repos
+    # The path rule only: the Local Repository's own rule reads the file's head from disk.
+    c._may_index_code = lambda entry, name: FolderConnector._may_index_code(c, entry, name)
+    out = []
+    for rel in rels:
+        rec = c._file_record(scan.Entry(rel, 10, 0), "sha", False)
+        out.append({**_stored(rec, rec.external_record_group_id), "_key": rel})
+    return out
+
+
+def _blocks(group: str, language: str, n: int = 2) -> list[dict]:
+    own = version.parser_version_for(language)
+    return [{"orgId": "org", "recordGroupId": group, "language": language, "parserVersion": own}] * n
+
+
+async def _stale(store: _Store, **kwargs) -> list[str]:
+    return [s.record_group_id for s in await find_stale_repos(store, "org", **kwargs)]
+
+
+@pytest.mark.parametrize("connector", [Connectors.GITHUB.value, Connectors.GITHUB_TEAMS.value,
+                                       Connectors.GITLAB.value, Connectors.GITLAB_PERSONAL.value])
+async def test_github_and_gitlab_select_a_repo_whose_new_language_files_were_read_as_text(new_languages,
+                                                                                          connector) -> None:
+    records = [
+        _repo_file("app/main.py", "texty", connector), _repo_file("db/schema.sql", "texty", connector),
+        _repo_file("app/main.py", "converted", connector), _repo_file("db/schema.sql", "converted", connector),
+        _repo_file("app/main.py", "plain", connector), _repo_file("docs/notes.txt", "plain", connector),
+        # A .sql attachment is no repository code, even in a repo's group.
+        _repo_file("app/main.py", "attached", connector), _attachment("dump.sql", "attached", connector),
+    ]
+    assert {r["recordType"] for r in records[:6]} == {"CODE_FILE"}
+    blocks = [*_blocks("texty", "python"), *_blocks("converted", "python"), *_blocks("converted", "sql"),
+              *_blocks("plain", "python"), *_blocks("attached", "python")]
+    store = _Store(records, blocks)
+    assert await _stale(store) == ["texty"]
+    assert [q for q in store.queries if q["recordType"] == "FILE"] == [
+        {"orgId": "org", "indexingStatus": "COMPLETED", "recordType": "FILE", "connectorName": "LOCAL REPOSITORY"}]
+
+
+async def test_the_local_repository_files_text_as_file_records_and_they_are_selected(new_languages) -> None:
+    records = _walked(LocalRepoConnector, ["app/main.py", "db/schema.sql", "README.md"])
+    assert [(r["recordName"], r["recordType"], r["recordGroupId"]) for r in records] == [
+        ("main.py", "CODE_FILE", "folder:c-local"), ("schema.sql", "FILE", "folder:c-local"),
+        ("README.md", "FILE", "folder:c-local")]
+    store = _Store(records, _blocks("folder:c-local", "python"))
+    assert await _stale(store) == ["folder:c-local"]
+    store.blocks += _blocks("folder:c-local", "sql")
+    assert await _stale(store) == [], "converted: the next start asks nothing"
+
+
+async def test_a_repo_with_files_of_two_new_languages_is_listed_once_until_both_converted(new_languages) -> None:
+    store = _Store(_walked(LocalRepoConnector, ["main.py", "db/INIT.SQL", "run.sh"]), _blocks("folder:c-local", "python"))
+    assert await _stale(store) == ["folder:c-local"]
+    store.blocks += _blocks("folder:c-local", "bash")
+    assert await _stale(store) == ["folder:c-local"], "its SQL file (an upper-case name) is still text"
+    store.blocks += _blocks("folder:c-local", "sql")
+    assert await _stale(store) == []
+
+
+async def test_the_local_folder_files_a_repos_text_in_the_folders_group(new_languages) -> None:
+    """A git repository inside the folder: its code is filed under the repository's group, its text files under the
+    folder's, and their blocks land in the record's own group, so that is the group selected and re-indexed."""
+    records = _walked(FolderConnector, ["app/main.py", "app/run.sh", "app/README.md"], repos=("app",))
+    assert [(r["recordType"], r["recordGroupId"]) for r in records] == [
+        ("CODE_FILE", "folder:c-local:app-code-repository"), ("FILE", "folder:c-local"), ("FILE", "folder:c-local")]
+    store = _Store(records, _blocks("folder:c-local:app-code-repository", "python"))
+    assert await _stale(store) == ["folder:c-local"]
+    assert await _stale(store, include_unbuilt=False) == ["folder:c-local"], "a language bump's own run selects it"
+
+
+async def test_documents_folders_and_unindexed_files_select_nothing(new_languages) -> None:
+    records = _walked(LocalRepoConnector, ["app/main.py", "README.md", "notes.txt"])
+    folder = {**records[1], "_key": "db.sql", "recordName": "db.sql", "mimeType": MimeTypes.FOLDER.value}
+    off = {**_walked(LocalRepoConnector, ["db/schema.sql"])[0], "indexingStatus": "AUTO_INDEX_OFF"}
+    store = _Store([*records, folder, off], _blocks("folder:c-local", "python"))
+    assert await _stale(store) == []
+
+
+@pytest.mark.parametrize("connector", [Connectors.LOCAL_FS.value, Connectors.DROPBOX.value,
+                                       Connectors.GOOGLE_DRIVE.value])
+async def test_a_file_connector_that_is_no_repository_is_never_selected(new_languages, connector) -> None:
+    store = _Store([_attachment("schema.sql", "drive", connector), _attachment("run.sh", "drive", connector)], [])
+    assert await _stale(store) == []
+
+
+async def test_only_a_language_whose_own_version_moved_selects(monkeypatch) -> None:
+    """Without the bump the files stay text (nothing parses them): no repo is asked. With another language bumped,
+    only that language's extensions count."""
+    records = [_repo_file("app/main.py", "repo", "GITHUB"), _repo_file("db/schema.sql", "repo", "GITHUB"),
+               *_walked(LocalRepoConnector, ["main.py", "run.sh"])]
+    blocks = [*_blocks("repo", "python"), *_blocks("folder:c-local", "python")]
+    assert await _stale(_Store(records, blocks)) == []
+    monkeypatch.setitem(version.LANGUAGE_PARSER_VERSIONS, "lua", _NEW)
+    assert await _stale(_Store(records, blocks)) == []
+    monkeypatch.setitem(version.LANGUAGE_PARSER_VERSIONS, "lua", "2001.01.01")
+    monkeypatch.setitem(version.LANGUAGE_PARSER_VERSIONS, "bash", PARSER_VERSION)
+    monkeypatch.setattr(code_graph_backfill, "config_for_language", lambda language: (
+        SimpleNamespace(extensions=_NEW_LANGUAGES[language]) if language in _NEW_LANGUAGES
+        else config_for_language(language)))
+    assert await _stale(_Store(records, blocks)) == [], "a version equal to the global one is not a move"
+    monkeypatch.setitem(version.LANGUAGE_PARSER_VERSIONS, "bash", _NEW)
+    assert await _stale(_Store(records, blocks)) == ["folder:c-local"], "bash moved; sql did not"
+
+
+async def test_a_repo_already_stale_is_listed_once(new_languages) -> None:
+    records = [_repo_file("main.py", "repo", "GITHUB"), _repo_file("schema.sql", "repo", "GITHUB")]
+    stale = await find_stale_repos(_Store(records, [{"orgId": "org", "recordGroupId": "repo", "language": "python",
+                                                     "parserVersion": "2000.1.1"}]), "org")
+    assert [(s.record_group_id, s.blocks, s.current_blocks) for s in stale] == [("repo", 1, 0)]
+
+
+async def test_a_store_error_reading_file_records_propagates(new_languages) -> None:
+    """An outage is not an absence: the run must not finish and set its flag as if no repo held text files."""
+    store = _Store(_walked(LocalRepoConnector, ["main.py", "schema.sql"]), [])
+    store.fail_on = {"recordType": "FILE"}
+    with pytest.raises(RuntimeError):
+        await find_stale_repos(store, "org")
+
+
+async def test_file_records_are_paged_past_the_first_page(new_languages, monkeypatch) -> None:
+    monkeypatch.setattr(code_graph_backfill, "_PAGE", 2)
+    records = _walked(LocalRepoConnector, ["a.md", "b.md", "c.md", "d.md", "z.sql"])
+    assert await _stale(_Store(records, [])) == ["folder:c-local"]
+
+
+def _run_doubles() -> tuple[MagicMock, MagicMock]:
+    kafka = MagicMock()
+    kafka.publish_event = AsyncMock()
+    config = MagicMock()
+    config.get_config = AsyncMock(return_value=None)
+    config.set_config = AsyncMock(return_value=True)
+    bridge_cas(config)
+    return kafka, config
+
+
+async def test_the_switch_decides_whether_text_repos_are_reindexed(new_languages, monkeypatch) -> None:
+    store = _Store(_walked(LocalRepoConnector, ["main.py", "schema.sql"]), _blocks("folder:c-local", "python"))
+    store.get_all_orgs = AsyncMock(return_value=[{"_key": "org"}])
+    kafka, config = _run_doubles()
+    assert await run_code_graph_backfill(config, store, kafka, MagicMock(), pause_seconds=0) == 1
+    topic, event = kafka.publish_event.await_args.args
+    assert event["eventType"] == "localrepository.reindex"
+    assert event["payload"]["recordGroupId"] == "folder:c-local" and event["payload"]["depth"] == -1
+
+    monkeypatch.delenv("CODE_GRAPH_BACKFILL")
+    kafka, config = _run_doubles()
+    store.queries.clear()
+    assert await run_code_graph_backfill(config, store, kafka, MagicMock(), pause_seconds=0) == 0
+    kafka.publish_event.assert_not_awaited()
+    assert store.queries == []

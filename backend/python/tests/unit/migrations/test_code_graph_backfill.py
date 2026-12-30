@@ -48,8 +48,11 @@ async def test_a_repo_without_blocks_or_with_old_blocks_is_stale() -> None:
     )
     stale = await find_stale_repos(graph, "org")
     assert [s.record_group_id for s in stale] == ["mixed", "never", "old"]
-    query = graph.get_documents_paginated.await_args.kwargs
-    assert query["filters"] == {"orgId": "org", "recordType": "CODE_FILE", "indexingStatus": "COMPLETED"}
+    code_query, file_query = (c.kwargs["filters"] for c in graph.get_documents_paginated.await_args_list)
+    assert code_query == {"orgId": "org", "recordType": "CODE_FILE", "indexingStatus": "COMPLETED"}
+    # The Local Repository files text as FILE: read for a bumped language's newly parsed files (CG32).
+    assert file_query == {"orgId": "org", "recordType": "FILE", "connectorName": "LOCAL REPOSITORY",
+                          "indexingStatus": "COMPLETED"}
 
 
 async def test_each_stale_repo_is_asked_to_reindex_once_per_version() -> None:
@@ -218,7 +221,7 @@ async def test_each_org_is_read_and_asked_under_that_org() -> None:
 async def test_a_failed_org_leaves_the_flag_unset() -> None:
     graph = _graph([_record("r1", "never")], {})
     graph.get_all_orgs = AsyncMock(return_value=[{"_key": "org"}, {"_key": "org-2"}])
-    graph.get_documents_paginated = AsyncMock(side_effect=[[_record("r1", "never")], RuntimeError("down")])
+    graph.get_documents_paginated = AsyncMock(side_effect=[[_record("r1", "never")], [], RuntimeError("down")])
     kafka = MagicMock()
     kafka.publish_event = AsyncMock()
     config = MagicMock()

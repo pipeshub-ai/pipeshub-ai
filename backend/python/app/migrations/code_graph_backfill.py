@@ -20,13 +20,25 @@ the event this module sends, or the connector reindex with statusFilters
 ["COMPLETED"] (without filters it re-indexes FAILED records only). Each code
 file re-indexed is projected to blocks before it is marked COMPLETED, and the
 edge build requested once the repo drains writes the edges.
+
+A language that starts to parse (or whose own version is bumped) also selects
+the repos holding its files that have no block of it yet: those files were
+indexed as text. GitHub and GitLab file every repository file as CODE_FILE;
+the Local Repository connector files source it has no parser for as FILE, so
+its FILE records are read too (`_FILE_TYPED_REPO_CONNECTORS`).
 """
 from __future__ import annotations
 
 import asyncio
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from app.config.constants.arangodb import CollectionNames, ProgressStatus, RecordTypes
+from app.config.constants.arangodb import (
+    CollectionNames,
+    Connectors,
+    MimeTypes,
+    ProgressStatus,
+    RecordTypes,
+)
 from app.connectors.services.reindex_events import build_reindex_event
 from app.core.org_jobs import for_each_org
 from app.modules.code_graph import enabled as code_graph_switch
@@ -35,6 +47,7 @@ from app.modules.code_graph.version import (
     PARSER_VERSION,
     parse_version,
 )
+from app.modules.parsers.code_parser.lang_config import config_for_language
 from app.utils.env_utils import env_bool
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -49,6 +62,9 @@ __all__ = ["MIGRATION_FLAG_PREFIX", "StaleRepo", "backfill_version", "find_stale
 MIGRATION_FLAG_PREFIX = "/migrations/code_graph_backfill/"
 _PAGE = 2000
 _PAUSE_SECONDS = 3.0
+# Connectors that file a repository's text files as FILE records (local_folder/connector.py `_file_record`, which the
+# Local Repository connector runs). A FILE record of any other connector is an attachment or a drive file, not repo code.
+_FILE_TYPED_REPO_CONNECTORS = (Connectors.LOCAL_REPO.value,)
 
 
 class StaleRepo(NamedTuple):
@@ -66,6 +82,16 @@ def _bumped_languages() -> list[tuple[str, str]]:
                   if parse_version(own) > parse_version(PARSER_VERSION))
 
 
+def _text_to_code_extensions() -> dict[str, frozenset[str]]:
+    """Each bumped language's extensions: a file of one may have been indexed as text before the language parsed."""
+    return {language: cfg.extensions for language, _ in _bumped_languages() if (cfg := config_for_language(language))}
+
+
+def _extension(name: object) -> str | None:
+    base = name.rsplit("/", 1)[-1] if isinstance(name, str) else ""
+    return base.rsplit(".", 1)[-1].lower() if "." in base else None
+
+
 def backfill_version() -> str:
     """What the completion flag is for: a new language bump runs the backfill again; none keeps the old key."""
     return PARSER_VERSION + "".join(f"+{language}.{own}" for language, own in _bumped_languages())
@@ -74,47 +100,79 @@ def backfill_version() -> str:
 async def find_stale_repos(graph_provider: IGraphDBProvider, org_id: str, *,
                            include_unbuilt: bool = True) -> list[StaleRepo]:
     """The org's repos with an indexed code file and no blocks (unless *include_unbuilt* is False), or blocks of
-    another version."""
+    another version, or a file of a bumped language and no block of it (the file was read as text)."""
+    text_exts = _text_to_code_extensions()
+    wanted = frozenset().union(*text_exts.values())
     groups: dict[str, tuple[str, str, str]] = {}
-    after: str | None = None
-    while True:
-        page = await graph_provider.get_documents_paginated(
-            collection=CollectionNames.RECORDS.value, limit=_PAGE, sort_field="_key",
-            after_key=after, raise_on_error=True,
-            filters={"orgId": org_id, "recordType": RecordTypes.CODE_FILE.value,
-                     "indexingStatus": ProgressStatus.COMPLETED.value},
-            return_fields=["_key", "orgId", "connectorId", "connectorName", "recordGroupId"],
-        )
-        for row in page or []:
-            group = row.get("recordGroupId")
-            if group and group not in groups and row.get("orgId") and row.get("connectorId"):
-                groups[group] = (row["orgId"], row["connectorId"], row.get("connectorName") or "")
-        if not page or len(page) < _PAGE:
-            break
-        after = page[-1].get("_key")
+    code_groups: set[str] = set()
+    group_exts: dict[str, set[str]] = {}
+
+    async def collect(filters: dict[str, Any], *, code: bool) -> None:
+        after: str | None = None
+        while True:
+            page = await graph_provider.get_documents_paginated(
+                collection=CollectionNames.RECORDS.value, limit=_PAGE, sort_field="_key",
+                after_key=after, raise_on_error=True, filters=filters,
+                return_fields=["_key", "orgId", "connectorId", "connectorName", "recordGroupId", "recordName",
+                               "mimeType"],
+            )
+            for row in page or []:
+                group = row.get("recordGroupId")
+                if not (group and row.get("orgId") and row.get("connectorId")):
+                    continue
+                # Extension from the name, as the dispatch reads one (`file_types.code_extension`): the record
+                # collection holds no `extension` (that is on files/codeFiles).
+                ext = _extension(row.get("recordName"))
+                if not code and (ext not in wanted or row.get("mimeType") == MimeTypes.FOLDER.value):
+                    continue
+                groups.setdefault(group, (row["orgId"], row["connectorId"], row.get("connectorName") or ""))
+                if code:
+                    code_groups.add(group)
+                if ext in wanted:
+                    group_exts.setdefault(group, set()).add(ext)
+            if not page or len(page) < _PAGE:
+                break
+            after = page[-1].get("_key")
+
+    completed = {"orgId": org_id, "indexingStatus": ProgressStatus.COMPLETED.value}
+    await collect({**completed, "recordType": RecordTypes.CODE_FILE.value}, code=True)
+    if wanted:
+        for connector in _FILE_TYPED_REPO_CONNECTORS:
+            await collect({**completed, "recordType": RecordTypes.FILE.value, "connectorName": connector}, code=False)
 
     stale: list[StaleRepo] = []
     for group, (group_org, connector_id, connector_name) in sorted(groups.items()):
         scope = {"orgId": group_org, "recordGroupId": group}
-        # A bumped language's blocks are current at its own version only, so a bump leaves other languages' repos alone.
-        # The counts run in this order because indexing may re-stamp a block (PARSER_VERSION -> its language's) between
-        # them: a moving block then counts as current at most once. `blocks` is counted before and after, and the
-        # larger count is compared: a block added or deleted meanwhile can only make the repo look stale (asked again,
-        # harmless), never hide a stale block.
-        blocks_before = await graph_provider.count_nodes_by_filters(CollectionNames.BLOCKS.value, scope)
-        current = 0
-        for language, own in _bumped_languages():
-            lang_scope = {**scope, "language": language}
-            current -= await graph_provider.count_nodes_by_filters(
-                CollectionNames.BLOCKS.value, {**lang_scope, "parserVersion": PARSER_VERSION})
+        blocks = current = 0
+        if group in code_groups:
+            # A bumped language's blocks are current at its own version only, so a bump leaves other languages' repos
+            # alone. The counts run in this order because indexing may re-stamp a block (PARSER_VERSION -> its
+            # language's) between them: a moving block then counts as current at most once. `blocks` is counted before
+            # and after, and the larger count is compared: a block added or deleted meanwhile can only make the repo
+            # look stale (asked again, harmless), never hide a stale block.
+            blocks_before = await graph_provider.count_nodes_by_filters(CollectionNames.BLOCKS.value, scope)
+            for language, own in _bumped_languages():
+                lang_scope = {**scope, "language": language}
+                current -= await graph_provider.count_nodes_by_filters(
+                    CollectionNames.BLOCKS.value, {**lang_scope, "parserVersion": PARSER_VERSION})
+                current += await graph_provider.count_nodes_by_filters(
+                    CollectionNames.BLOCKS.value, {**lang_scope, "parserVersion": own})
             current += await graph_provider.count_nodes_by_filters(
-                CollectionNames.BLOCKS.value, {**lang_scope, "parserVersion": own})
-        current += await graph_provider.count_nodes_by_filters(
-            CollectionNames.BLOCKS.value, {**scope, "parserVersion": PARSER_VERSION},
-        )
-        blocks = max(blocks_before, await graph_provider.count_nodes_by_filters(CollectionNames.BLOCKS.value, scope))
-        if (blocks == 0 and include_unbuilt) or current < blocks:
-            stale.append(StaleRepo(group_org, connector_id, connector_name, group, blocks, current))
+                CollectionNames.BLOCKS.value, {**scope, "parserVersion": PARSER_VERSION},
+            )
+            blocks = max(blocks_before,
+                         await graph_provider.count_nodes_by_filters(CollectionNames.BLOCKS.value, scope))
+            if (blocks == 0 and include_unbuilt) or current < blocks:
+                stale.append(StaleRepo(group_org, connector_id, connector_name, group, blocks, current))
+                continue
+        # Text to code. shortcut: one block of the language marks the whole repo converted, so a repo where some of
+        # its files changed (and parsed) before this ran keeps its other text files until they change; a per-record
+        # check would close that, at one count per file.
+        for language, extensions in sorted(text_exts.items()):
+            if extensions & group_exts.get(group, set()) and not await graph_provider.count_nodes_by_filters(
+                    CollectionNames.BLOCKS.value, {**scope, "language": language}):
+                stale.append(StaleRepo(group_org, connector_id, connector_name, group, blocks, current))
+                break
     return stale
 
 
