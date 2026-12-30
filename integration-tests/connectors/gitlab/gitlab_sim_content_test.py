@@ -102,9 +102,9 @@ class TestGitLabSimContent:
         assert succeeded(await w.start(base_instance()))
         record = await w.record_for("/acme/widgets/-/blob/HEAD/src/app.py")
         w.ops({"op": "commit", "project": "widgets", "files": {"src/app.py": "print('after')\n"}})
-        # Code of a repository belongs to its code graph: PipesHub refuses a reindex of one file and says to run a sync.
+        # Code of a repository belongs to its code graph: PipesHub refuses a reindex of one file. A sync brings the change.
         resp = w.client.request("POST", f"/api/v1/knowledgeBase/reindex/record/{record['id']}")
-        assert resp.status_code == 400 and "Run a connector sync" in resp.text, (resp.status_code, resp.text[:300])
+        assert resp.status_code == 400 and "cannot be reindexed on its own" in resp.text, (resp.status_code, resp.text[:300])
         assert succeeded(await w.sync())
         assert w.stream(record["id"]) == b"print('after')\n", "the streamed file is not what the repository holds now"
 

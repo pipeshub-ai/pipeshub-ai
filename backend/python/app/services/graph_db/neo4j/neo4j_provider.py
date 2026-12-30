@@ -1185,6 +1185,21 @@ _SCOPE_FILL_RECORD_HINT = "USING INDEX SEEK r:Record(id)"
 _SCOPE_FILL_INDEX = "codefiles_id_unique"
 
 
+_CODE_FILE_PREFIX_HINT = "USING INDEX SEEK n:Codefiles(orgId, connectorId, filePath)"
+_CODE_FILE_GROUP_PREFIX_HINT = "USING INDEX SEEK n:Codefiles(orgId, connectorId, recordGroupId, filePath)"
+
+
+def _code_file_prefix_seek(collection: str, field_name: str, filters: dict[str, Any]) -> tuple[str | None, str]:
+    """``(index name, hint)`` that seeks a code-file path prefix inside its connector (and record group), or ``(None, "")`` for any other prefix read."""
+    # The hint names every property of the index, so each must be set (a None filter is IS NULL, which no index holds).
+    if (collection, field_name) != (CollectionNames.CODE_FILES.value, "filePath") or not {"orgId", "connectorId"} <= set(filters) \
+            or not set(filters) <= {"orgId", "connectorId", "recordGroupId"} or not all(isinstance(v, str) for v in filters.values()):
+        return None, ""
+    if "recordGroupId" in filters:
+        return "code_file_org_connector_group_path", _CODE_FILE_GROUP_PREFIX_HINT
+    return "code_file_org_connector_path", _CODE_FILE_PREFIX_HINT
+
+
 def cypher_scope_fill(code_file: str, record: str, *, hinted: bool = True) -> str:
     """Copy ``connectorId`` and ``recordGroupId`` from the record onto the code files of ``$ids`` that lack them (a writer's value that committed meanwhile wins:
     the lock makes the second IS NULL read see it). The code file is the record's type row, so its record is bumped as on every type-row write."""
@@ -2970,6 +2985,17 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         indexes.append(
             "CREATE INDEX code_file_org_path_connector_group IF NOT EXISTS "
             "FOR (n:Codefiles) ON (n.orgId, n.filePath, n.connectorId, n.recordGroupId)"
+        )
+        # The code tools' path-prefix scan within a connector, and within one of its repo's record groups (code_graph.query.files_by_pattern):
+        # the path last, so a prefix is a range inside the scope's entries. With the path second, the range covers the organisation's files
+        # under the prefix and the scope is a filter on each entry.
+        indexes.append(
+            "CREATE INDEX code_file_org_connector_path IF NOT EXISTS "
+            "FOR (n:Codefiles) ON (n.orgId, n.connectorId, n.filePath)"
+        )
+        indexes.append(
+            "CREATE INDEX code_file_org_connector_group_path IF NOT EXISTS "
+            "FOR (n:Codefiles) ON (n.orgId, n.connectorId, n.recordGroupId, n.filePath)"
         )
 
         # SINGLE: fileHash. The over-limit half of the GitLab blob lookup (repos._holders) filters on it alone.
@@ -5576,22 +5602,30 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         try:
             label = collection_to_label(collection)
             neo4j_field = "id" if field_name == "_key" else field_name
-            filter_conditions, parameters = self._filter_conditions(filters)
+            given = filters or {}
+            # A None value matches a field that is absent or null (`n.f = null` is never true).
+            filter_conditions, parameters = self._filter_conditions({k: v for k, v in given.items() if v is not None})
+            filter_conditions += [f"n.{k} IS NULL" for k, v in given.items() if v is None]
             conditions = [f"n.{neo4j_field} STARTS WITH $prefix", *filter_conditions]
             parameters.update({"prefix": prefix, "limit": limit})
             # Arango's `_key`, `_id` and `id` are all Neo4j's `id`; `_id` gains its collection below.
             return_expr = (", ".join(
                 f"n.{'id' if field in ('_key', '_id', 'id') else field} AS {field}" for field in return_fields
             ) or "null AS _") if return_fields is not None else "n"
+            index, hint = _code_file_prefix_seek(collection, field_name, given)
             query = f"""
-            MATCH (n:{label})
+            MATCH (n:{label}) {hint}
             WHERE {" AND ".join(conditions)}
             RETURN {return_expr}
             LIMIT $limit
             """
-            rows = await self.client.execute_query(
-                query, parameters=parameters, txn_id=transaction
-            )
+            if index:
+                # Left to itself the planner may take (orgId, filePath, connectorId), whose range is the organisation's files under the prefix.
+                rows = await self._execute_hinted(query, query.replace(hint, ""), parameters, transaction, index=index)
+            else:
+                rows = await self.client.execute_query(
+                    query, parameters=parameters, txn_id=transaction
+                )
             if return_fields is not None:
                 return [
                     self._decode_json_fields(
@@ -17855,11 +17889,14 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
 
             query = f"""
             {linkage}
+            // Every property the count reads, in one pass over the record: read one by one from the node, each walks its property chain again.
+            WITH DISTINCT r
+            WITH r {{.isInternal, .isPlaceholder, .isDeleted, .mimeType, .recordType, .indexingStatus, .extractionStatus, .reason,
+                    .virtualRecordId, .contentRev}} AS r
             WHERE coalesce(r.isInternal, false) = false
               AND coalesce(r.isPlaceholder, false) = false
               AND coalesce(r.isDeleted, false) = false
               AND NOT coalesce(r.mimeType, '') IN $folder_mime_types
-            WITH DISTINCT r
             {entities_match}
             RETURN r.recordType AS recordType, r.indexingStatus AS indexingStatus,
                    r.extractionStatus AS extractionStatus, {entities_status} AS entitiesStatus,
@@ -31645,6 +31682,13 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                   hasIndexedCopy: rec.hasIndexedCopy,
                   virtualRecordId: rec.virtualRecordId, contentRev: rec.contentRev, mimeType: rec.mimeType,
                   commenterCount: rec.commenterCount,
+                  assigneeStated: head(COLLECT {{
+                    MATCH (rec)-[:IS_OF_TYPE]->(at:Ticket|Prs)
+                    RETURN CASE WHEN at:Prs
+                        THEN size(coalesce(at.assignee, [])) > 0 OR size(coalesce(at.assigneeEmail, [])) > 0
+                        ELSE coalesce(at.assignee, '') <> '' OR coalesce(at.assigneeEmail, '') <> ''
+                             OR size(coalesce(at.assignee_source_id, [])) > 0 END LIMIT 1
+                  }}),
                   commenterEdges: COUNT {{
                     MATCH (rec)-[ce:ENTITYRELATIONS]->(cp:User|Person)
                     WHERE ce.edgeType = '{EntityRelations.COMMENTED_BY.value}' AND cp.orgId = $org_id

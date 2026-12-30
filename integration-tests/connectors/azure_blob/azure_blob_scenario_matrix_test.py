@@ -15,7 +15,7 @@ import pytest_asyncio
 
 from connector_lifecycle import RESOURCE_NAME
 from connectors.azure_blob.azure_blob_storage_helper import AzureBlobStorageHelper
-from connectors.azure_blob.conftest import azure_blob_connector_config
+from connectors.azure_blob.conftest import azure_blob_connector_config, connector_scope
 from connectors.scenario_matrix import Action, ConnectorScenarioMatrix
 from connectors.storage_scenario_adapter import (
     APP_LEVEL_PERMISSIONS,
@@ -55,6 +55,7 @@ async def scenario_adapter(
         graph=graph_provider,
         connector_type="Azure Blob",
         connector_config=azure_blob_connector_config(),
+        scope=connector_scope(),
     ) as adapter:
         yield adapter
 

@@ -118,6 +118,10 @@ ALLOWED: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
         SHAPED,
         ('match.web_url',),
     ),
+    ('agents/actions/knowledge_graph/resolver.py', '_stored_address'): (
+        LOOKUP,
+        ("record.get('webUrl')", 'record.weburl'),
+    ),
     ('agents/actions/knowledge_graph/views.py', '_render_match'): (
         SHAPED,
         ('m.web_url', 'm.web_url'),

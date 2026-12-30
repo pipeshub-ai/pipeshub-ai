@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -128,6 +129,20 @@ async def resync_while(
         await asyncio.sleep(wait_sec)
         await resync(done)
     return done
+
+
+# The accounts phase B1 creates are named after their run: phit<run>@ and phitdis<run>@.
+_RUN_ACCOUNT = re.compile(r"phit(?:dis)?(?P<run>[0-9a-f]{8})@", re.IGNORECASE)
+
+
+def is_account_of_another_run(address: str | None, run: str) -> bool:
+    """Whether ``address`` is an account another run of this suite made.
+
+    The Neo4j and ArangoDB jobs run at the same time on one tenant and one seed group, so the group
+    can hold a member the other job added after this job's sync.
+    """
+    made_by = _RUN_ACCOUNT.match(address or "")
+    return made_by is not None and made_by["run"].lower() != run.lower()
 
 
 async def admitted(graph_provider: Any, user_graph_id: str, org_id: str, node_ids: list[str]) -> frozenset[str]:

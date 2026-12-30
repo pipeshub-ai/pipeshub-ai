@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.connectors.core.registry.filters import SyncFilterKey
+from app.connectors.core.registry.filters import FilterOperator, SyncFilterKey
 from app.connectors.sources.github import connector as personal_mod
 from app.connectors.sources.github.connector import (
     GithubConnector,
@@ -201,6 +201,38 @@ class TestResolveReposWithFilters:
         result = await GitHubPersonalProjectsSync(c)._resolve_repos_with_filters()
 
         assert [r.id for r in result] == [2]
+
+
+class TestARepositoryThatIsGone:
+    async def _notes(self, status_code: int) -> tuple[list[str], bool]:
+        c = make_mock_connector()
+        repo = make_repo(repo_id=9, owner_login="acme", name="widgets")
+        c.sync_filters = {
+            SyncFilterKey.REPO_IDS: SimpleNamespace(
+                is_empty=lambda: False, value=["acme/widgets", "acme/gone"], operator_value=FilterOperator.IN,
+            )
+        }
+        c.repo_scope.hidden_names = set()
+        c.runtime.ds_call = AsyncMock(
+            side_effect=lambda _call, _owner, name: ok_response(repo) if name == "widgets" else failed_response("no", status_code=status_code))
+        sync = GitHubPersonalProjectsSync(c)
+        c.label_attributes.record_coverage = AsyncMock()
+        sync._sync_repo, sync._flush_org_record_groups = AsyncMock(return_value=True), AsyncMock()
+        await sync.sync_all_repos()
+        _repos, complete = await sync.resolve_repo_scope()
+        return list(c.run_state.problems), complete
+
+    async def test_its_owner_is_told_which_and_what_to_do(self) -> None:
+        """Its records are removed at once, so without a notice they vanished from search with no word."""
+        notes, complete = await self._notes(404)
+        assert complete
+        assert len(notes) == 1 and "acme/gone" in notes[0] and "acme/widgets" not in notes[0]
+        assert "remove them from the repository filter" in notes[0]
+
+    async def test_a_repository_github_did_not_answer_for_is_not_called_gone(self) -> None:
+        notes, complete = await self._notes(503)
+        assert not complete
+        assert len(notes) == 1 and "could not be read" in notes[0]
 
 
 class TestPersonalConnectorLifecycle:

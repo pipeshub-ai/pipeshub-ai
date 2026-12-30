@@ -68,7 +68,7 @@ async def _comment_world(world: dict[str, Any]) -> None:
     await processor.on_new_app_roles([(AppRole(app_name=Connectors.JIRA, connector_id=world["connector_id"],
                                                source_role_id=f"{PROJECT_KEY}_10002", name="PROJ - Administrators",
                                                org_id=world["org_id"]), [by_name[n] for n in sorted(ROLE_MEMBERS)])])
-    connector._role_ids = {"Administrators": "10002"}
+    connector._role_ids = {PROJECT_KEY: {"Administrators": "10002"}}
     connector._group_ids = {gid: gid for gid in GROUPS}
     connector._app_roles_mapping = {"jira-servicedesk": [{"groupId": PRODUCT_GROUP}]}
 
@@ -151,6 +151,22 @@ async def test_a_restricted_comment_is_read_by_the_readers_of_its_issue_its_role
     readers = {"comment_501": {"alice"}, "comment_502": {"carol"}, "comment_503": {"alice", "bob"},
                "comment_511": {"alice"}}
     assert not await _comment_mismatches(world, readers)
+
+
+async def test_a_comment_stored_without_its_role_gets_it_when_its_issue_is_read_again(world: dict[str, Any]) -> None:
+    """A role id that is another project's names no stored role: no one reads the comment, and nobody else does either. Read
+    again unchanged, as a full sync or the retry list does, it is given to the members of the role of its own project."""
+    await _comment_world(world)
+    connector = world["connector"]
+    right, connector._role_ids = connector._role_ids, {PROJECT_KEY: {"Administrators": "10135"}}
+    comments = [_comment("502", role="Administrators")]
+    await _write_comments(world, "plain task", "2024-06-16T10:00:00.000+0000", comments)
+    assert connector._issues_to_retry
+    assert not await _comment_mismatches(world, {"comment_502": set()})
+    connector._role_ids = right
+    await _write_comments(world, "plain task", "2024-06-16T10:00:00.000+0000", comments)
+    problems = await _comment_mismatches(world, {"comment_502": {"carol"}})
+    assert not problems
 
 
 async def test_a_comment_made_public_or_deleted_loses_its_record_and_one_restricted_again_gets_it_back(
