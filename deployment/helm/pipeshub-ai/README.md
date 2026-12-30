@@ -163,6 +163,9 @@ Query (8000), indexing (8091), embedding (8002), and docling (8081) run inside t
 Set three variables for your cluster first: a block storage class for the data stores, a `ReadWriteMany` storage class
 for the shared app volume, and your ingress class.
 
+**1. Install with no public address**, because the first person who signs up becomes the administrator. The command
+names the public host, but the preset keeps the Ingress off until step 3:
+
 ```bash
 BLOCK_CLASS=longhorn
 RWX_CLASS=rook-cephfs
@@ -193,6 +196,31 @@ helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai \
   --set "mongodb.auth.passwords[0]=..." \
   --set "mongodb.auth.databases[0]=pipeshub"
 ```
+
+**2. Create the administrator account** through a port-forward: open `http://localhost:3001` and sign up. If the page
+asks for a setup token, [step 2a](#2a-local-single-replica) shows how to read it (the namespace here is `pipeshub`).
+
+```bash
+kubectl port-forward -n pipeshub svc/pipeshub-ai 3001:3001
+```
+
+**3. Publish it** once you can sign in. This keeps every value of step 1 and adds the Ingress:
+
+```bash
+helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai \
+  --namespace pipeshub \
+  --reset-then-reuse-values \
+  --set ingress.enabled=true
+```
+
+A later upgrade that passes `-f values-cloud.yaml` again must also pass `--set ingress.enabled=true`, or it removes the
+Ingress.
+
+**Upgrading.** Earlier versions of this preset turned the Ingress on themselves. If your release uses it, add
+`--set ingress.enabled=true` to the upgrade, or set it in your own values file; otherwise an upgrade that passes this
+preset removes the Ingress and the public address stops answering. The notes that `helm upgrade` prints say so when your
+values still name `ingress.hosts`. Argo CD and other tools that render without the cluster show no such note, so set the
+value before you sync.
 
 `sandbox.dind.enabled=true` runs a Docker daemon for code execution in a **privileged** container. With
 `config.sandboxMode=docker`, which an image without the sandbox broker needs, it sits in the application pod. If your
@@ -1052,7 +1080,8 @@ That Secret then needs these keys:
 | `sandbox-broker-component-key`, `docker-proxy-broker-token` | `openssl rand -base64 32` and `openssl rand -hex 32` (sandbox broker) |
 
 Both examples below are a new install on the [cloud preset](#2b-cloud-ha), with `BLOCK_CLASS`, `RWX_CLASS` and
-`INGRESS_CLASS` set as there. Add the ingress host and URL flags from that command.
+`INGRESS_CLASS` set as there. Add the ingress host and URL flags from that command. They have no public address either:
+create the administrator account and then publish, as in steps 2 and 3 there.
 
 ### Existing Secrets Example
 

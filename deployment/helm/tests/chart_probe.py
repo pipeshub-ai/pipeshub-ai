@@ -11,6 +11,7 @@ probe.cluster=true           the render can read a cluster (a real `helm install
 probe.noList=true            the reader may get a Deployment but not list them
 probe.liveReplicas=N         the app Deployment has N replicas
 probe.hpa=true               the release owns an app HorizontalPodAutoscaler (probe.hpaRelease names another release)
+probe.ingressRelease=<name>  the app's Ingress exists and belongs to that release
 probe.autoscaler=true        this build ships an application autoscaler
 probe.secrets.<name>.<key>   the namespace has that Secret key (plain text here)
 probe.owned.<name>=true      that Secret carries this release's Helm ownership annotations
@@ -43,6 +44,11 @@ PROBE = r"""
 {{- define "pipeshub-ai.live.appHpa" -}}
 {{- if (.Values.probe).hpa -}}
 {{- dict "metadata" (dict "annotations" (dict "meta.helm.sh/release-name" (.Values.probe.hpaRelease | default .Release.Name) "meta.helm.sh/release-namespace" .Release.Namespace)) | toJson -}}
+{{- else -}}{}{{- end -}}
+{{- end -}}
+{{- define "pipeshub-ai.live.appIngress" -}}
+{{- with (.Values.probe).ingressRelease -}}
+{{- dict "metadata" (dict "annotations" (dict "meta.helm.sh/release-name" . "meta.helm.sh/release-namespace" $.Release.Namespace)) | toJson -}}
 {{- else -}}{}{{- end -}}
 {{- end -}}
 {{- define "pipeshub-ai.live.secret" -}}

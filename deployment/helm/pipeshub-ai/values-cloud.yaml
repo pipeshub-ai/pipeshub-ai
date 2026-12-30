@@ -12,7 +12,8 @@
 #   - global.storageClass                  -> your block-storage class for stateful pods
 #   - persistence.storageClass             -> RWX class for the shared app PVC
 #   - persistence.accessModes              -> must include ReadWriteMany when replicaCount > 1
-#   - ingress.className + ingress.hosts    -> the public DNS names
+#   - ingress.className + ingress.hosts    -> the public DNS names (published with ingress.enabled=true, once the
+#                                             administrator account exists)
 #   - secretKey + db passwords + qdrant.apiKey -> via --set or external secrets
 #
 # Usage: the full command is in this chart's README.md, "2b. Cloud (HA)". Use release name "pipeshub-ai" so the
@@ -90,7 +91,7 @@ podSecurityContext:
   seccompProfile:
     type: RuntimeDefault
 
-# ----- Ingress: enabled, you supply hosts + className + TLS -----
+# ----- Ingress: off until your account exists; you supply hosts + className + TLS -----
 #
 # Default exposure model: ONLY port 3001 is reachable from the public
 # internet. The Node API on 3001 proxies/calls the Python services (query
@@ -101,7 +102,10 @@ podSecurityContext:
 # second host (or path) that routes port 8088 — see the commented example
 # below — and also set config.connectorPublicBackend to that public URL.
 ingress:
-  enabled: true
+  # Off, so that a first install has no public address: the first person who signs up becomes the administrator.
+  # Turn it on with --set ingress.enabled=true once your account exists, and pass that on every later upgrade that
+  # names this file: without it the upgrade removes the Ingress.
+  enabled: false
   className: ""   # e.g. alb, gce, nginx
   annotations: {}
   hosts: []

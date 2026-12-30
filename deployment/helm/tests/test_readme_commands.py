@@ -68,6 +68,8 @@ class InstallCommands(unittest.TestCase):
                                          timeout=60, check=False)
                     self.assertEqual(out.returncode, 0, out.stderr)
                     rendered = [d for d in yaml.safe_load_all(out.stdout) if d]
+                    # Releases up to 1.3.0 let the first visitor create the administrator.
+                    self.assertEqual([d for d in rendered if d["kind"] == "Ingress"], [])
                     (app,) = [c for d in rendered if d["kind"] == "Deployment" and d["metadata"]["name"] == "pipeshub-ai"
                               for c in d["spec"]["template"]["spec"]["containers"] if c["name"] == "pipeshub-ai"]
                     self.assertIs(app["securityContext"]["readOnlyRootFilesystem"], False)
@@ -81,6 +83,27 @@ class InstallCommands(unittest.TestCase):
                         self.assertFalse(made & {"pipeshub-ai-mongodb", "pipeshub-ai-redis"}, made)
                     if "Local" not in heading:
                         self.assertIn("persistence.storageClass=rook-cephfs", args)
+
+    def test_the_cloud_install_is_published_after_the_account_is_created(self) -> None:
+        section = README.split("\n### 2b. Cloud (HA)\n")[1].split("\n### ")[0]
+        install, forward, publish = re.findall(r"```bash\n(.*?)```", section, re.S)
+        self.assertIn("kubectl port-forward", forward)
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = []
+            for name, code in (("install", install), ("publish", publish)):
+                seen = Path(tmp, name)
+                done = run("bash", f"helm() {{ printf '%s\\0' \"$@\" > '{seen}'; }}\n{code}", str(REPO))
+                self.assertEqual(done.returncode, 0, done.stderr)
+                calls.append(seen.read_text(encoding="utf-8").split("\0")[:-1])
+        first, second = calls
+        # Helm lays the new flags over the values the release was installed with.
+        self.assertIn("--reset-then-reuse-values", second)
+        added = [part for flag, value in zip(second, second[1:]) if flag == "--set" for part in (flag, value)]
+        out = subprocess.run(["helm", "template", *first[2:], *added], cwd=REPO, capture_output=True, text=True,
+                             timeout=60, check=False)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        (ingress,) = [d for d in yaml.safe_load_all(out.stdout) if d and d["kind"] == "Ingress"]
+        self.assertEqual([r["host"] for r in ingress["spec"]["rules"]], ["pipeshub.example.com"])
 
     def test_the_eks_guide_keeps_the_released_image_settings(self) -> None:
         write = re.search(r"```bash\n(printf .*?)```", EKS, re.S).group(1)

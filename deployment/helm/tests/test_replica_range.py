@@ -259,6 +259,29 @@ class AutoscalerLossIsCalledOut(unittest.TestCase):
 
 
 
+@unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")
+class IngressLossIsCalledOut(unittest.TestCase):
+    """values-cloud.yaml used to turn the Ingress on: an upgrade that takes it away must say so."""
+
+    HOST = ("-f", str(CHART / "values-cloud.yaml"), "--set", "ingress.hosts[0].host=p.example.com",
+            "--set", "ingress.hosts[0].paths[0].path=/")
+    OURS = ("--set", "probe.ingressRelease=ci")
+
+    def warned(self, *args: str, upgrade: bool = True) -> bool:
+        with probe_chart() as chart:
+            return "this upgrade deletes the release's Ingress" in notes(*args, chart=chart, upgrade=upgrade)
+
+    def test_an_upgrade_that_drops_the_ingress_says_so(self) -> None:
+        self.assertTrue(self.warned(*self.HOST, *self.OURS))
+
+    def test_nothing_to_say_when_no_ingress_is_lost(self) -> None:
+        self.assertFalse(self.warned(*self.HOST, *self.OURS, "--set", "ingress.enabled=true"))
+        self.assertFalse(self.warned(*self.HOST))
+        # Someone else's Ingress of that name: the upgrade leaves it alone.
+        self.assertFalse(self.warned(*self.HOST, "--set", "probe.ingressRelease=other"))
+        self.assertFalse(self.warned(*self.HOST, *self.OURS, upgrade=False))
+
+
 class ChartProbeWithoutBuildHooks(unittest.TestCase):
     """A chart without an _edition.tpl (a build that ships no hooks) still gets its probe: an extra template file whose
     defines Helm loads last, and no hooks to answer."""
