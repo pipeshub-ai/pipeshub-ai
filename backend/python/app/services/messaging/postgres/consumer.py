@@ -265,6 +265,8 @@ def _note_end(*, settle_error: BaseException | None = None, **facts: object) -> 
         if isinstance(exc, BaseException):
             why["error_class"] = error_class.classify_error(exc)
             why.setdefault("reason", "exception")
+        if settle_error is not None:
+            why["settle_class"] = why["error_class"]
     return timing.note(**facts)
 
 
@@ -677,7 +679,8 @@ class PgMessagingConsumer(IMessagingConsumer):
                 end = timing.end_record(timeline, token, outcome=outcome, logger=self.logger)
             why = _why.get()
             if end is not None and why is not None:
-                why.update(reason=end.reason, error_class=end.error_class)
+                # The class goes with the reason: that of the queue write when it is why the delivery was not settled.
+                why.update(reason=end.reason, error_class=why.get("settle_class") or end.error_class)
 
     async def _decide(self, d: Delivery, seen: "dict[str, Any] | None" = None) -> str:
         """Process ``d`` and ack, nack or dead-letter it; returns the indexing timeline's outcome."""

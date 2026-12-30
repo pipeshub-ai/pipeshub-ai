@@ -355,6 +355,19 @@ class TestPostgresQueue:
         assert SECRET not in repr(events)
 
     @pytest.mark.parametrize(
+        "handler", [_handler(concurrency.RecordLeaseHeld("busy", delay_s=1.0)), _handler(RuntimeError("bug"))],
+        ids=["handed back", "failed"],
+    )
+    async def test_a_records_delivery_whose_nack_failed_has_the_class_of_the_nack(self, handler: AsyncMock) -> None:
+        consumer = _pg(handler)
+        consumer.queue.nack.side_effect = ConnectionError("down")
+        with captured_events("message.consumed") as events, contextlib.suppress(ConnectionError):
+            await consumer._settle(Delivery(topic="record-events", message_id=7, attempts=1, value=_value(), key=None))
+
+        (consumed,) = facts(events, "message.consumed")
+        assert (consumed["outcome"], consumed["reason"], consumed["error_class"]) == ("retry", "nack_failed", "unavailable")
+
+    @pytest.mark.parametrize(
         ("handler", "queue_calls", "expected"),
         [
             (AsyncMock(return_value=False), {"nack": ConnectionError(SECRET)}, ("retry", "nack_failed", "unavailable")),
