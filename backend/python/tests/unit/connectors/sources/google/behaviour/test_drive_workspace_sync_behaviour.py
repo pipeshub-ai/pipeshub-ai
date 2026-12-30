@@ -1469,6 +1469,24 @@ async def test_an_owed_folder_that_is_gone_by_the_next_run_goes_with_what_is_bel
     assert not ws.incomplete and not await _waiting_in_the_feed(ws, ALICE)
 
 
+async def test_what_somebody_else_owns_below_a_deleted_owed_folder_stays_with_them_alone(ws: Workspace) -> None:
+    """files.delete on a folder takes only what its owner owns; the rest is then in its own owner's My Drive."""
+    guest = "guest@partner.example"
+    ws.world.folder("dir", "Team", parent=ws.world.users[ALICE].root_id, owner=ALICE, perms=[reader(BOB), reader(guest)])
+    ws.world.add_item("theirs", "bob.txt", parent="dir", owner=BOB)
+    await ws.sync()
+    assert ws.records.perm_emails("theirs") == {ALICE, BOB, guest}
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=lambda r: "'dir' in parents" in str(r.query.get("q")))
+    ws.world.share("dir", reader("new@partner.example"))
+    await ws.sync()
+    assert "theirs" in await _waiting_in_the_feed(ws, BOB)
+    ws.world.delete("dir")
+    ws.world.files["theirs"].meta["parents"] = [ws.world.users[BOB].root_id]
+    await ws.sync()
+
+    assert "dir" not in ws.records.records and ws.records.perm_emails("theirs") == {BOB}
+
+
 async def test_with_selected_folders_a_folder_that_cannot_be_listed_ends_the_run(ws: Workspace) -> None:
     two_selected_folders(ws)
     ws.world.share("pick-sub", reader("guest@partner.example"))
