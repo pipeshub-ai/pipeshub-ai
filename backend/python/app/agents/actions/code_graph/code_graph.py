@@ -366,6 +366,7 @@ class CodeGraph:
     async def _with_unlinked_sites(
         self, result: dict[str, Any], connector_id: str, repo: str | None, qualified_name: str | None,
         known: set[tuple[str, int]], *, include_tests: bool, target_path: str | None = None,
+        language_path: str | None = None,
     ) -> dict[str, Any]:
         """Add the lines that call a function or method of this name but are not in the
         graph's answer: a call on an untyped value, or another definition of the name."""
@@ -374,7 +375,8 @@ class CodeGraph:
         qualified = qualified_name.rsplit(":", 1)[-1]
         parent, _, name = qualified.rpartition(".")
         cls = parent.rpartition(".")[2]
-        file_name = (target_path or "").rsplit("/", 1)[-1]
+        # `language_path` decides constructors only: a name-only walk still reads every file (a TS line can call a JS one).
+        file_name = (target_path or language_path or "").rsplit("/", 1)[-1]
         ext = file_name.rpartition(".")[2] if "." in file_name else ""
         own = _CONSTRUCTOR_NAMES.get(ext)
         ctor = cls.isidentifier() and (name in own if own else
@@ -401,7 +403,7 @@ class CodeGraph:
             call = rf"(?<![\w$])(?<!self\.)(?<!this\.)(?<!cls\.){name}\s*\("
         # A call in another language never reaches this definition (a JS `.set(` is not a
         # Python `set`), so only the target's own files are read: others would use up the cap.
-        globs = [f"*.{e}" for e in _CALLER_EXTENSIONS.get(ext, (ext,))] if ext.isalnum() else ["**"]
+        globs = [f"*.{e}" for e in _CALLER_EXTENSIONS.get(ext, (ext,))] if target_path and ext.isalnum() else ["**"]
         matches: list[dict[str, Any]] = []
         incomplete = failed = False
         try:
@@ -824,11 +826,13 @@ class CodeGraph:
         )
         if direction in ("inbound", "any") and (not edge_types or "CALLS" in edge_types) and depth == 1:
             known = {(n.get("file_path"), n.get("line")) for n in result.get("neighbors") or []}
-            # A name-only call has no `path`; the resolved symbol's file gives the language that decides constructors.
+            # The name as stored (`Notify` resolves to `notify`); a name-only call has no `path`, so the
+            # resolved symbol's file gives the language that decides constructors.
             symbol = result.get("symbol") if isinstance(result.get("symbol"), dict) else {}
-            result = await self._with_unlinked_sites(result, connector_id, repo, qualified_name, known,
-                                                     include_tests=include_tests,
-                                                     target_path=path or symbol.get("file_path"))
+            result = await self._with_unlinked_sites(result, connector_id, repo,
+                                                     symbol.get("qualified_name") or qualified_name, known,
+                                                     include_tests=include_tests, target_path=path,
+                                                     language_path=symbol.get("file_path"))
             result = await self._with_dispatch(result, connector_id, path, repo, qualified_name,
                                                include_tests=include_tests)
         return self._to_output(result)

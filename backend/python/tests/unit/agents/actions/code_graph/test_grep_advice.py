@@ -240,26 +240,41 @@ async def test_a_constructor_scan_still_finds_spaced_generic_calls(monkeypatch) 
 
 
 @pytest.mark.asyncio
-async def test_a_name_only_walk_scans_by_the_resolved_symbols_language(monkeypatch) -> None:
-    """With no `file_path` the language comes from the symbol the name resolved to: a Python `Worker.constructor`
-    is a method, scanned as `.constructor(` in Python files, not as `Worker(` everywhere."""
-    seen = {}
+@pytest.mark.parametrize(("asked", "stored", "file", "pattern", "caller"), [
+    # A Python `Worker.constructor` is a method: `.constructor(`, not `Worker(`.
+    ("method:Worker.constructor", "Worker.constructor", "src/w.py", r"\.constructor\s*\(", "w.constructor()"),
+    # The name as stored, not as spelled: `Notify` resolved to `notify`.
+    ("Notify", "notify", "src/n.py", r"notify\s*\(", "notify(x)"),
+    # A bare `constructor` resolved to `Foo.constructor`: the scan looks for `new Foo(`.
+    ("constructor", "Foo.constructor", "src/foo.ts", r"Foo(?:\s*<", "new Foo()"),
+    # A JS function is still looked for in TS files: the two call each other.
+    ("run", "run", "src/jobs.js", r"run\s*\(", "jobs.run()"),
+])
+async def test_a_name_only_walk_scans_the_resolved_symbol(monkeypatch, asked, stored, file, pattern, caller) -> None:
+    """With no `file_path` the scan uses the symbol the name resolved to: its stored name, and its file's language
+    for constructors, while still reading every file."""
+    seen = []
 
     async def impl(**_kw) -> dict:
-        return {"symbol": {"file_path": "src/w.py", "qualified_name": "method:Worker.constructor"}, "neighbors": []}
+        return {"symbol": {"file_path": file, "qualified_name": stored}, "neighbors": []}
 
-    async def sites(self, result, *_a, target_path=None, **_k) -> dict:
-        seen["target_path"] = target_path
-        return result
+    async def search(**kw) -> dict:
+        seen.append(kw)
+        hit = pattern in kw["pattern"] and kw["path"] == "**"
+        return {"matches": [{"file_path": "web/a.ts", "line": 3, "text": caller}] if hit else []}
 
     async def dispatch(self, result, *_a, **_k) -> dict:
         return result
+
+    async def callers(self, *_a, **_k) -> None:
+        return None
     monkeypatch.setattr(cg, "get_neighbour_impl", impl)
-    monkeypatch.setattr(cg.CodeGraph, "_with_unlinked_sites", sites)
+    monkeypatch.setattr(cg, "search_code_impl", search)
     monkeypatch.setattr(cg.CodeGraph, "_with_dispatch", dispatch)
+    monkeypatch.setattr(cg.CodeGraph, "_name_site_callers", callers)
     tool = cg.CodeGraph({"org_id": ORG, "user_id": USER, "graph_provider": QueryGraphProvider(), "blob_store": object()})
-    await tool.get_neighbour(CONN, qualified_name="method:Worker.constructor", direction="inbound")
-    assert seen["target_path"] == "src/w.py"
+    _ok, out = await tool.get_neighbour(CONN, qualified_name=asked, direction="inbound")
+    assert [s["text"] for s in json.loads(out)["unlinked_call_sites"]["sites"]] == [caller], seen
 
 
 @pytest.mark.asyncio
