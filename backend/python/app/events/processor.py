@@ -166,6 +166,7 @@ from app.services.parsing.text_fallback import (
     note_parse,
     read_text,
     record_text_fallback,
+    take_unsupported_content_note,
 )
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.structure_generation import leaving_vrid
@@ -1172,6 +1173,7 @@ class Processor:
 
         # Convert dict to BlocksContainer
         block_containers = BlocksContainer(**blocks_dict)
+        unsupported_note = take_unsupported_content_note(block_containers)
 
         # Read before the groups are processed: the record's own push marker
         # decides whether a remote image may be fetched. A failed read raises,
@@ -1191,6 +1193,8 @@ class Processor:
         )
         if push_origin:
             assert_images_inline(block_containers)
+        if unsupported_note:
+            await self._note_unreadable_pages(recordId, [], note=unsupported_note)
 
         # Signal parsing complete after blocks are processed
         yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))

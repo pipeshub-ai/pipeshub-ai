@@ -373,6 +373,21 @@ def is_images_without_address_note(value: object) -> bool:
     return value == _IMAGES_WITHOUT_ADDRESS_NOTE
 
 
+_UNSUPPORTED_CONTENT_PREFIX = "Some content on this page is of a type "
+_UNSUPPORTED_CONTENT_SUFFIX = "'s API does not provide, so it is missing from search and chat."
+
+
+def unsupported_content_note(source: str) -> str:
+    """The note on a page of which ``source`` ("Notion") does not hand over some content."""
+    return f"{_UNSUPPORTED_CONTENT_PREFIX}{source}{_UNSUPPORTED_CONTENT_SUFFIX} Open the page in {source} to see it."
+
+
+def is_unsupported_content_note(value: object) -> bool:
+    return (
+        isinstance(value, str) and value.startswith(_UNSUPPORTED_CONTENT_PREFIX) and _UNSUPPORTED_CONTENT_SUFFIX in value
+    )
+
+
 def is_unreadable_pages_note(value: object) -> bool:
     return isinstance(value, str) and value.endswith(_UNREADABLE_PAGES_SUFFIX)
 
