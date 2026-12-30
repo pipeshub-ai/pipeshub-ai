@@ -111,7 +111,9 @@ def _function(path: Path, qualname: str) -> ast.AST:
 
 
 def _calls(node: ast.AST, name: str) -> bool:
-    return any(isinstance(n, ast.Call) and (
+    # Every kit entry point and kit helper takes the record it reads; a dict's ``values()`` takes nothing, so a call
+    # with no arguments is a dict read, never the kit, whatever its name.
+    return any(isinstance(n, ast.Call) and (n.args or n.keywords) and (
         (isinstance(n.func, ast.Attribute) and n.func.attr == name) or (isinstance(n.func, ast.Name) and n.func.id == name))
         for n in ast.walk(node))
 
@@ -132,13 +134,16 @@ def test_every_writer_of_source_attributes_is_pinned_with_how_its_lists_are_boun
     assert not sorted(WRITERS.keys() - sites), "a pinned writer is gone: remove it from WRITERS"
 
 
+def _reaches_kit(body: ast.AST) -> bool:
+    return _calls(body, "values") or _calls(body, "record_values") or any(
+        _calls(body, qualname.rsplit(".", 1)[-1]) for _, qualname in KIT_HELPERS)
+
+
 def test_a_kit_writer_reaches_the_kit() -> None:
     for (rel, qualname), how in WRITERS.items():
         if how != "kit":
             continue
-        body = _function(APP / rel, qualname)
-        helper = any(_calls(body, h.rsplit(".", 1)[-1]) for _, h in KIT_HELPERS)
-        assert _calls(body, "values") or _calls(body, "record_values") or helper, (rel, qualname)
+        assert _reaches_kit(_function(APP / rel, qualname)), (rel, qualname)
     for (rel, qualname), call in KIT_HELPERS.items():
         assert _calls(_function(APP / rel, qualname), call), (rel, qualname)
 
@@ -181,3 +186,25 @@ def test_the_scan_finds_a_write_through_the_map() -> None:
         "        return ticket.source_attributes.get('site/labels'), ticket.source_attributes['site/labels']\n"
     )
     assert writer_sites(planted) == {"Raw.key", "Raw.row_key", "Raw.merge", "Raw.merge_op", "Raw.default", "Raw.by_name"}
+
+
+def _method(source: str) -> ast.AST:
+    return ast.parse(source).body[0]
+
+
+def test_a_writer_that_calls_the_kit_reaches_it() -> None:
+    assert _reaches_kit(_method(
+        "def put(self, ticket, page):\n"
+        "    ticket.source_attributes = self._property_kit().values(page, self._defs.fetched)\n"))
+    assert _reaches_kit(_method(
+        "def put(self, ticket, fields):\n"
+        "    ticket.source_attributes = attribute_kit.record_values(SOURCE, fields, self._defs)\n"))
+
+
+def test_a_dict_read_is_not_a_kit_call() -> None:
+    assert not _reaches_kit(_method(
+        "def put(self, ticket, fields):\n"
+        "    ticket.source_attributes = {'site/labels': list(fields.values())}\n"))
+    assert not _reaches_kit(_method(
+        "def put(self, ticket, fields):\n"
+        "    ticket.source_attributes = {'site/labels': [v for v in self._by_id.values()]}\n"))
