@@ -1106,6 +1106,29 @@ def _append_record_page_citation(
     return citation_num + 1
 
 
+def _cite_linked_sources(
+    urls: list[str],
+    records: list[dict[str, Any]],
+    virtual_record_id_to_result: dict[str, dict[str, Any]] | None,
+    new_citations: list[dict[str, Any]],
+    citation_num: int,
+) -> None:
+    """Cite each held record the answer links at its source and cites nowhere: after the numbered citations and with no
+    number in the text, whose link stays as written. The address a citation carries is the stored one: a link that
+    differs from it in anything cites nothing."""
+    cited = {_page_of(c["metadata"].get("webUrl") or "") for c in new_citations}
+    linked = [u for u in dict.fromkeys(urls) if _page_of(u) not in cited and _extract_record_id_from_url(u) is None]
+    if not linked:
+        return
+    held: dict[str, dict[str, Any]] = {}
+    for record in (*(virtual_record_id_to_result or {}).values(), *records):
+        if record and (address := _source_address(as_blob_record(record))):
+            held.setdefault(address, record)
+    for url in linked:
+        if url in held:
+            citation_num = _append_record_page_citation(held[url], url, new_citations, {}, citation_num)
+
+
 def _page_of(url: str) -> str:
     """Strip the fragment directive so a bare page URL can be compared
     against fragment-keyed web records (see `generate_text_fragment_url`)."""
@@ -1693,6 +1716,7 @@ def _normalize_markdown_link_citations(
         citations=new_citations,
     )
 
+    _cite_linked_sources(unique_urls, records, virtual_record_id_to_result, new_citations, new_citation_num)
     return answer_text, new_citations
 
 

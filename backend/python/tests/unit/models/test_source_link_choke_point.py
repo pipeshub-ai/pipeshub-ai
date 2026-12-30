@@ -70,6 +70,10 @@ ALLOWED: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
         PROJECTION,
         ("'webUrl'", "'webUrl'"),
     ),
+    ('utils/citations.py', '_cite_linked_sources'): (
+        SHAPED,
+        ("c['metadata'].get('webUrl')",),
+    ),
     ('utils/citations.py', '_source_words'): (
         SHAPED,
         ("metadata.get('webUrl')",),
