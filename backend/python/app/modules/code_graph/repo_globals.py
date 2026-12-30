@@ -40,6 +40,8 @@ class RepoGlobals:
     # Files whose resolution read an input that could not be read (every Go file when one stayed unreadable for the vote):
     # they keep the edges they have and are owed, the rest of the repo builds.
     held: frozenset[str] = frozenset()
+    # Of ``held``, the Go files that were read: held only so no file resolves against a vote that missed one.
+    exempt: frozenset[str] = frozenset()
 
     def apply(self, imports: ImportResolution) -> None:
         if self.go_modules is not None:
@@ -47,16 +49,16 @@ class RepoGlobals:
 
 
 async def _go_specifiers(index: SymbolIndex, org_id: str,
-                         facts_source: CodeFactsSource | None) -> tuple[Iterable[str], frozenset[str]]:
-    """The Go imports to vote over, and the Go files to hold: all of them when one could not be read."""
+                         facts_source: CodeFactsSource | None) -> tuple[Iterable[str], frozenset[str], frozenset[str]]:
+    """The Go imports to vote over, the Go files to hold (all of them when one could not be read), and which of those were read."""
     go_records = sorted({row.record_id for block_id, row in index.rows.items()
                          if index.family_by_block.get(block_id) == "go"})
     if facts_source is None:
         return [fact.get("toName") or "" for record_id in go_records for block_id in (index.blocks_by_record[record_id] or ())
                 for fact in index.rows[block_id].pending_edges
-                if fact.get("relation") == RecordRelations.IMPORTS_FROM.value], frozenset()
+                if fact.get("relation") == RecordRelations.IMPORTS_FROM.value], frozenset(), frozenset()
     specifiers: set[str] = set()
-    unreadable = 0
+    unreadable: set[str] = set()
     for start in range(0, len(go_records), _VOTE_BATCH):
         wanted = set(go_records[start:start + _VOTE_BATCH])
         loaded = await facts_source.load(org_id, wanted)
@@ -64,17 +66,17 @@ async def _go_specifiers(index: SymbolIndex, org_id: str,
             if not (left_out := {r for r in wanted if r not in loaded or loaded[r].read_failed}):
                 break
             loaded = {**loaded, **await facts_source.load(org_id, left_out)}
-        unreadable += sum(1 for facts in loaded.values() if facts.read_failed)
+        unreadable.update(record_id for record_id, facts in loaded.items() if facts.read_failed)
         for facts in loaded.values():
             for edges in facts.pending_edges.values():
                 specifiers.update(fact.get("toName") or "" for fact in edges
                                   if fact.get("relation") == RecordRelations.IMPORTS_FROM.value)
     if not unreadable:
-        return specifiers, frozenset()
+        return specifiers, frozenset(), frozenset()
     # A vote missing a file it could not read can pin another module path: no Go file is resolved against it this build.
     logger.warning("%d Go file(s) unreadable for the module vote; keeping the edges of all %d Go file(s)",
-                   unreadable, len(go_records))
-    return specifiers, frozenset(go_records)
+                   len(unreadable), len(go_records))
+    return specifiers, frozenset(go_records), frozenset(go_records) - unreadable
 
 
 async def take_repo_globals(index: SymbolIndex, imports: ImportResolution, org_id: str,
@@ -83,6 +85,6 @@ async def take_repo_globals(index: SymbolIndex, imports: ImportResolution, org_i
     packages) to count them. Facts are streamed in batches, never held together."""
     if not imports.has_go():
         return RepoGlobals()
-    specifiers, held = await _go_specifiers(index, org_id, facts_source)
+    specifiers, held, exempt = await _go_specifiers(index, org_id, facts_source)
     imports.learn_go_modules(specifiers)
-    return RepoGlobals(go_modules=imports.go_modules, held=held)
+    return RepoGlobals(go_modules=imports.go_modules, held=held, exempt=exempt)

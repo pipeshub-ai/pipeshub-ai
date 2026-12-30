@@ -5,20 +5,24 @@ A tsconfig, the two record-to-blob id lookups and the Go module vote. The reads 
 bounded (partitioned) full and incremental. The edges a readable input placed must survive the build that could not read
 it, the files it decides are owed (the build reports partial), and a normal absence stays an absence.
 """
-from unittest.mock import AsyncMock, MagicMock
+import logging
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.exceptions.storage_exceptions import StoredRecordTooLargeError
+from app.modules.artifacts.reader import LegacyRecordArtifactReader
 from app.modules.code_graph import bounded_build
 from app.modules.code_graph.build_budget import BuildBudget
 from app.modules.code_graph.edge_builder import (
     EdgeBuildAbortedError,
     EdgeBuildResult,
+    _load_ts_configs,
     build_code_graph_edges,
 )
-from app.modules.code_graph.facts_source import BlobCodeFactsSource
+from app.modules.code_graph.facts_source import BlobCodeFactsSource, RecordFacts
 from app.modules.transformers.blob_storage import (
+    BlobStorage,
     DocumentRetiredError,
     StorageDocumentNotFoundError,
 )
@@ -278,3 +282,115 @@ async def test_a_read_that_raises_is_read_failed(error: Exception) -> None:
 
     out = await _store_source(fetch).load(ORG_ID, {"a"})
     assert out["a"].read_failed and not out["a"].recognised
+
+
+GO_ONLY = {
+    "go.mod": None,
+    "pkg/util/u.go": "package util\n\nfunc U() int { return 1 }\n",
+    **{f"cmd/z{i}/main.go": 'package main\n\nimport "example.com/app/pkg/util"\n\nfunc main() { util.U() }\n' for i in range(6)},
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bounded", [False, True], ids=["in-process", "bounded"])
+async def test_one_unreadable_go_file_does_not_stop_a_go_only_repo(monkeypatch, caplog, bounded) -> None:
+    """The Go files held only for the vote are no sign the store is down: no abort, the Go edges stay, the files are owed,
+    and the hold is one summary line, not one line per file."""
+    graph = FakeGraphProvider()
+    await project(graph, GO_ONLY)
+    await _build(graph, monkeypatch, bounded=bounded, touched=None, source=_blob_source(graph, set()))
+    before = edge_rows(graph)
+    go = {r for r, p in graph.code_files.items() if p.endswith(".go")}
+    with caplog.at_level(logging.WARNING):
+        for _ in range(2):  # a permanent miss: the same on every retry
+            result = await _build(graph, monkeypatch, bounded=bounded, touched=None,
+                                  source=_blob_source(graph, {_rid(graph, "cmd/z0/main.go")}))
+            assert set(result.skipped_files) == go
+    assert edge_rows(graph) == before
+    assert not [r for r in caplog.records if "No usable stored facts" in r.getMessage()]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bounded", [False, True], ids=["in-process", "bounded"])
+async def test_a_go_repo_whose_store_is_down_still_aborts(monkeypatch, bounded) -> None:
+    graph = FakeGraphProvider()
+    await project(graph, GO_ONLY)
+    await _build(graph, monkeypatch, bounded=bounded, touched=None, source=_blob_source(graph, set()))
+    before = edge_rows(graph)
+    with pytest.raises(EdgeBuildAbortedError):
+        await _build(graph, monkeypatch, bounded=bounded, touched=None, source=_blob_source(graph, set(graph.code_files)))
+    assert edge_rows(graph) == before
+
+
+@pytest.mark.asyncio
+async def test_a_failed_config_holds_its_js_ts_and_unknown_language_files_only() -> None:
+    """Only JS/TS resolution reads a tsconfig; a file of no known family is held too (it may be resolved as JS)."""
+    source = MagicMock()
+    source.load = AsyncMock(return_value={"cfg": RecordFacts(recognised=False, read_failed=True)})
+    paths = {"cfg": "tsconfig.json", "ts": "src/a.ts", "vue": "src/b.vue", "py": "src/c.py", "go": "src/d.go"}
+    _, held = await _load_ts_configs(source, ORG_ID, paths)
+    assert held == {"cfg", "ts", "vue"}
+
+
+class _Resp:
+    def __init__(self, status: int) -> None:
+        self.status = status
+
+    async def __aenter__(self):  # noqa: ANN204
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        return None
+
+    async def read(self) -> bytes:
+        return b"<Error><Code>NoSuchKey</Code></Error>"
+
+
+def _real_reader(vendor: str, *, relookup_down: bool = False) -> BlobStorage:
+    """The real reader over a live document row: local storage answers a missing file with the gateway's 404, a cloud vendor
+    signs a URL whose GET answers 404 (the object is gone under the row)."""
+    bs = BlobStorage(logger=MagicMock(), config_service=AsyncMock(), graph_provider=AsyncMock())
+    bs._get_auth_and_config = AsyncMock(return_value=({}, "http://node", vendor))
+    bs._cached_signed_url = AsyncMock(return_value=None)
+    bs._store_signed_url = AsyncMock()
+    mapped = {"record_doc_id": "doc-1", "fileSizeBytes": 10}
+    bs.get_document_id_by_virtual_record_id = AsyncMock(
+        side_effect=ConnectionError("graph down") if relookup_down else None, return_value=mapped)
+    bs.get_document_ids_by_virtual_record_ids = AsyncMock(side_effect=lambda vids, **_: dict.fromkeys(vids, mapped))
+
+    async def envelope(session, url, headers, vrid, decode=None) -> dict:
+        if vendor == "local":
+            raise StorageDocumentNotFoundError("Failed to retrieve record from storage: status 404")
+        return {"signedUrl": "https://bucket.example/record_vr.json?sig=secret"}
+
+    bs._fetch_record_envelope = envelope
+    return bs
+
+
+async def _load_through(bs: BlobStorage, log: logging.Logger | MagicMock) -> dict[str, RecordFacts]:
+    graph = MagicMock()
+    graph.get_virtual_record_ids_for_record_ids = AsyncMock(side_effect=lambda rids, **_: {r: f"vr-{r}" for r in rids})
+    session = MagicMock()
+    session.get = MagicMock(return_value=_Resp(404))
+    with patch("app.modules.transformers.blob_storage.get_shared_session", return_value=session), \
+            patch("app.modules.code_graph.facts_source.record_artifact_reader", LegacyRecordArtifactReader):
+        return await BlobCodeFactsSource(bs, graph, log).load(ORG_ID, {"a"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("vendor", ["local", "s3", "azureBlob", "gcs"])
+async def test_a_stored_object_gone_under_its_document_is_absent_on_every_vendor(vendor) -> None:
+    assert await _load_through(_real_reader(vendor), MagicMock()) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("vendor", ["s3", "azureBlob", "gcs"])
+async def test_a_relookup_outage_after_an_object_404_is_read_failed(vendor, caplog) -> None:
+    """The document may have been replaced: whether content exists is unknown. The failure line carries no error text."""
+    log = logging.getLogger("cg42-facts")
+    with caplog.at_level(logging.WARNING):
+        out = await _load_through(_real_reader(vendor, relookup_down=True), log)
+    assert out["a"].read_failed and not out["a"].recognised
+    mine = [r for r in caplog.records if r.name == "cg42-facts"]
+    assert len(mine) == 1 and not getattr(mine[0], "error_message", None)
+    assert "sig=secret" not in mine[0].getMessage() + str(mine[0].__dict__)

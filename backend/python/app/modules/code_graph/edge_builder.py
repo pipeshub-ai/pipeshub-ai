@@ -3665,7 +3665,7 @@ async def build_code_graph_edges(
     # files would otherwise vote alone and bind a Go import the whole build does not).
     repo_globals = await take_repo_globals(index, builder.imports, org_id, facts_source)
     if held_files := held_files | repo_globals.held:
-        facts_source = _Withheld(facts_source, held_files)
+        facts_source = _Withheld(facts_source, held_files, repo_globals.exempt)
     repo_globals.apply(builder.imports)
     builder.result.blocks = len(index.rows)
     builder.result.files_total = len(index.blocks_by_record)
@@ -3733,8 +3733,7 @@ async def build_code_graph_edges(
         # an emptied file still loses its old edges.
         with_blocks = {r for r in reresolve if (index.blocks_by_record[r] is not None)}
         unknown = await _load_facts(facts_source, index, org_id, with_blocks, builder.result, log, guard=guard)
-        if unknown and len(unknown) >= _MIN_MISSING_FACTS_TO_ABORT \
-                and len(unknown) > _MAX_MISSING_FACTS_SHARE * len(with_blocks):
+        if _store_presumed_down(unknown, len(with_blocks), facts_source):
             raise EdgeBuildAbortedError(
                 f"stored facts unreadable for {len(unknown)} of {len(with_blocks)} files; "
                 "keeping the existing edges"
@@ -3887,8 +3886,7 @@ async def _build_full_in_chunks(
 
         unknown = await _load_facts(
             facts_source, index, org_id, set(with_blocks), result, log, guard=guard, park=park, order=with_blocks)
-        if unknown and len(unknown) >= _MIN_MISSING_FACTS_TO_ABORT \
-                and len(unknown) > _MAX_MISSING_FACTS_SHARE * len(with_blocks):
+        if _store_presumed_down(unknown, len(with_blocks), facts_source):
             raise EdgeBuildAbortedError(
                 f"stored facts unreadable for {len(unknown)} of {len(with_blocks)} files; "
                 "keeping the existing edges"
@@ -4090,6 +4088,8 @@ async def _load_facts(
     not fit is found out while loading, not after.
     """
     unknown: set[str] = set()
+    # A withheld file is counted in its config's or the Go vote's one summary line, not once per file and batch.
+    withheld = source.held if isinstance(source, _Withheld) else frozenset()
     ordered = order if order is not None else sorted(record_ids)
     if guard is not None:
         guard("facts begin")
@@ -4107,10 +4107,11 @@ async def _load_facts(
             if facts is None or not facts.recognised:
                 result.facts_missing += 1
                 unknown.add(record_id)
-                log.warning(
-                    "No usable stored facts for record %s; keeping its existing edges",
-                    record_id,
-                )
+                if record_id not in withheld:
+                    log.warning(
+                        "No usable stored facts for record %s; keeping its existing edges",
+                        record_id,
+                    )
                 continue
             result.facts_loaded += 1
             # A spilled index holds the unit's facts beside its rows (``pin``, dropped by ``unpin_all`` when the unit ends),
@@ -4165,16 +4166,23 @@ async def _load_ts_configs(source: CodeFactsSource | None, org_id: str,
 
 
 class _Withheld:
-    """``source`` with ``held`` read as failed: every build path then keeps their edges and owes them, as for an unreadable blob."""
+    """``source`` with ``held`` read as failed: every build path then keeps their edges and owes them, as for an unreadable blob.
+    ``exempt`` (of ``held``) were held by choice, not unreadable: they are no sign the store is down (``_store_presumed_down``)."""
 
-    def __init__(self, source: CodeFactsSource, held: set[str]) -> None:
-        self._source, self._held = source, held
+    def __init__(self, source: CodeFactsSource, held: set[str], exempt: frozenset[str] = frozenset()) -> None:
+        self._source, self.held, self.exempt = source, held, exempt
 
     async def load(self, org_id: str, record_ids: set[str]) -> dict[str, RecordFacts]:
         from app.modules.code_graph.facts_source import RecordFacts
-        out = await self._source.load(org_id, set(record_ids) - self._held)
-        out.update({record_id: RecordFacts(recognised=False, read_failed=True) for record_id in record_ids & self._held})
+        out = await self._source.load(org_id, set(record_ids) - self.held)
+        out.update({record_id: RecordFacts(recognised=False, read_failed=True) for record_id in record_ids & self.held})
         return out
+
+
+def _store_presumed_down(unknown: set[str], files: int, source: CodeFactsSource | None) -> bool:
+    """Whether so many of ``files`` were unreadable that the store is presumed down and the build aborts before any write."""
+    counted = len(unknown - source.exempt) if isinstance(source, _Withheld) else len(unknown)
+    return counted >= _MIN_MISSING_FACTS_TO_ABORT and counted > _MAX_MISSING_FACTS_SHARE * files
 
 
 def _under_changed_ts_configs(configs: TsConfigs, paths: dict[str, str], touched: set[str],
