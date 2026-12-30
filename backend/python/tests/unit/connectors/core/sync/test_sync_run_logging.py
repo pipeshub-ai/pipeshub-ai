@@ -18,6 +18,7 @@ from app.connectors.core.base.connector.connector_service import (
     ConnectorSyncSkippedError,
     IncompleteSyncError,
 )
+from app.connectors.core.base.connector.failure_notices import ProductAccessLostError
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -187,6 +188,17 @@ class TestFailure:
         assert record.levelno == logging.WARNING and record.exc_info is None
         assert end["error_class"] == "auth_expired"
         assert _one(records, "task.failed")[0].levelno == logging.DEBUG
+        assert not [r for r in records if r.levelno >= logging.ERROR]
+
+    async def test_an_account_without_product_access_is_a_forbidden_warning_without_a_stack(self, records) -> None:
+        """The source refused no request, so the error has no status: unclassified, it read as a bug of ours."""
+        with pytest.raises(ProductAccessLostError):
+            await _run(_connector(AsyncMock(side_effect=ProductAccessLostError("the account has no product access"))))
+
+        record, end = _one(records, "sync_run.end")
+        assert record.levelno == logging.WARNING and record.exc_info is None
+        assert end["outcome"] == "failure" and end["error_class"] == "forbidden"
+        assert end["error_type"] == "ProductAccessLostError"
         assert not [r for r in records if r.levelno >= logging.ERROR]
 
     async def test_a_finalizer_error_that_replaces_the_logged_one_is_still_logged(self, records) -> None:
