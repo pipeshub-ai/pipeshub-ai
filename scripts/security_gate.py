@@ -10,7 +10,7 @@ release passes exactly what this file says. A stage fails on a failed case, on a
 cases than it holds (an empty run is not a pass) and on a missing report (pytest died before writing one). A stage
 that cannot run here fails too: a release gate that skipped a stage for want of Docker would read green, as C-13 once
 did. The Docker stages need a daemon and the images the workflow builds first (the sandbox image, and the engine
-images for `engines`); on the shared dev host run them through the lane wrapper.
+images for `engines-1` to `engines-4`); on the shared dev host run them through the lane wrapper.
 
 Every QA14 canary scan (`test_qa14_*.py`) is found by name, so a new scan joins the gate without an edit here.
 """
