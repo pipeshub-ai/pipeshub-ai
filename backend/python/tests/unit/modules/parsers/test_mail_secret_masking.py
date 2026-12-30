@@ -55,6 +55,18 @@ def test_a_token_in_a_link_target() -> None:
     )
 
 
+def test_a_token_in_a_link_target_that_writes_a_character_as_a_reference() -> None:
+    href = f"https://ci.x.test/?t={TOK.replace('_', '&#95;')}"
+    _masked_only_with_the_flag(_one("text/html", "base64", base64.encodebytes(f'<p><a href="{href}">ci</a></p>'.encode())))
+
+
+def test_a_masked_comment_stays_a_comment() -> None:
+    body = f"<p>hi</p><!-- {GEN} -->".encode()
+    page = eml_to_html(_one("text/html", "base64", base64.encodebytes(body)), True)
+    assert "CANARYSECRET" not in page
+    assert "<!--" in page.split("DB_PASSWORD")[0] and "-->" in page.split("DB_PASSWORD")[1]
+
+
 def test_a_quoted_key_in_a_plain_body_is_read_before_its_quotes_are_escaped() -> None:
     _masked_only_with_the_flag(_one("text/plain", "base64", base64.encodebytes(b'{"password": "CANARYSECRET-7f3a9c1e5b2d4086"}\r\n')))
 

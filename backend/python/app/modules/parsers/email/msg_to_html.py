@@ -94,7 +94,11 @@ def body_html(fragment: str) -> str:
         # The text as the HTML reader sees it, character references (&quot;) decoded.
         for node in soup.find_all(string=True):
             if (clean := _scrub(str(node))) != node:
-                node.replace_with(clean)
+                node.replace_with(type(node)(clean))  # a comment stays a comment, hidden
+        # Attribute values decoded too: a link target that writes a token's characters as references (&#95;).
+        for tag in soup.find_all(True):
+            for name, value in tag.attrs.items():
+                tag[name] = [_scrub(v) for v in value] if isinstance(value, list) else _scrub(value)
     return str(soup)
 
 
