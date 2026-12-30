@@ -2058,10 +2058,6 @@ export const getConnectorProgress =
         'Connector not found',
       );
     } catch (error: unknown) {
-      logger.error('Error getting connector progress', {
-        connectorId: req.params.connectorId,
-        error,
-      });
       next(handleBackendError(error, 'get connector progress'));
       return;
     }

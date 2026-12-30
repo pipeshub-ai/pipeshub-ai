@@ -98,6 +98,7 @@ class MemoryWriter:
         key = (change.entity, change.external_id)
         stored = self.links[key].grants if key in self.links else frozenset()
         facts = self.facts(Change(change.entity, change.external_id))
+        facts = replace(facts, undefined_groups=self._undefined(change.add))
         decision = rules.decide_access_change(self._claim(key), change, stored, self.now, facts)
         self._save(key, decision, None)
         return decision
@@ -143,6 +144,10 @@ class MemoryWriter:
         row = self.rows.get((entity, id_)) if id_ is not None else None
         return row.state if row else None
 
+    def _undefined(self, grants: object) -> frozenset[str]:
+        gone = (None, "undefined", "deleted", "swept")
+        return frozenset(g.id for g in grants if g.type == "group" and self.state("group", g.id) in gone)
+
     def facts(self, change: Change) -> Facts:
         entity, key = change.entity, (change.entity, change.external_id)
         now = self.links.get(key) if self.state(*key) == "live" else None
@@ -172,9 +177,7 @@ class MemoryWriter:
             source_uses_all=self.uses_all(),
             deleting_below=self.remove_first and self.deleting_below(key),
             deleting_above=self.remove_first and self._under_a_delete(entity, container, parent),
-            undefined_groups=frozenset(
-                g.id for g in named if g.type == "group" and self.state("group", g.id) in (None, "undefined")
-            ),
+            undefined_groups=self._undefined(named),
             round=self.round,
             session_round=self.sessions.get(change.session),
             **self.capabilities,

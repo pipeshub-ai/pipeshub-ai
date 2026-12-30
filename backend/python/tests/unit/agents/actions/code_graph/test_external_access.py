@@ -23,6 +23,7 @@ from app.api.routes import code_graph as routes
 from app.config.constants.arangodb import ProgressStatus
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.entities import RecordType
+from app.modules.code_graph.version import EDGE_RULES_VERSION
 from app.modules.retrieval.selection_scope import SelectionTooLargeError
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from app.utils.error_class import classify_error
@@ -344,6 +345,26 @@ async def test_impact_route_takes_edge_types_and_names_a_bad_one(blobs, monkeypa
     assert "unknown edge_types ['CALLZ']" in bad.json()["error"]
 
 
+async def test_impact_and_search_routes_hand_on_offset_and_refuse_a_negative_one(blobs, monkeypatch) -> None:
+    passed: list[tuple[str, object]] = []
+    for name in ("impact", "search_code"):
+        real = getattr(routes.CodeGraph, name)
+
+        async def spy(self, *, _name=name, _real=real, **kwargs):  # noqa: ANN202
+            passed.append((_name, kwargs.get("offset")))
+            return await _real(self, **kwargs)
+        monkeypatch.setattr(routes.CodeGraph, name, spy)
+    client = _client(Repos())
+    target = {"repo": "acme/admin", "file_path": MAIN, "qualified_name": "function:create_app"}
+    assert client.post("/api/v1/code-graph/impact", json={**target, "offset": 3}).status_code == 200
+    assert client.post("/api/v1/code-graph/search",
+                       json={"repo": "acme/admin", "pattern": "create_app", "offset": 2}).status_code == 200
+    assert passed == [("impact", 3), ("search_code", 2)]
+    assert client.post("/api/v1/code-graph/impact", json={**target, "offset": -1}).status_code == 422
+    assert client.post("/api/v1/code-graph/search",
+                       json={"repo": "acme/admin", "pattern": "x", "offset": -1}).status_code == 422
+
+
 async def test_impact_of_diff_route_answers_for_one_repo_and_refuses_an_empty_patch() -> None:
     client = _client(Repos())
     patch = f"--- a/{MAIN}\n+++ b/{MAIN}\n@@ -2 +2 @@\n-a\n+b\n"
@@ -436,7 +457,7 @@ async def test_repos_route_reports_each_repos_graph_status() -> None:
                 failed = filters.get("syncPointKey", "").startswith("g-admin-code")
                 return [{"lastEdgeBuildAt": 1700, "edgeBuildStatus":
                          "failed" if failed else "ready",
-                         "edgeBuildLastError": "boom" if failed else None}]
+                         "edgeBuildLastError": "boom" if failed else None, "edgeBuildVersion": EDGE_RULES_VERSION}]
             return await super().get_nodes_by_filters(collection, filters, return_fields,
                                                       transaction, raise_on_error)
 
@@ -470,7 +491,8 @@ class _Indexing(Repos):
     async def get_nodes_by_filters(self, collection, filters, return_fields=None, transaction=None,
                                    raise_on_error=False) -> list[dict]:
         if collection == "syncPoints":
-            return [{"lastEdgeBuildAt": 1700, "edgeBuildStatus": "ready", "graphCommit": "a" * 40}]
+            return [{"lastEdgeBuildAt": 1700, "edgeBuildStatus": "ready", "graphCommit": "a" * 40,
+                     "edgeBuildVersion": EDGE_RULES_VERSION}]
         return await super().get_nodes_by_filters(collection, filters, return_fields, transaction, raise_on_error)
 
     async def get_nodes_by_field_in(self, collection, field_name, field_values, return_fields=None,

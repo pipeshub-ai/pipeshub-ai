@@ -166,8 +166,10 @@ async def sweep_orphan_page(
     """The body of ``IGraphDBProvider.delete_orphan_nodes``: one page, see there."""
     check_orphan_collection(collection)
     filters, owned = _owned(org_id, collection)
+    # The first page is read from the empty key: with a key to start after, the (orgId, id) index gives the page in order. Without one Neo4j
+    # read and sorted every node of the organisation.
     rows = await graph.get_documents_paginated(
-        collection, limit=limit, filters=filters, sort_field="_key", after_key=after_key,
+        collection, limit=limit, filters=filters, sort_field="_key", after_key=after_key or "",
         return_fields=["_key", *ORPHAN_FIELDS], raise_on_error=True,
     )
     page = empty_page()
