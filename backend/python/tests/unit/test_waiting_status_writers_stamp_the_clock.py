@@ -27,6 +27,7 @@ NOT_STAMPED = {
     ("services/chat_attachments/uploads.py", "attachment_record_doc"): "a chat attachment's record: an upload the sweep never republishes (not eligible), created in place",
     ("connectors/api/router.py", "_record_as_of"): "a reply that describes an earlier version of an artifact, not a write",
     ("connectors/services/vector_store_rebuild.py", "_park_unsent"): "the expectation of a write that parks the record again (AUTO_INDEX_OFF), not a write of QUEUED",
+    ("services/messaging/kafka/handlers/record.py", "_switch_off_again"): "the expectation of a write that turns the record off again (AUTO_INDEX_OFF), not a write of QUEUED",
     **waiting_status_writers_extra()[0],
 }
 # The dict writers that set the clock beside the status (or through the QUEUE kind), listed so a new one is seen by whoever adds it.

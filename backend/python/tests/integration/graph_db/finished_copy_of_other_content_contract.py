@@ -1488,7 +1488,7 @@ async def test_a_copy_stored_for_a_reader_is_not_shared(world: World, two_reader
     assert (first["indexingStatus"], first["md5Checksum"]) == (ProgressStatus.AUTO_INDEX_OFF.value, runs.new_md5)
     held = first["virtualRecordId"]
     assert (_text_of(world, held), world.copies[held].get("md5_hash")) == (EARLIER, None), "the copy names no checksum"
-    assert await runs.rebuild_vectors("first") == ["first"]
+    assert await runs.rebuild_vectors("first") == [], "it was never indexed, so there is nothing to rebuild"
     first = await world.stored("first")
     assert (first["indexingStatus"], first["md5Checksum"], first["virtualRecordId"]) == (ProgressStatus.AUTO_INDEX_OFF.value, runs.new_md5, held)
 
