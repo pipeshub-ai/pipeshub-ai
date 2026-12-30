@@ -1406,8 +1406,10 @@ not a failed, Neo4j, ArangoDB or PostgreSQL) answers 503 with `Retry-After: 5`
 after `CODE_GRAPH_DEADLINE_SECONDS` (45 by default, `0` turns it off). On a
 hung PostgreSQL the answer can come up to about 5 s later, while the cancelled
 statement is rolled back. Keep the setting under 55 s, so the 503 reaches the
-MCP server and the web app before they stop waiting at 60 s. Compose does not
-pass it on: set it in the query service's `environment:`.
+MCP server and the web app's code tools before they stop waiting at 60 s. The
+web app's repository list (`/repos`) stops waiting at 15 s, so with a setting above
+that (the default included) it shows its own timeout error instead of the 503.
+Compose does not pass it on: set it in the query service's `environment:`.
 
 `/mcp` accepts OAuth access tokens and personal access tokens, not web session
 tokens. A client that sends the RFC 8707 `resource` parameter (this instance's
