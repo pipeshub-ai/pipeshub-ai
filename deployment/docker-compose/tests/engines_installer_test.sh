@@ -555,7 +555,7 @@ run_install() { # args: installer args... ; extra environment in RUN_ENV (array)
   RC=0
   OUT="$(cd "$WORK" && env PATH="$BIN:$PATH" HOME="$TMP_ROOT" STATE="$STATE" DOCKER_LOG="$DOCKER_LOG" \
     CURL_LOG="$CURL_LOG" BUILD_LOG="$BUILD_LOG" APP_IMAGE_FS="${APP_IMAGE_FS:-}" HOST_PYTHON="$HOST_PYTHON" \
-    ALLOW_HOST_PYTHON=1 ${caps[@]+"${caps[@]}"} \
+    ALLOW_HOST_PYTHON=1 DOCKER_DEFAULT_PLATFORM= ${caps[@]+"${caps[@]}"} \
     RUNTIMES_JSON="{\"runc\":{\"path\":\"runc\"},\"runsc\":{\"path\":\"$BIN/runsc\",\"runtimeArgs\":[\"--oci-seccomp\"]}}" \
     PIPESHUB_GVISOR_BIN_DIR="$BIN" HEALTH_WAIT_SECS=6 SANDBOX_BROKER_WAIT_SECS=6 ENGINES_DOCTOR_WAIT_SECS=0 \
     ${RUN_ENV[@]+"${RUN_ENV[@]}"} bash ./install.sh "$@" <"${RUN_STDIN:-/dev/null}" 2>&1)" || RC=$?
