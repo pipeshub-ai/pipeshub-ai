@@ -52,7 +52,7 @@ from app.connectors.core.registry.tool_builder import (
     ToolsetBuilder,
     ToolsetCategory,
 )
-from app.utils.error_class import log_failure
+from app.utils.error_class import log_failure, retry_later
 from app.utils.record_access import knowledge_user_id_of
 
 from .diff_impact import impact_of_diff_impl
@@ -327,12 +327,15 @@ class CodeGraph:
                 result = await call()
             except AmbiguousRepoError as exc:
                 return {"error": str(exc), "repos": exc.repos}
-            except Exception:
-                # The exception text can name hosts, queries and internal paths;
-                # the model gets an id to quote, the log keeps the detail (S-9).
+            except Exception as exc:
+                # The exception text can name hosts, queries and internal paths: the model gets an id
+                # to quote, the log the class and type (S-9). An outage asks the HTTP caller to retry.
                 error_id = uuid4().hex[:12]
-                self._log.exception("codegraph %s failed (error id %s)", name, error_id)
-                return {"error": f"{failure} (error id {error_id})"}
+                log_failure(self._log, "code_graph.tool_failed", exc, include_error_text=False, tool=name, error_id=error_id)
+                failed: dict[str, Any] = {"error": f"{failure} (error id {error_id})"}
+                if retry_later(exc):
+                    failed[UNAVAILABLE_KEY] = True
+                return failed
         graph, org = self._graph_provider, self._org_id
         try:
             result = await attach_indexed_commit(
