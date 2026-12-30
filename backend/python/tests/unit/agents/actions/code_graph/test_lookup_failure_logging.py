@@ -52,14 +52,13 @@ async def test_the_walk_itself_raises_without_a_line(caplog: pytest.LogCaptureFi
 
 
 @pytest.mark.parametrize("error", [unmarked, marked_internal], ids=["unrecorded", "client_recorded"])
-async def test_a_failed_path_lookup_is_one_text_free_line(caplog: pytest.LogCaptureFixture, error: object) -> None:
+async def test_a_failed_path_lookup_raises_without_a_line(caplog: pytest.LogCaptureFixture, error: object) -> None:
+    """The tool that asked logs it once and answers "try again" (test_access_check_failure.py)."""
     graph = MagicMock()
     graph.get_file_paths_for_records = AsyncMock(side_effect=error())
-    with caplog.at_level(logging.DEBUG, logger=OPS):
-        assert await ops.path_for_record(graph, "org-1", "rec-1") is None
-    cls, level = ("unavailable", logging.WARNING) if error is unmarked else ("internal", logging.ERROR)
-    fields = failure_line(caplog.records, "code_graph.path_lookup.failed", cls, level, *SENTINELS, handler="path_for_record")
-    assert fields["record_id"] == "rec-1"
+    with caplog.at_level(logging.DEBUG, logger=OPS), pytest.raises((ConnectionError, RuntimeError)):
+        await ops.path_for_record(graph, "org-1", "rec-1")
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
 async def test_a_record_with_no_path_is_none_without_a_line(caplog: pytest.LogCaptureFixture) -> None:

@@ -18,6 +18,8 @@ export interface HealthCheckFlags {
   locality?: 'local';
   /** The caller saves the endpoint the check answers with (see `correctedEndpoint`). */
   correctEndpoint?: boolean;
+  /** The save sets a custom reasoning effort: refuse it unless the provider takes it as typed. */
+  checkReasoningEffort?: boolean;
 }
 
 /**
@@ -61,6 +63,7 @@ export async function healthCheckModel(
   unavailable?: Error;
   status?: number;
   endpoint?: string;
+  reasonCode?: string;
 }> {
   const options: AICommandOptions = {
     uri: `${appConfig.aiBackend}/api/v1/health-check/${encodeURIComponent(modelType)}`,
@@ -89,10 +92,13 @@ export async function healthCheckModel(
   const data = (response?.data ?? {}) as {
     message?: string;
     error?: { message?: string };
+    details?: { error_code?: unknown };
   };
+  const reasonCode = data.details?.error_code;
   return {
     ok: false,
     message: data.message || data.error?.message || 'Health check failed',
     status: response?.statusCode,
+    ...(typeof reasonCode === 'string' ? { reasonCode } : {}),
   };
 }

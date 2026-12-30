@@ -353,6 +353,9 @@ def test_the_same_bytes_rule_is_a_pure_function_of_the_record_and_the_event() ->
     assert not decide(event_type=EventTypes.REINDEX_RECORD.value)
     assert not decide(data={"forceReindex": True})
     assert not decide(rec={**record, "contentRev": "x"})
+    # A record that must be scanned for secrets is skipped only once a scan of it is recorded.
+    assert not decide(scans_for_secrets=True)
+    assert decide(scans_for_secrets=True, rec={**record, "secretsRedacted": 0})
 
 
 @pytest.mark.asyncio
@@ -471,3 +474,14 @@ async def test_a_skip_of_an_html_record_stores_the_checksum_of_the_normalised_co
     await world.ep._restore_indexed_fields(dict(world.state), "rec-1", html, content_revision(html))
 
     assert world.state["md5Checksum"] == _md5(world, html) != hashlib.md5(html).hexdigest()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("scanned", "runs"), [(None, True), (0, False)], ids=["never scanned", "scanned"])
+async def test_a_repository_text_file_never_scanned_is_indexed_again_once(scanned, runs) -> None:
+    """The same-bytes skip is wired to the scan rule at the event, not only in the pure rule."""
+    node = {"contentRev": content_revision(NEW), "connectorName": "LOCAL REPOSITORY", "secretsRedacted": scanned}
+    world = _World(node=node)
+    world.state["md5Checksum"] = hashlib.md5(NEW).hexdigest()
+    await world.run(world.event(NEW, connectorName="LOCAL REPOSITORY"))
+    assert (world.ingress.redrive_unchanged.await_count == 0) is runs

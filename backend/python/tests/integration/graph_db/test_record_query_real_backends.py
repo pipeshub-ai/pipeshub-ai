@@ -49,6 +49,7 @@ from app.config.constants.arangodb import (
     OriginTypes,
     ProgressStatus,
 )
+from app.connectors.core.base.data_processor.record_people import link_record_people
 from app.exceptions.graph_db_exceptions import GraphWriteError
 from app.models.entities import (
     CommentRecord,
@@ -555,6 +556,8 @@ def _expected_row(g: Graph, name: str, pushed: Pushdown | None = None) -> dict[s
         # Every seeded record is written at version 1, without a source's own fields or claims read from its text.
         "version": 1, "sourceAttributes": None, "extractedAttributes": None, "valuesAsOf": None, "sourceVersion": None,
         "contentState": None,
+        # No seeded record has commenters read.
+        "commenterCount": None, "commenterEdges": 0, "assigneeStated": False if spec.kind == "ticket" else None,
         "entities": [e for e in (pushed or {}).get("entities", [])
                      if e["type"] in CLASSIFIED_ENTITY_TYPES and _entity_holds(g, name, e)],
     }
@@ -803,7 +806,8 @@ async def test_hydration_shapes_and_missing_values(seeded: Graph) -> None:
         assert set(row) == {"_key", "externalRecordId", "recordName", "recordType", "connectorName", "connectorId", "recordGroupId",
                             "webUrl", "createdAt", "updatedAt", "ticket", "deal", "project", "pullRequest", "people", "organizations", "links",
                             "extractionStatus", "indexingStatus", "hasIndexedCopy", "virtualRecordId", "contentRev", "mimeType", "version",
-                            "sourceAttributes", "extractedAttributes", "valuesAsOf", "sourceVersion", "contentState", "entities"}
+                            "sourceAttributes", "extractedAttributes", "valuesAsOf", "sourceVersion", "contentState", "entities",
+                            "commenterCount", "commenterEdges", "assigneeStated"}
     assert by_key["u3"]["extractionStatus"] == "FAILED"
     assert by_key["u1"]["extractionStatus"] == "NOT_STARTED" and by_key["t1"]["extractionStatus"] == "COMPLETED"
     assert by_key["u1"]["indexingStatus"] == "COMPLETED" and by_key["u1"]["entities"] == []
@@ -3005,3 +3009,147 @@ async def test_a_condition_leaves_out_the_types_that_never_have_the_field_on_eve
         assert await told(cond) == await told({"any_of": [cond, cond]})
     files = {"field": "record_type", "in": ["FILE", "CONFLUENCE_PAGE"]}
     assert await told(labelled, files) == (0, {}, 0, {"labels": 5})
+
+
+# ---------------------------------------------------------------- commenters
+
+
+async def _write_commenter_edge_unnoted(g: Graph, record: str, person: str) -> None:
+    """A COMMENTED_BY edge written beside the providers' writers, so no role-carrier pair is noted with it: what only the
+    carry-forward's probe of the store can find."""
+    if isinstance(g.graph, Neo4jProvider):
+        await g.graph.client.execute_query(
+            "MATCH (r:Record {id: $rid}) MATCH (p) WHERE (p:User OR p:Person) AND p.id = $pid "
+            "CREATE (r)-[:ENTITYRELATIONS {edgeType: 'COMMENTED_BY', origin: 'INFERRED', createdAtTimestamp: 1}]->(p)",
+            parameters={"rid": g.rid(record), "pid": g.nid(person)})
+        return
+    collection = C.USERS.value if PEOPLE[person] == "user" else C.PEOPLE.value
+    if g.store == "postgres":
+        await g.sql("INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc) VALUES ($1, $2, $3, $4, $5, $6, 'COMMENTED_BY', "
+                    "jsonb_build_object('edgeType', 'COMMENTED_BY', 'origin', 'INFERRED', 'createdAtTimestamp', 1))",
+                    C.ENTITY_RELATIONS.value, C.RECORDS.value, g.rid(record), collection, g.nid(person))
+        return
+    await g.graph.http_client.execute_aql(
+        f"INSERT {{_from: @f, _to: @t, edgeType: 'COMMENTED_BY', origin: 'INFERRED', createdAtTimestamp: 1}} "
+        f"INTO {C.ENTITY_RELATIONS.value}",
+        {"f": f"{C.RECORDS.value}/{g.rid(record)}", "t": f"{collection}/{g.nid(person)}"})
+
+
+def _commenter_edges(g: Graph, record: str, *people: str) -> list[dict[str, Any]]:
+    return [{"_from": f"{C.RECORDS.value}/{g.rid(record)}",
+             "_to": f"{C.USERS.value if PEOPLE[p] == 'user' else C.PEOPLE.value}/{g.nid(p)}",
+             "edgeType": "COMMENTED_BY", "origin": "INFERRED", "createdAtTimestamp": 1, "updatedAtTimestamp": 1}
+            for p in people]
+
+
+async def _row_of(g: Graph, name: str) -> dict[str, Any]:
+    rows = await g.graph.get_record_query_rows(
+        g.org, admitted=AdmittedIds.for_system_job(g.org, [g.rid(name)]), pushdown=Pushdown(), timeout_seconds=30)
+    assert len(rows) == 1
+    return rows[0]
+
+
+@pytest.mark.parametrize("named", [{"assignee": "Lee"}, {"assignee_email": "lee@example.test"}, {"assignee_source_id": ["src-1"]}])
+async def test_a_row_says_whether_the_ticket_names_an_assignee_with_or_without_an_edge(seeded: Graph, named: dict[str, Any]) -> None:
+    g = seeded
+    record = _record(g, "t4", SPECS["t4"])
+    for name, value in named.items():
+        setattr(record, name, value)
+    # Saved without linking its people, as when the assignee could not be written.
+    await g.graph.batch_upsert_records([record])
+    row = await _row_of(g, "t4")
+    assert row["assigneeStated"] is True and "Lee" not in str(row) and "lee@example.test" not in str(row)
+    # Nobody assigned any more: the stored name goes with the next sync.
+    await g.graph.batch_upsert_records([_record(g, "t4", SPECS["t4"])])
+    assert (await _row_of(g, "t4"))["assigneeStated"] is False
+
+
+async def test_a_row_says_whether_a_pull_request_names_an_assignee_and_nothing_for_a_record_that_cannot(seeded: Graph) -> None:
+    g = seeded
+    base = {"org_id": g.org, "origin": OriginTypes.CONNECTOR, "connector_name": JIRA, "connector_id": g.app(JIRA), "version": 1,
+            "record_type": RecordType.PULL_REQUEST, "status": "OPEN"}
+    named = {"login": {"assignee": ["lee"]}, "mail": {"assignee_email": ["lee@example.test"]}, "none": {}}
+    pulls = {key: PullRequestRecord(**base, id=f"{g.org}-pr-{key}", external_record_id=f"pr-{key}", record_name=key, **who)
+             for key, who in named.items()}
+    await g.graph.batch_upsert_records(list(pulls.values()))
+    ids = [p.id for p in pulls.values()]
+    rows = await g.graph.get_record_query_rows(
+        g.org, admitted=AdmittedIds.for_system_job(g.org, ids), pushdown=Pushdown())
+    assert {r["recordName"]: r["assigneeStated"] for r in rows} == {"login": True, "mail": True, "none": False}
+    deal = next(name for name in LIVE if SPECS[name].kind == "deal")
+    assert (await _row_of(g, deal))["assigneeStated"] is None
+
+
+async def test_a_row_carries_the_commenter_count_and_the_stores_own_count_of_commenter_edges(seeded: Graph) -> None:
+    g = seeded
+    others = [e for e in PERSON_EDGES if e != "COMMENTED_BY"]
+    # Ann, an outsider and another org's member: only this org's people are counted.
+    await g.graph.replace_record_entity_relations(
+        g.rid("t4"), [C.USERS.value, C.PEOPLE.value], "INFERRED", _commenter_edges(g, "t4", "ann", "pete", "zed"),
+        keep_edge_types=others)
+    await g.graph.batch_update_nodes([{"id": g.rid("t4"), "commenterCount": 3}], C.RECORDS.value)
+    row = await _row_of(g, "t4")
+    assert (row["commenterCount"], row["commenterEdges"]) == (3, 2)
+    assert sorted(p["name"] for p in row["people"] if p["role"] == "COMMENTED_BY") == ["Ann", "Pete"]
+    untouched = await _row_of(g, "t1")
+    assert (untouched["commenterCount"], untouched["commenterEdges"]) == (None, 0)
+
+
+async def test_a_sync_that_does_not_write_commenters_keeps_their_edges_and_count(seeded: Graph) -> None:
+    # A build that does not write commenters (or a sync that did not read them) after one that did: nothing is lost.
+    g = seeded
+    others = [e for e in PERSON_EDGES if e != "COMMENTED_BY"]
+    await g.graph.replace_record_entity_relations(
+        g.rid("t4"), [C.USERS.value, C.PEOPLE.value], "INFERRED", _commenter_edges(g, "t4", "ann"),
+        keep_edge_types=others)
+    await g.graph.batch_update_nodes([{"id": g.rid("t4"), "commenterCount": 2}], C.RECORDS.value)
+    record = _record(g, "t4", SPECS["t4"])
+    assert record.commenters is None
+    await g.graph.batch_upsert_records([record])
+    await link_record_people(record, g.graph, logger)
+    row = await _row_of(g, "t4")
+    assert (row["commenterCount"], row["commenterEdges"]) == (2, 1)
+
+
+async def test_the_carry_forward_adds_what_a_writer_wrote_in_between_in_one_call(seeded: Graph) -> None:
+    g = seeded
+    app = g.connectors[ZENDESK]
+    before = await _backfilled(g, app)
+    assert "TICKET:COMMENTED_BY" not in before
+    # Exact under the set before commenters, and an edge of the new type written since, with no pair noted.
+    await _write_commenter_edge_unnoted(g, "t4", "ann")
+    await _set_node_state(g, app, roleCarriersVersion=graph_utils.superseded_role_carriers_version())
+    assert (await g.graph.get_role_carriers(g.org, [app]))[app] is None
+    # One call, though a page of one record would need several: the probe, not the pages, made it exact.
+    assert await g.graph.backfill_role_carriers(g.org, app, limit=1) is True
+    assert (await g.graph.get_role_carriers(g.org, [app]))[app] == before | {"TICKET:COMMENTED_BY"}
+    assert await _node_state(g, app, "roleCarriersClaim", "roleCarriersAfter") == {
+        "roleCarriersClaim": None, "roleCarriersAfter": None}
+
+
+async def test_a_carry_forward_with_nothing_of_the_new_type_keeps_the_set(seeded: Graph) -> None:
+    g = seeded
+    app = g.connectors[JIRA]
+    before = await _backfilled(g, app)
+    await _set_node_state(g, app, roleCarriersVersion=graph_utils.superseded_role_carriers_version())
+    assert await g.graph.backfill_role_carriers(g.org, app, limit=1) is True
+    assert (await g.graph.get_role_carriers(g.org, [app]))[app] == before
+
+
+async def test_a_set_exact_under_any_other_version_is_paged_again(seeded: Graph) -> None:
+    g = seeded
+    app = g.connectors[ZENDESK]
+    await _backfilled(g, app)
+    await _set_node_state(g, app, roleCarriersVersion="0000000000000000")
+    assert await g.graph.backfill_role_carriers(g.org, app, limit=1) is False
+    assert await _pages(g, app, limit=1) > 1
+
+
+async def test_the_commenter_backfill_stamps_are_read_per_connector_of_the_org(seeded: Graph) -> None:
+    g = seeded
+    zendesk, jira = g.connectors[ZENDESK], g.connectors[JIRA]
+    await _set_node_state(g, zendesk, commentersBackfilled=1)
+    stamps = await g.graph.get_commenter_backfill_stamps(g.org, [zendesk, jira, "no-such-app"])
+    assert stamps == {zendesk: 1, jira: None}
+    assert await g.of(g.other).get_commenter_backfill_stamps(g.other, [zendesk]) == {}
+    assert await g.graph.get_commenter_backfill_stamps(g.org, []) == {}

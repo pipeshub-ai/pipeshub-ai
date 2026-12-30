@@ -45,7 +45,7 @@ from app.sources.client.notion.notion import NotionRESTClientViaOAuth
 from app.utils.logger import log_record_fields
 from app.utils.public_http import PublicFetchResponse
 from tests.support.data_store import runs_in_its_transaction
-from tests.support.log_capture import logged_line, warnings_of
+from tests.support.log_capture import assert_not_logged, logged_line, warnings_of
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -1066,6 +1066,40 @@ class TestNotionSyncUsersWorkspace:
         )
 
     @pytest.mark.asyncio
+    async def test_sync_users_logs_ids_and_no_workspace_or_member_name(self, caplog: pytest.LogCaptureFixture) -> None:
+        connector = _make_connector()
+        connector.logger = logging.getLogger("test.notion.sync_users_names")
+        caplog.set_level(logging.DEBUG, logger=connector.logger.name)
+        tx_store = connector.data_store_provider.transaction.return_value.__aenter__.return_value
+        tx_store.get_record_group_by_external_id = AsyncMock(return_value=None)
+        connector._add_users_to_workspace_permissions = AsyncMock()
+        no_email = {"id": "person-2", "type": "person", "name": "Omar Haddad", "person": {}}
+        mock_ds = MagicMock()
+        mock_ds.list_users = AsyncMock(return_value=_make_api_response(success=True, data={
+            "results": [
+                {"id": "person-1", "type": "person", "name": "Alice", "person": {"email": "alice@example.com"}},
+                no_email,
+                {"id": "partial-1", "name": "Priya Nair"},
+                {"id": "bot-1", "type": "bot",
+                 "bot": {"workspace_id": "ws-1", "workspace_name": "Dana Reyes's Notion"}},
+            ],
+            "has_more": False,
+            "next_cursor": None,
+        }))
+        mock_ds.retrieve_user = AsyncMock(return_value=_make_api_response(success=True, data=no_email))
+        connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
+
+        await connector._sync_users()
+
+        assert_not_logged(caplog.records, "Dana", "Reyes", "Omar", "Haddad", "Priya", "Nair")
+        logged_line(caplog.records, logging.INFO, "Extracted workspace info", "ws-1")
+        logged_line(caplog.records, logging.INFO, "Created workspace record group", "ws-1")
+        logged_line(caplog.records, logging.WARNING, "no email address", "person-2")
+        logged_line(caplog.records, logging.DEBUG, "Skipping user", "partial-1")
+        group = connector.data_entities_processor.on_new_record_groups.await_args.args[0][0][0]
+        assert group.name == "Dana Reyes's Notion"
+
+    @pytest.mark.asyncio
     async def test_sync_users_grants_workspace_perms_after_bot_page(self):
         connector = _make_connector()
         person_page = _make_api_response(success=True, data={
@@ -1498,15 +1532,15 @@ class TestNotionFetchBlockChildrenRecursiveBasic:
 
     @pytest.mark.asyncio
     async def test_fetch_block_children_non_dict_response(self):
-        """Handles non-dict response data gracefully."""
+        """A non-object answer is a failed read."""
         connector = _make_connector()
         mock_ds = MagicMock()
         resp = _make_api_response(success=True, data="not a dict")
         mock_ds.retrieve_block_children = AsyncMock(return_value=resp)
         connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
 
-        result = await connector._fetch_block_children_recursive("page-1")
-        assert result == []
+        with pytest.raises(HTTPException):
+            await connector._fetch_block_children_recursive("page-1")
 
 
 class TestNotionFetchPageAttachmentsAndComments:
@@ -2205,7 +2239,7 @@ class TestNotionFetchBlockChildrenRecursive:
         assert exc_info.value.status_code == 409
 
     @pytest.mark.asyncio
-    async def test_non_dict_data_returns_empty(self):
+    async def test_non_dict_data_raises(self):
         connector = _make_connector()
         resp = MagicMock()
         resp.success = True
@@ -2215,8 +2249,8 @@ class TestNotionFetchBlockChildrenRecursive:
             return_value=MagicMock(retrieve_block_children=AsyncMock(return_value=resp))
         )
 
-        blocks = await connector._fetch_block_children_recursive("page-1")
-        assert blocks == []
+        with pytest.raises(HTTPException):
+            await connector._fetch_block_children_recursive("page-1")
 
     @pytest.mark.asyncio
     async def test_transport_error_is_not_swallowed(self):
@@ -4248,13 +4282,13 @@ class TestFetchBlockChildrenRecursive:
         assert exc_info.value.status_code == 429
 
     @pytest.mark.asyncio
-    async def test_non_dict_response(self):
+    async def test_non_dict_response_raises(self):
         conn = _make_connector_fullcov()
         ds = MagicMock()
         ds.retrieve_block_children = AsyncMock(return_value=_api_resp(True, "not a dict"))
         conn._get_fresh_datasource = AsyncMock(return_value=ds)
-        result = await conn._fetch_block_children_recursive("page-1")
-        assert result == []
+        with pytest.raises(HTTPException):
+            await conn._fetch_block_children_recursive("page-1")
 
     @pytest.mark.asyncio
     async def test_pagination(self):
@@ -4354,13 +4388,13 @@ class TestFetchCommentsForBlock:
             await conn._fetch_comments_for_block("block-1")
 
     @pytest.mark.asyncio
-    async def test_non_dict_data_returns_empty(self):
+    async def test_non_dict_data_raises(self):
         conn = _make_connector_fullcov()
         ds = MagicMock()
         ds.retrieve_comments = AsyncMock(return_value=_api_resp(True, "not a dict"))
         conn._get_fresh_datasource = AsyncMock(return_value=ds)
-        result = await conn._fetch_comments_for_block("block-1")
-        assert result == []
+        with pytest.raises(HTTPException):
+            await conn._fetch_comments_for_block("block-1")
 
     @pytest.mark.asyncio
     async def test_parse_error_on_failure_response(self):
@@ -4492,14 +4526,13 @@ class TestFetchAttachmentBlocksAndBlockIds:
         assert "child-b" in block_ids
 
     @pytest.mark.asyncio
-    async def test_non_dict_data(self):
+    async def test_non_dict_data_raises(self):
         conn = _make_connector_fullcov()
         ds = MagicMock()
         ds.retrieve_block_children = AsyncMock(return_value=_api_resp(True, "not a dict"))
         conn._get_fresh_datasource = AsyncMock(return_value=ds)
-        attachments, block_ids = await conn._fetch_attachment_blocks_and_block_ids_recursive("page-1")
-        assert attachments == []
-        assert block_ids == []
+        with pytest.raises(Exception, match="not an object"):
+            await conn._fetch_attachment_blocks_and_block_ids_recursive("page-1")
 
     @pytest.mark.asyncio
     async def test_image_with_children_recurses(self):

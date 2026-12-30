@@ -9,7 +9,6 @@ Pure functions, so the whole table is testable without a parser or a graph.
 """
 from __future__ import annotations
 
-import codecs
 from dataclasses import dataclass
 from enum import Enum
 
@@ -23,7 +22,7 @@ from app.modules.parsers.code_parser.file_role import (
     is_minified_content,
 )
 from app.modules.parsers.code_parser.lang_config import config_for_extension
-from app.modules.parsers.code_parser.secret_scan import MAX_SCAN_BYTES
+from app.modules.parsers.code_parser.secret_scan import MAX_SCAN_BYTES, looks_binary
 from app.utils.user_errors import (
     BINARY_FILE_SKIPPED,
     GENERATED_FILE_SKIPPED,
@@ -87,12 +86,6 @@ _DATA_WITHOUT_A_PARSER = frozenset({"ndjson", "jsonl"})
 _LFS_POINTER_PREFIX = b"version https://git-lfs.github.com/spec/v1\n"
 _LFS_POINTER_MAX_BYTES = 1024
 
-# What git reads to call a file binary.
-_BINARY_SNIFF_BYTES = 8000
-# UTF-16 and UTF-32 text is full of NUL bytes and still decodes.
-_WIDE_TEXT_BOMS = (
-    codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE, codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE,
-)
 
 
 def _extension(file_name: str | None) -> str:
@@ -104,11 +97,6 @@ def _extension(file_name: str | None) -> str:
 def _declared_extension(extension: str | None) -> str:
     ext = (extension or "").lower().lstrip(".")
     return "" if ext == "unknown" else ext
-
-
-def _looks_binary(content: bytes) -> bool:
-    head = content[:_BINARY_SNIFF_BYTES]
-    return not head.startswith(_WIDE_TEXT_BOMS) and b"\x00" in head
 
 
 def _skip(cause: SkipCause, reason: str) -> CodeFilePlan:
@@ -186,7 +174,7 @@ def plan_code_file(
     if lines and repository_file:
         if size > limit:
             return _skip(SkipCause.TOO_LARGE, too_large)
-        if _looks_binary(content):
+        if looks_binary(content):
             return _skip(SkipCause.BINARY, BINARY_FILE_SKIPPED)
         return CodeFilePlan(CodeFileRoute.CODE, parser=lines[1], extension=lines[0])
 
@@ -270,6 +258,6 @@ def repository_text_skip(content: bytes) -> CodeFilePlan | None:
     limit = engine.MAX_FILE_SIZE_BYTES
     if size > limit:
         return _skip(SkipCause.TOO_LARGE, text_file_too_large(size, limit, repository_file=True))
-    if _looks_binary(content):
+    if looks_binary(content):
         return _skip(SkipCause.BINARY, BINARY_FILE_SKIPPED)
     return None

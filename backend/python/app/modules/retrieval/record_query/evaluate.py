@@ -22,6 +22,12 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from app.config.constants.arangodb import EntityRelations
+from app.connectors.core.base.data_processor.commenters import (
+    COMMENTER_COUNT_FIELD,
+    COMMENTER_EDGES_ROW_KEY,
+    comment_record_types,
+)
 from app.models.entities import pull_request_state_category
 from app.models.work_state import state_category_of
 from app.modules.attributes.canonical import Case, canonical_keyword, keyword_set
@@ -315,10 +321,12 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
         return _field(cond, row)
     if isinstance(cond, PersonCondition):
         edges = set(ROLE_EDGES[cond.person.role]) if cond.person.role else set(ROLE_OF_EDGE)
+        if edges == {COMMENTED_BY}:
+            return _commenter(row, set(cond.person.ids or ()), missing=cond.person.missing if cond.asks_missing else None)
         if cond.asks_missing:
             return _role_held(row, edges, str(cond.person.role), missing=bool(cond.person.missing))
         return _person(row, edges, set(cond.person.ids or ()), recall=recall,
-                       one_person_role=cond.person.role in SINGLE_PERSON_ROLES)
+                       one_person_role=cond.person.role in SINGLE_PERSON_ROLES, nobody_is_known=cond.person.role == ASSIGNEE)
     if isinstance(cond, MentionCondition):
         if cond.record_ids is not None and row.get("_key") in cond.record_ids:
             return Verdict(True)
@@ -390,7 +398,59 @@ ROLE_CARRIERS = "roleCarriers"
 ROLES_HELD = "rolesHeld"
 
 
-def _person(row: Row, edges: set[str], ids: set[str], *, recall: bool, one_person_role: bool) -> Verdict:
+COMMENTED_BY = EntityRelations.COMMENTED_BY.value
+# The unknown reason of a record whose commenters were not all read: the role's own name, as for any role not written.
+COMMENTER = "commenter"
+
+
+def _commenter(row: Row, ids: set[str], *, missing: bool | None) -> Verdict:
+    """The commenter role, in scan and recall alike. A missing edge decides only on a record of a type its connector
+    declares as carrying comments, and only once the record's count says every commenter read is linked: a count not
+    written, or other than the record's edges, leaves it unknown. A type the connector declares without comments never has a
+    commenter; a connector that declares nothing leaves every record unknown. The role carriers never decide it: a
+    connector that does not write commenters yet would otherwise read as nobody commenting."""
+    edges = row.get(COMMENTER_EDGES_ROW_KEY)
+    linked = [p for p in row.get("people") or [] if p["role"] == COMMENTED_BY]
+    if missing is None and any(p["id"] in ids for p in linked):
+        return Verdict(True)
+    if missing is not None and (linked or edges):
+        return Verdict(not missing)
+    types = comment_record_types(row.get("connectorName"))
+    if types is None:
+        return Verdict(None, frozenset({COMMENTER}))
+    if row.get("recordType") not in types:
+        return Verdict(bool(missing))
+    count = row.get(COMMENTER_COUNT_FIELD)
+    # A count below the edges is stale (the edges committed, the count write after them did not): unknown too.
+    if not isinstance(count, int) or isinstance(count, bool) or not isinstance(edges, int) or count != edges:
+        if missing is not None and isinstance(count, int) and not isinstance(count, bool) and count > 0:
+            # Someone commented, linked or not.
+            return Verdict(not missing)
+        return Verdict(None, frozenset({COMMENTER}))
+    return Verdict(bool(missing))
+
+
+def _commenters_all_linked(row: Row) -> bool:
+    """Whether every commenter of ``row`` is known to have an edge: a type its connector declares without comments, or a
+    count equal to the record's edges. Someone having commented says nothing of whether the rest are linked."""
+    types = comment_record_types(row.get("connectorName"))
+    if types is None:
+        return False
+    if row.get("recordType") not in types:
+        return True
+    count, edges = row.get(COMMENTER_COUNT_FIELD), row.get(COMMENTER_EDGES_ROW_KEY)
+    return isinstance(count, int) and not isinstance(count, bool) and isinstance(edges, int) and count == edges
+
+
+# Sync links whoever a source names in this role, member or not, so nobody linked is nobody assigned, but only where the
+# record's own node says so too: a person without a known email, or one that could not be written, gets no edge.
+ASSIGNEE = "assignee"
+ASSIGNEE_STATED_ROW_KEY = "assigneeStated"
+
+
+def _person(
+    row: Row, edges: set[str], ids: set[str], *, recall: bool, one_person_role: bool, nobody_is_known: bool = False,
+) -> Verdict:
     in_role = [p for p in row.get("people") or [] if p["role"] in edges]
     if any(p["id"] in ids for p in in_role):
         return Verdict(True)
@@ -402,6 +462,9 @@ def _person(row: Row, edges: set[str], ids: set[str], *, recall: bool, one_perso
     carried = row.get(ROLE_CARRIERS)
     if carried is not None and not any(f"{row.get('recordType')}:{edge}" in carried for edge in edges):
         # No record of this type from this connector ever has the role: a missed edge is impossible.
+        return Verdict(False)
+    if nobody_is_known and carried is not None and not in_role and row.get(ASSIGNEE_STATED_ROW_KEY) is False:
+        # Its connector writes the role for this type, and neither an edge nor the record's node names anyone.
         return Verdict(False)
     return Verdict(None, frozenset({"person"}))
 
@@ -465,11 +528,17 @@ class Tally:
     never_carried: Counter[str] = field(default_factory=Counter)
     # Matches counted only because a negated condition met a record with no value for these fields.
     included: Counter[str] = field(default_factory=Counter)
+    # The record types of the rows counted in ``matched``, ``lacking`` and ``included`` (``RecordQueryResult.kinds``).
+    kinds: dict[tuple[str, str], Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
     # Rows left unknown only because they are not classified yet, newest first.
     not_classified: list[Row] = field(default_factory=list)
     # Records a state category condition could not judge, by their raw status: a
     # status that maps to no state category, never guessed into one.
     no_state_category: Counter[str] = field(default_factory=Counter)
+
+
+def record_type(row: Row) -> str:
+    return str(row.get("recordType") or "record")
 
 
 def tally(query: RecordQuery, rows: Iterable[Row], *, keep_not_classified: int = 0) -> Tally:
@@ -479,8 +548,12 @@ def tally(query: RecordQuery, rows: Iterable[Row], *, keep_not_classified: int =
         if verdict.value is True:
             out.matched.append(row)
             out.included.update(verdict.included)
+            for counted in (("total", ""), *(("included", name) for name in verdict.included)):
+                out.kinds[counted][record_type(row)] += 1
         elif verdict.value is False:
             out.lacking.update(verdict.absent)
+            for name in verdict.absent:
+                out.kinds["lacking", name][record_type(row)] += 1
             out.never_carried.update(verdict.never_carried)
         elif verdict.value is None:
             out.unknown.update(verdict.unknown_fields)
@@ -492,21 +565,32 @@ def tally(query: RecordQuery, rows: Iterable[Row], *, keep_not_classified: int =
     return out
 
 
-def aggregate_value(query: RecordQuery, rows: list[Row]) -> tuple[float | None, int]:
-    """The aggregate over ``rows`` and how many rows lacked its field."""
+class AggregateValue(NamedTuple):
+    """An aggregate over some rows. ``missing``: rows that hold no value of its field. ``unknown``: rows whose value
+    is not known (an attribute read before the record last changed, one the source could not give whole, or a key whose
+    values are still being read). Any may hold a value that is not in ``value``, so ``value`` is not exact while any
+    is."""
+
+    value: float | None
+    missing: int = 0
+    unknown: int = 0
+
+
+def aggregate_value(query: RecordQuery, rows: list[Row]) -> AggregateValue:
     op = query.aggregate.op
     if op == "count":
-        return float(len(rows)), 0
+        return AggregateValue(float(len(rows)))
     if op not in BUILTIN_AGGREGATES:
         # An added aggregate is the extension's value (``extension_value``), not one number here.
-        return None, 0
-    values = [field_value(r, query.aggregate.field) for r in rows]
-    known = [float(v) for v in values if v is not None]
-    missing = len(values) - len(known)
+        return AggregateValue(None)
+    name = str(query.aggregate.field)
+    read = [r for r in rows if not (is_attribute_key(name) and attr.is_unknown(r, name))]
+    known = [float(v) for v in (field_value(r, name) for r in read) if v is not None]
+    missing, unknown = len(read) - len(known), len(rows) - len(read)
     if not known:
-        return None, missing
+        return AggregateValue(None, missing, unknown)
     result = {"sum": sum(known), "min": min(known), "max": max(known), "avg": sum(known) / len(known)}[op]
-    return result, missing
+    return AggregateValue(result, missing, unknown)
 
 
 def _group_label(value: object) -> str:
@@ -638,6 +722,8 @@ def may_be_in_another_group(query: RecordQuery, row: Row) -> bool:
     if by.organization:
         return "organizations" not in row or classification_pending(row) or classification_failed(row)
     if by.by_person or by.person_role is not None:
+        if _role_edges(by.person_role) == {COMMENTED_BY}:
+            return "people" not in row or not _commenters_all_linked(row)
         return "people" not in row or _role_held(row, _role_edges(by.person_role), "person", missing=False).value is None
     name = by.field or by.month
     if name is None:
@@ -651,6 +737,10 @@ def may_be_in_another_group(query: RecordQuery, row: Row) -> bool:
 OTHER = "other"
 
 
+# Matched rows grouped by commenter whose commenters are not all read: they may belong to any group.
+COMMENTERS_UNREAD_LABEL = "unknown (commenters not read)"
+
+
 # Rows grouped by organisation that fall in no organisation, by why. Never
 # merged into a real group: an unclassified record may yet name one.
 NO_ORGANIZATION = "no_organization"
@@ -662,6 +752,23 @@ UNASSIGNED_LABELS = {
     CLASSIFICATION_FAILED: "unknown (classification failed)",
     NO_TEXT: "unknown (no text to classify)",
 }
+
+
+def without_group(query: RecordQuery, rows: list[Row]) -> dict[str, list[Row]]:
+    """The rows a field, month or person grouping puts in no group, by why: ``NO_VALUE``, and also
+    ``VALUE_UNKNOWN``: by commenter, those whose commenters were not all read; by an attribute, those whose value is
+    unknown (not read yet, or not read whole), which may hold any. Empty for a grouping that tells its reasons itself."""
+    by = query.group_by
+    if by is None or by.organization or by.field == STATE_CATEGORY or by.field in LIST_FIELDS:
+        return {}
+    by_commenter = by.person_role is not None and _role_edges(by.person_role) == {COMMENTED_BY}
+    out: dict[str, list[Row]] = {NO_VALUE: [], VALUE_UNKNOWN: []}
+    for row in rows:
+        if not _group_keys(query, row):
+            unknown = (attr.is_unknown(row, str(by.field)) if is_attribute_key(by.field)
+                       else by_commenter and may_be_in_another_group(query, row))
+            out[VALUE_UNKNOWN if unknown else NO_VALUE].append(row)
+    return {why: lacking for why, lacking in out.items() if lacking}
 
 
 def unassigned(query: RecordQuery, rows: list[Row]) -> list[Group]:
@@ -681,13 +788,12 @@ def unassigned(query: RecordQuery, rows: list[Row]) -> list[Group]:
     if by.field in LIST_FIELDS:
         return _without_values(query, by.field, rows)
     if not by.organization:
-        lacking = [row for row in rows if not _group_keys(query, row)]
-        if not lacking:
-            return []
         name = by.field or by.month or by.person_role or "person"
         label = (policy.NO_READABLE_PARENT if by.field and not is_attribute_key(by.field)
                  and field_spec(by.field).store is Store.PARENT else f"(no {name})")
-        return [_group(query, NO_VALUE, label, lacking)]
+        unread = f"unknown ({name} not read)" if is_attribute_key(by.field) else COMMENTERS_UNREAD_LABEL
+        labels = {NO_VALUE: label, VALUE_UNKNOWN: unread}
+        return [_group(query, why, labels[why], lacking) for why, lacking in without_group(query, rows).items()]
     members: dict[str, list[Row]] = defaultdict(list)
     for row in rows:
         if row.get("organizations"):
@@ -705,8 +811,10 @@ def _group(query: RecordQuery, key: str, label: str, rows: list[Row]) -> Group:
     added = registry().aggregates.get(op)
     if added is not None:
         return Group(key=key, label=label, count=len(rows), extension_value=added.compute(query, rows, grouped=True))
-    value, _ = aggregate_value(query, rows) if op != "count" else (None, 0)
-    return Group(key=key, label=label, count=len(rows), value=value)
+    if op == "count":
+        return Group(key=key, label=label, count=len(rows))
+    found = aggregate_value(query, rows)
+    return Group(key=key, label=label, count=len(rows), value=found.value, value_unknown=found.unknown)
 
 
 # The unassigned key of a record whose status maps to no state category, before its raw status.
@@ -736,5 +844,5 @@ def _without_values(query: RecordQuery, name: str, rows: list[Row]) -> list[Grou
 
 
 __all__ = ["ROLES_HELD", "ROLE_CARRIERS", "OTHER", "bounded_groups", "may_be_in_another_group", "other_group", "EDGE_ENTITY_TYPES", "CLASSIFICATION_FAILED", "NO_TEXT", "MENTIONS", "NO_STATE_CATEGORY", "NO_STATUS", "STATE_CATEGORY",
-           "is_work_item", "raw_status", "state_category", "NOT_CLASSIFIED", "NO_ORGANIZATION", "NOT_KEPT", "NO_VALUE", "VALUE_UNKNOWN", "WITHOUT_VALUE", "UNASSIGNED_LABELS", "unassigned", "ROLE_OF_EDGE", "Row", "Tally", "Verdict", "aggregate_value", "evaluate", "evaluate_all",
-           "field_value", "groups", "settle", "stored_value", "tally"]
+           "is_work_item", "raw_status", "state_category", "NOT_CLASSIFIED", "NO_ORGANIZATION", "NOT_KEPT", "NO_VALUE", "VALUE_UNKNOWN", "WITHOUT_VALUE", "UNASSIGNED_LABELS", "unassigned", "ROLE_OF_EDGE", "Row", "Tally", "Verdict", "AggregateValue", "aggregate_value", "evaluate", "evaluate_all",
+           "field_value", "groups", "record_type", "settle", "stored_value", "tally", "without_group"]

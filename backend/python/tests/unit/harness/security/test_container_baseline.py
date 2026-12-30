@@ -579,6 +579,8 @@ INTEGRATION_FILES = ("integration/docker-compose.integration.arango.yml", "integ
                      "integration/docker-compose.integration.drupal-wiki-sim.yml",
                      "integration/docker-compose.integration.github-teams-sim.yml",
                      "integration/docker-compose.integration.gitlab-sim.yml",
+                     "integration/docker-compose.integration.azure-blob-sim.yml",
+                     "integration/docker-compose.integration.azure-files-sim.yml",
                      "integration/docker-compose.integration.linear-sim.yml",
                      "integration/docker-compose.integration.zoom-sim.yml",
                      "integration/docker-compose.integration.zendesk-sim.yml",
