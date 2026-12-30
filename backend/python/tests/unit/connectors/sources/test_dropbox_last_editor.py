@@ -77,6 +77,9 @@ def team() -> DropboxConnector:
     p.get_records_in_record_group = AsyncMock(return_value=[])
     p.on_records_deleted_cascade = AsyncMock(return_value={"success": True})
     conn._people_by_account = MEMBERS.people_by_account()
+    links = MagicMock()
+    links.link_for = AsyncMock(return_value="https://www.dropbox.com/home/Team/plan.pdf")
+    conn._links = MagicMock(return_value=links)
     return conn
 
 
