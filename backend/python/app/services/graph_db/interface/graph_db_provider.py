@@ -9778,6 +9778,11 @@ class IGraphDBProvider(ABC):
         asks: no browse runs them, and the listing itself walks the whole connector, too much to run as a warm-up. Called
         with the App's org bound. Nothing for a backend with no plan cache to keep. Raises what the reads raise."""
 
+    async def warm_search_plans(self, org_id: str) -> None:
+        """Plan, off the request path, the read of what a person may search in a connector, asking about nobody, so that it is
+        planned whichever users and connectors ``org_id`` (the bound org) has. Nothing for a backend with no plan cache to
+        keep. Raises what the read raises."""
+
     async def kh_refresh_plans(self, max_age: float | None = None) -> int:
         """Plan again, off the request path, the listing statements in use whose cached plan is older than ``max_age``;
         how many were planned. 0 for a backend with no plan cache to keep."""

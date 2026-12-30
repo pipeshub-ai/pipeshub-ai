@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from app.core.org_context import for_org
 from app.services.graph_db.common.app_opens import cypher_app_level
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 
@@ -148,3 +149,21 @@ async def test_a_search_of_one_connector_plans_its_seed_read_once_whatever_the_s
     await search(p, "user-1", "o1", "c2", {"departments": ["d1"]}, {"source_created_after": 1}, raise_on_error=True, virtual_record_ids=["v1"])
     [seed] = client.statements()  # a filter and a date bound are not the seed read's: the same plan serves it
     assert seed["query"] == planned[0]["query"].replace("EXPLAIN ", "", 1)
+
+
+@pytest.mark.asyncio
+async def test_after_the_warm_up_the_first_search_of_a_connector_plans_nothing() -> None:
+    org, user, connector = "0" * 24, "1" * 24, "2" * 36
+    p, client = provider([])  # the warm-up asks about a user nobody is
+    with for_org(org, job="test"):
+        await p.warm_search_plans(org)
+    planned, ran = client.statements()
+    assert planned["query"].startswith(EXPLAIN) and ran["query"] == planned["query"].replace("EXPLAIN ", "", 1)
+
+    client.calls.clear()
+    await Neo4jProvider._get_virtual_ids_for_connector(p, user, org, connector, raise_on_error=True)
+    [seed] = client.statements()
+    assert seed["query"] == ran["query"]
+    # The plan cache tells the size of each string apart as well, so the warm-up's ids are as long as real ones.
+    assert p._kh_plan_key("", seed["parameters"]) == p._kh_plan_key("", planned["parameters"])
+    assert {planned["parameters"][k] for k in ("userId", "connectorId")}.isdisjoint({user, connector})

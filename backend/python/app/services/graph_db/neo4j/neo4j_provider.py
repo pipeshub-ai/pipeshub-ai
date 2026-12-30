@@ -29748,6 +29748,17 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             await self.get_knowledge_hub_connector_grants(user_key, current_org_id(), app_id)
         await asyncio.wait_for(reads(), self._KH_PLAN_WAIT_S)
 
+    # Ids no node has, as long as real ones (a user's is 24 characters, a connector's a UUID): the plan cache tells lengths apart.
+    _WARM_USER_ID = "-" * 24
+    _WARM_CONNECTOR_ID = "-" * 36
+
+    async def warm_search_plans(self, org_id: str) -> None:
+        """See the interface: the seed read of ``_get_virtual_ids_for_connector``, one text for every user and connector. It finds
+        no user, so nothing is read below it. The wait is bounded as a request's is; past it the planning goes on."""
+        await asyncio.wait_for(
+            self._get_virtual_ids_for_connector(self._WARM_USER_ID, org_id, self._WARM_CONNECTOR_ID, raise_on_error=True),
+            self._KH_PLAN_WAIT_S)
+
     async def kh_scope_restamp_stale(self, org_id: str) -> list[dict[str, Any]]:
         """Stamp every connector of the org without a fresh stamp of this version, one by one, when the listing is enabled.
         A connector whose sync is running is skipped by the stamp itself and picked up after it."""
