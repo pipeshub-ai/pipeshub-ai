@@ -29011,8 +29011,9 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                 max_runtime=ROLE_CARRIERS_PROBE_TIMEOUT_SECONDS,
             )
         except Exception as exc:  # too large for one statement, or the store failed: the full backfill is always safe
-            log_event(self.logger, "graph.role_carriers.carry_forward_unfinished", level=logging.DEBUG, app_id=app_id,
-                      error_class=error_class.classify_error(exc), error_type=type(exc).__name__)
+            # DEBUG: the caller pages the connector instead, so nothing is lost.
+            error_class.log_failure(self.logger, "graph.provider.failed", exc, level=logging.DEBUG,
+                                    include_error_text=False, op="_carry_role_carriers_forward", app_id=app_id)
             return None
         return True if rows and rows[0]["mine"] else None
 

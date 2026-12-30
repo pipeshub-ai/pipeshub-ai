@@ -615,19 +615,22 @@ async def _role_carriers(
     return await known_role_carriers(graph_provider, context.org_id, connector_ids)
 
 
-def _commenter_question(query: RecordQuery) -> tuple[bool, bool]:
-    """Whether ``query`` names a person in a way commenters answer: (in the commenter role, in no role)."""
+def _commenter_question(query: RecordQuery) -> tuple[bool, bool, bool]:
+    """Whether ``query`` asks about people in a way commenters answer: (in the commenter role, in no role, a named
+    commenter). Whether anyone commented counts as the commenter role; whether anyone holds some role, with none
+    named, counts as neither."""
     commenter = EntityRelations.COMMENTED_BY.value
-    by_role = no_role = False
+    by_role = no_role = named = False
     for cond in walk_conditions(query.where):
-        if isinstance(cond, PersonCondition) and not cond.asks_missing:
-            if cond.person.role is None:
-                no_role = True
-            elif commenter in role_edges(cond.person.role):
+        if isinstance(cond, PersonCondition):
+            if cond.person.role is not None and commenter in role_edges(cond.person.role):
                 by_role = True
+                named = named or not cond.asks_missing
+            elif cond.person.role is None and not cond.asks_missing:
+                no_role = True
         elif isinstance(cond, EntityCondition) and cond.entity.type == "person":
             no_role = True
-    return by_role, no_role
+    return by_role, no_role, named
 
 
 async def _commenters_not_all_read(
@@ -636,10 +639,12 @@ async def _commenters_not_all_read(
     """The one fixed line that withholds "exact" from a person question commenters may answer, while a connector in
     scope may hold commenters it has not written. In the commenter role, that is any connector whose records can carry
     comments and which has not finished its commenter backfill, or which declares nothing (the scan reads only the
-    edges, so their records never reach the evaluator). In no role, only a connector that writes commenters and has
-    not finished its backfill: a connector that does not write them answers as it always has. A failed read of the
-    stamps reads as not finished."""
-    by_role, no_role = _commenter_question(query)
+    edges, so their records never reach the evaluator). A named commenter is a lower bound even after the backfill: a
+    record keeps at most ``MAX_COMMENTERS_PER_RECORD`` edges, and the store's filter drops a record without the
+    person's edge before the evaluator could read its count. In no role, only a connector that writes commenters and
+    has not finished its backfill: a connector that does not write them answers as it always has. A failed read of
+    the stamps reads as not finished."""
+    by_role, no_role, named = _commenter_question(query)
     if not (by_role or no_role):
         return []
     types = {app: context.app_types.get(app) for app in connector_ids}
@@ -652,7 +657,7 @@ async def _commenters_not_all_read(
     if not asked:
         return []
     writers = [app for app in asked if writes_commenters(types[app])]
-    if len(writers) < len(asked):
+    if named or len(writers) < len(asked):
         return [policy.COMMENTERS_NOT_ALL_READ]
     try:
         stamps = await graph_provider.get_commenter_backfill_stamps(context.org_id, writers)

@@ -1223,18 +1223,26 @@ record never read (no `commenterCount`).
 - **Evaluation** (`evaluate._commenter`). An edge to the person asked is a
   match. On a type its connector declares without comments, there is no
   commenter. Otherwise a missing edge is a miss only when `commenterCount`
-  is read and equals `commenterEdges`; a count above the edges, or no count,
-  is unknown. "Nobody commented" is true only on a count of 0. Grouped by
-  commenter, records never read go to "unknown (commenters not read)", apart
-  from "(no commenter)". Role carriers never rule a comment-bearing record
-  out for the role.
-- **The "at least" line.** A question by the commenter role, over a source
-  that may carry comments and is not a writer, or a writer whose backfill has
-  not set `commentersBackfilled` on its connector node to
+  is read and equals `commenterEdges`; a count other than the edges (above
+  them: a commenter not linked; below them: a stale count whose write failed
+  after the edges), or no count, is unknown. "Nobody commented" is true only
+  on a count of 0. Grouped by commenter, records whose commenters are not all
+  linked (no count, or a count other than the edges, even with some
+  commenters linked) may be in any group: those in no shown group go to
+  "unknown (commenters not read)", apart from "(no commenter)". Role carriers
+  never rule a comment-bearing record out for the role.
+- **The "at least" line.** A question by the commenter role, whether it
+  names people or asks whether anyone commented, over a source that may
+  carry comments and is not a writer, or a writer whose backfill has not set
+  `commentersBackfilled` on its connector node to
   `COMMENTERS_BACKFILL_VERSION`, gets `COMMENTERS_NOT_ALL_READ` and is never
-  exact. A question with no role says it only for writers in that state, so
-  every answer that ignored commenters before says what it said. A failed
-  read of the stamps (`get_commenter_backfill_stamps`) says it too.
+  exact. A question that names a commenter gets it over a writer too, even
+  after its backfill: a record keeps at most `MAX_COMMENTERS_PER_RECORD`
+  edges, and the store's filter drops a record without the person's edge
+  before its count is read. A question with no role says it only for writers
+  whose backfill is not finished, so every answer that ignored commenters
+  before says what it said. A failed read of the stamps
+  (`get_commenter_backfill_stamps`) says it too.
 - **What the agent sees.** Every API accepts the role. The lists offered to
   the model (`OFFERED_ROLE_NAMES` in Python, `OFFERED_PERSON_ROLES` in Node)
   leave it out while no connector writes it, since it could not match yet.

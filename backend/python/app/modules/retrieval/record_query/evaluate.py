@@ -406,7 +406,7 @@ COMMENTER = "commenter"
 def _commenter(row: Row, ids: set[str], *, missing: bool | None) -> Verdict:
     """The commenter role, in scan and recall alike. A missing edge decides only on a record of a type its connector
     declares as carrying comments, and only once the record's count says every commenter read is linked: a count not
-    written, or above the record's edges, leaves it unknown. A type the connector declares without comments never has a
+    written, or other than the record's edges, leaves it unknown. A type the connector declares without comments never has a
     commenter; a connector that declares nothing leaves every record unknown. The role carriers never decide it: a
     connector that does not write commenters yet would otherwise read as nobody commenting."""
     edges = row.get(COMMENTER_EDGES_ROW_KEY)
@@ -421,12 +421,25 @@ def _commenter(row: Row, ids: set[str], *, missing: bool | None) -> Verdict:
     if row.get("recordType") not in types:
         return Verdict(bool(missing))
     count = row.get(COMMENTER_COUNT_FIELD)
-    if not isinstance(count, int) or isinstance(count, bool) or not isinstance(edges, int) or count > edges:
+    # A count below the edges is stale (the edges committed, the count write after them did not): unknown too.
+    if not isinstance(count, int) or isinstance(count, bool) or not isinstance(edges, int) or count != edges:
         if missing is not None and isinstance(count, int) and not isinstance(count, bool) and count > 0:
             # Someone commented, linked or not.
             return Verdict(not missing)
         return Verdict(None, frozenset({COMMENTER}))
     return Verdict(bool(missing))
+
+
+def _commenters_all_linked(row: Row) -> bool:
+    """Whether every commenter of ``row`` is known to have an edge: a type its connector declares without comments, or a
+    count equal to the record's edges. Someone having commented says nothing of whether the rest are linked."""
+    types = comment_record_types(row.get("connectorName"))
+    if types is None:
+        return False
+    if row.get("recordType") not in types:
+        return True
+    count, edges = row.get(COMMENTER_COUNT_FIELD), row.get(COMMENTER_EDGES_ROW_KEY)
+    return isinstance(count, int) and not isinstance(count, bool) and isinstance(edges, int) and count == edges
 
 
 def _person(row: Row, edges: set[str], ids: set[str], *, recall: bool, one_person_role: bool) -> Verdict:
@@ -678,7 +691,7 @@ def may_be_in_another_group(query: RecordQuery, row: Row) -> bool:
         return "organizations" not in row or classification_pending(row) or classification_failed(row)
     if by.by_person or by.person_role is not None:
         if _role_edges(by.person_role) == {COMMENTED_BY}:
-            return "people" not in row or _commenter(row, set(), missing=False).value is None
+            return "people" not in row or not _commenters_all_linked(row)
         return "people" not in row or _role_held(row, _role_edges(by.person_role), "person", missing=False).value is None
     name = by.field or by.month
     if name is None:

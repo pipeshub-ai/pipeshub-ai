@@ -73,6 +73,9 @@ def test_a_missing_edge_is_a_miss_only_when_the_count_says_every_commenter_is_li
     assert _value(asked, _row(commenters=("bob",)), recall=recall) is None
     # More commenters read than linked (a cap, an unlinked identity, an edge an older build dropped): unknown.
     assert _value(asked, _row(commenters=("bob",), count=2), recall=recall) is None
+    # A count below the edges is stale (the count write failed after the edges): unknown, never "not a commenter".
+    assert _value(asked, _row(commenters=("bob",), count=0), recall=recall) is None
+    assert _value([{"not": asked[0]}], _row(commenters=("bob",), count=0), recall=recall) is None
     # The store's own edge count decides, not the people a capped row lists.
     assert _value(asked, _row(commenters=("bob",), count=150, edges=150), recall=recall) is False
 
@@ -134,3 +137,19 @@ def test_grouping_by_commenter_puts_unread_records_apart() -> None:
     assert [(g.label, g.count) for g in unassigned(query, [read, unread, unread])] == [
         ("(no commenter)", 1), (COMMENTERS_UNREAD_LABEL, 2),
     ]
+
+
+def test_grouping_by_commenter_asks_whether_every_commenter_is_linked_not_whether_one_is() -> None:
+    query = RecordQuery.model_validate({"group_by": {"person_role": "commenter"}})
+    # Someone commented, nobody linked: not "(no commenter)".
+    unlinked = _row(count=1, edges=0)
+    assert may_be_in_another_group(query, unlinked)
+    assert [(g.label, g.count) for g in unassigned(query, [unlinked])] == [(COMMENTERS_UNREAD_LABEL, 1)]
+    # Some linked, more read: the rest may be in a group not shown.
+    assert may_be_in_another_group(query, _row(commenters=("bob",), count=2))
+    # A stale count below the edges is not a whole read either.
+    assert may_be_in_another_group(query, _row(commenters=("bob",), count=0))
+    assert not may_be_in_another_group(query, _row(commenters=("bob",), count=1))
+    # A type without comments, and a connector that declares nothing.
+    assert not may_be_in_another_group(query, _row(connector=GMAIL, record_type="MAIL"))
+    assert may_be_in_another_group(query, _row(connector=UNDECLARED, count=0))

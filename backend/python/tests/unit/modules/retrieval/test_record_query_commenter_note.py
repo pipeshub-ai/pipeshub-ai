@@ -41,6 +41,7 @@ async def _note(query: dict, graph: MagicMock, **types: Connectors) -> list[str]
 BY_ROLE = {"where": [{"person": {"role": "commenter", "ids": ["p1"]}}]}
 NO_ROLE = {"where": [{"person": {"ids": ["p1"]}}]}
 OTHER_ROLE = {"where": [{"person": {"role": "assignee", "ids": ["p1"]}}]}
+ANYONE = {"where": [{"person": {"role": "commenter", "missing": True}}]}
 
 
 @pytest.fixture
@@ -78,7 +79,7 @@ async def test_a_writer_is_at_least_until_its_backfill_is_stamped(writes_jira: N
     assert await _note(NO_ROLE, _graph({"jira": None}), jira=Connectors.JIRA) == NOTE
     assert await _note(BY_ROLE, _graph({"jira": None}), jira=Connectors.JIRA) == NOTE
     assert await _note(NO_ROLE, _graph({"jira": COMMENTERS_BACKFILL_VERSION}), jira=Connectors.JIRA) == []
-    assert await _note(BY_ROLE, _graph({"jira": COMMENTERS_BACKFILL_VERSION}), jira=Connectors.JIRA) == []
+    assert await _note(ANYONE, _graph({"jira": COMMENTERS_BACKFILL_VERSION}), jira=Connectors.JIRA) == []
     # A stamp of an older backfill is not this one.
     assert await _note(NO_ROLE, _graph({"jira": COMMENTERS_BACKFILL_VERSION - 1}), jira=Connectors.JIRA) == NOTE
 
@@ -89,3 +90,17 @@ async def test_a_failed_read_of_the_stamps_says_the_answer_may_miss_commenters(w
 
 async def test_the_note_is_one_fixed_line_that_names_nothing() -> None:
     assert "{" not in policy.COMMENTERS_NOT_ALL_READ and policy.COMMENTERS_NOT_ALL_READ.startswith("at least")
+
+
+async def test_whether_anyone_commented_is_at_least_while_a_source_may_hold_unread_commenters() -> None:
+    graph = _graph()
+    assert await _note(ANYONE, graph, jira=Connectors.JIRA) == NOTE
+    assert await _note({"where": [{"person": {"role": "commenter", "missing": False}}]}, graph, slack=Connectors.SLACK) == NOTE
+    assert await _note(ANYONE, graph, mail=Connectors.GOOGLE_MAIL) == []
+
+
+async def test_a_named_commenter_over_a_writer_is_at_least_even_after_its_backfill(writes_jira: None) -> None:
+    # A record keeps at most MAX_COMMENTERS_PER_RECORD edges; the store's filter drops one without the person's edge.
+    graph = _graph({"jira": COMMENTERS_BACKFILL_VERSION})
+    assert await _note(BY_ROLE, graph, jira=Connectors.JIRA) == NOTE
+    graph.get_commenter_backfill_stamps.assert_not_awaited()

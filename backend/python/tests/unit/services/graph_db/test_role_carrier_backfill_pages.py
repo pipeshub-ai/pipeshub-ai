@@ -17,6 +17,8 @@ from app.services.graph_db.common.utils import (
     role_carriers_version,
 )
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.utils.error_class import classify_error
+from tests.support.log_capture import failure_line
 
 VERSION = role_carriers_version()
 
@@ -293,3 +295,21 @@ class TestCarryForwardArango:
         p = _arango([{"after": "r-0400", "stored": SUPERSEDED}], TestArango._page_row(done=True))
         assert await p.backfill_role_carriers("org", "app") is True
         assert p.http_client.execute_aql.await_count == 2
+
+
+@pytest.mark.parametrize("store", ["neo4j", "arango"])
+async def test_a_probe_that_fails_writes_the_provider_failure_line_and_no_error_text(
+    store: str, caplog: pytest.LogCaptureFixture,
+) -> None:
+    error = TimeoutError("statement text r-secret")
+    if store == "neo4j":
+        claimed = [{"done": False, "free": True, "after": None, "stored": SUPERSEDED}]
+        p = _neo4j(claimed, error, _page(0, None), [{"mine": True, "forward": True}])
+    else:
+        p = _arango([{"after": None, "stored": SUPERSEDED}], error, TestArango._page_row(done=True))
+    p.logger = logging.getLogger(f"test.role_carriers.{store}")
+    with caplog.at_level(logging.DEBUG, logger=p.logger.name):
+        assert await p.backfill_role_carriers("org", "app") is True
+    # The method answers None (page instead), so its line is the provider's failure line, at DEBUG: nothing is lost.
+    fields = failure_line(caplog.records, "graph.provider.failed", classify_error(error), logging.DEBUG, "r-secret")
+    assert (fields["op"], fields["app_id"]) == ("_carry_role_carriers_forward", "app")

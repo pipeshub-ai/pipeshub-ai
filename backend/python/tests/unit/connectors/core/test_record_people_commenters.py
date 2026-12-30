@@ -28,6 +28,8 @@ from app.connectors.core.base.data_processor.record_people import (
 )
 from app.models.entities import Commenter, RecordType, SourcePerson, TicketRecord
 from app.schema.node_validator import SchemaValidationError
+from app.utils.error_class import classify_error
+from tests.support.log_capture import assert_text_free, failure_line
 
 COMMENTED_BY = EntityRelations.COMMENTED_BY.value
 BASE = {
@@ -196,7 +198,10 @@ async def test_a_store_that_refuses_the_count_logs_it_and_keeps_the_edges(writes
     with caplog.at_level(logging.WARNING):
         await link_record_people(_ticket([Commenter(source_id="src-ann")]), store, logging.getLogger("t"))
     assert [e["_to"] for e in _commenter_edges(store)] == ["users/u-ann"]
-    assert [r.getMessage() for r in caplog.records] == ["Record rec-1: commenter count not written: SchemaValidationError"]
+    fields = failure_line(caplog.records, "record_people.commenter_count_not_written",
+                          classify_error(SchemaValidationError("records", "schema")), logging.WARNING)
+    assert fields["record_id"] == "rec-1"
+    assert_text_free(caplog.records, "Schema validation failed")
 
 
 async def test_a_failed_count_write_that_is_not_a_refusal_fails_the_record(writes_jira: None) -> None:

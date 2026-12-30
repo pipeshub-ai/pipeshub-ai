@@ -33,7 +33,7 @@ NO_READABLE_PARENT = "(no parent you can open)"
 
 # Said, with the same words, whenever a person condition that commenters can answer meets a source whose commenters
 # are not all read yet: it names no record and no person, so it tells nothing about what the asker cannot open.
-COMMENTERS_NOT_ALL_READ = "at least: commenters are not read yet for every record of a source in scope"
+COMMENTERS_NOT_ALL_READ = "at least: not every commenter of a source in scope is linked to its records"
 HIERARCHY_GUIDE = (
     'Hierarchy (epics, parents, sub-tasks, subtasks, children, sub-issues): {"inside": {"id": <record id>, "depth": '
     '1-8}} counts what lies within a record (depth 1: its direct children); {"field": "parent", "in": [<record id>]} '

@@ -18,6 +18,7 @@ mail would become a node. Bcc recipients are never linked.
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from email.utils import getaddresses, parseaddr
 from typing import TYPE_CHECKING, Protocol
@@ -42,6 +43,7 @@ from app.models.entities import (
     TicketRecord,
 )
 from app.schema.node_validator import SchemaValidationError
+from app.utils.error_class import log_failure
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -570,4 +572,5 @@ async def _write_commenter_count(
     except Exception as exc:
         if propagate(exc) or is_programming_error(exc) or store.is_transient_error(exc) is True or not _rejects_edge_type(exc):
             raise
-        logger.warning("Record %s: commenter count not written: %s", record.id, type(exc).__name__)
+        log_failure(logger, "record_people.commenter_count_not_written", exc, level=logging.WARNING,
+                    include_error_text=False, record_id=record.id)
