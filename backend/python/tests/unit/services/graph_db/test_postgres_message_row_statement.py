@@ -14,4 +14,4 @@ def test_every_row_read_takes_the_message_node_among_the_type_nodes() -> None:
 
 def test_every_row_read_says_whether_the_record_has_an_attached_file() -> None:
     for sql in [" ".join(s.split()) for s, tag in sent_statements().items() if tag == "graph.get_record_query_rows"]:
-        assert "e.ekey = 'ATTACHMENT'" in sql and ") AS attached_file" in sql, sql
+        assert "x.doc->>'relationshipType' = 'ATTACHMENT'" in sql and ") AS attached_file" in sql, sql
