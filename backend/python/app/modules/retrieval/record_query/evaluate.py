@@ -28,6 +28,7 @@ from app.connectors.core.base.data_processor.commenters import (
     COMMENTER_EDGES_ROW_KEY,
     comment_record_types,
 )
+from app.connectors.core.base.data_processor.record_people import PARTIAL_ROLE_WRITERS
 from app.models.entities import pull_request_state_category
 from app.models.work_state import state_category_of
 from app.modules.attributes.canonical import Case, canonical_keyword, keyword_set
@@ -533,15 +534,27 @@ def _person(
     return Verdict(None, frozenset({"person"}))
 
 
+def partly_written(row: Row, edges: Iterable[str]) -> bool:
+    """Whether ``row``'s connector names someone in one of ``edges`` on some records of its type only
+    (``PARTIAL_ROLE_WRITERS``): no edge there says the source did not tell, not that nobody holds the role."""
+    connector, kind = row.get("connectorName"), row.get("recordType")
+    return any((connector, kind, e) in _PARTIAL for e in edges)
+
+
+_PARTIAL = frozenset((connector, kind, edge.value) for connector, kind, edge in PARTIAL_ROLE_WRITERS)
+
+
 def _role_held(row: Row, edges: set[str], role: str, *, missing: bool) -> Verdict:
     """Whether anyone holds ``role`` on ``row``. Nobody is a fact only on a record whose connector writes the role
-    for its record type (``ROLE_CARRIERS``); on any other record, or one whose connector's set is not known yet, no
-    edge says nothing, so the record is unknown, never a match."""
+    for its record type (``ROLE_CARRIERS``) and for every record of it (``partly_written``); on any other record, or
+    one whose connector's set is not known yet, no edge says nothing, so the record is unknown, never a match."""
     held = row.get(ROLES_HELD)
     if held is None:
         held = {p["role"] for p in row.get("people") or []}
     if edges & set(held):
         return Verdict(not missing)
+    if partly_written(row, edges):
+        return Verdict(None, frozenset({role}))
     carried = row.get(ROLE_CARRIERS)
     if carried is None or not any(f"{row.get('recordType')}:{edge}" in carried for edge in edges):
         return Verdict(None, frozenset({role}))
