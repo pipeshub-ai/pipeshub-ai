@@ -525,6 +525,8 @@ async def _indexing(request: Request, org_id: str, user_id: str, connector_id: s
             # Built except for some files, which a later build covers: ready, as a repository with failed files is, and the note says so
             # (waiting would never end for a file no build can read).
             out["note"] = "Part of the code graph is not built yet; links through some files may be missing until it is."
+            if code_changed_at > (built_at or 0):
+                await _ask_for_owed_build(graph, org_id, user_id, connector_id)  # as below; the repository stays ready
         elif graph_state == "ready" and code_changed_at > (built_at or 0):
             # built_at is when the last build STARTED (the code graph's lastEdgeBuildAt): a build that began before the last upload cannot have
             # seen it, however late it finished.
@@ -594,12 +596,16 @@ async def _graph_status(graph: Any, org_id: str, user_id: str, connector_id: str
 async def _ask_for_owed_build(graph: Any, org_id: str, user_id: str, connector_id: str) -> None:  # noqa: ANN401
     """Mark this connector's code graph as owed a build. A failure is logged and left to the next status read."""
     from app.agents.actions.code_graph.repos import list_code_repos
-    from app.modules.code_graph.build_state import BuildStateStore
+    from app.modules.code_graph.build_state import BuildStateStore, request_is_stale
 
     try:
         for code_repo in await list_code_repos(graph, org_id, user_id):
             if code_repo.connector_id == connector_id:
-                await BuildStateStore(graph).mark_requested(org_id, connector_id, code_repo.group_id, get_epoch_timestamp_in_ms())
+                store, now_ms = BuildStateStore(graph), get_epoch_timestamp_in_ms()
+                state = await store.read(org_id, code_repo.group_id)
+                # A partial graph reads the same while owed, so every poll gets here: a fresh mark would keep the build from being claimed.
+                if state is None or not state.pending or request_is_stale(state, now_ms):
+                    await store.mark_requested(org_id, connector_id, code_repo.group_id, now_ms)
                 return
     except Exception as exc:
         log_failure(logger, "local_repo.graph_build_request_failed", exc, include_error_text=False, level=logging.WARNING, connector_id=connector_id)
