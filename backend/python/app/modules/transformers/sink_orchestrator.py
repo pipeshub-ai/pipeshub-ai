@@ -839,7 +839,9 @@ class SinkOrchestrator(Transformer):
         a record has exactly one connector and one group (a union kept a
         moved record matching its old group's users), and a group point lists
         itself so users with group-level access reach it. Best-effort: the
-        record is already searchable through the records collection.
+        record is already searchable through the records collection, and a
+        point that was not written is left to the connector's rebuild
+        (``_queue_identity_repair``).
         """
         if not self.entity_vector_store:
             return
@@ -847,8 +849,10 @@ class SinkOrchestrator(Transformer):
 
         record = ctx.record
         entities: list[EntityRecord] = []
+        lost = False
         if isinstance(record.record_name, str) and record.record_name.strip():
             item_type, known = await self._stored_item_type(record)
+            lost = not known
             # A point rewritten without the item type it has would drop out of its kind's search, while the
             # app still counts its facets complete: without the type, the stored point is left as it is.
             if known:
@@ -865,6 +869,7 @@ class SinkOrchestrator(Transformer):
                     )
             except Exception as exc:
                 group_doc = None
+                lost = True
                 self.logger.warning(
                     "Record group lookup failed for record %s (non-fatal): %s", record.id, error_text(exc),
                 )
@@ -879,17 +884,36 @@ class SinkOrchestrator(Transformer):
                 with stage("entities.upsert"):
                     outcome = await self.entity_vector_store.upsert_entities_batch(entities, merge_membership=False)
                 if outcome.failed:
+                    lost = True
                     self.logger.warning(
                         "Entity points for record %s not written (%d of %d)", record.id, outcome.failed, len(entities),
                     )
             except PrecisionFlip:
                 raise
             except Exception as exc:
+                lost = True
                 self.logger.warning("Record entity sync failed for record %s (non-fatal): %s", record.id, error_text(exc))
+        if lost:
+            await self._queue_identity_repair(record.id, record.org_id, record.connector_id)
         await self._sync_record_linked_entities(
             record.id, record.org_id, record.connector_id, record.record_group_id, record.record_type,
             people=reads.people if reads is not None else None,
         )
+
+    async def _queue_identity_repair(self, record_id: str, org_id: str, connector_id: str | None) -> None:
+        """The record's own point or its group's was not written, and nothing on the record path writes it again: have
+        the next sweep queue the connector's rebuild, which skips the points that are current. Never fails the record."""
+        if not connector_id or not org_id:
+            return
+        from app.modules.indexing.entity_index_rebuild import mark_connector_for_repair
+
+        try:
+            if await mark_connector_for_repair(self.graph_provider, org_id, connector_id):
+                self.logger.info("Entity points of connector %s are written again after the next sweep", connector_id)
+        except Exception as exc:
+            self.logger.warning(
+                "Repair of the entity points of record %s not queued: %s", record_id, type(exc).__name__,
+            )
 
     async def _non_members_without_a_name(self, nodes: list[dict] | None, org_id: str) -> set[str]:
         """The ids of the people of ``nodes`` who are not members and have no name but an e-mail address: they get no
@@ -1008,6 +1032,7 @@ class SinkOrchestrator(Transformer):
         record_group_id = record_doc.get("recordGroupId")
         connector_ids = [connector_id] if connector_id else []
         record_group_ids = [record_group_id] if record_group_id else []
+        identities_written = False
 
         try:
             from app.models.entities import EntityRecord, EntityType, EntityTypeCategory
@@ -1092,9 +1117,13 @@ class SinkOrchestrator(Transformer):
             if entities:
                 failed += (await self.entity_vector_store.upsert_entities_batch(entities)).failed
             if identities:
-                failed += (await self.entity_vector_store.upsert_entities_batch(
+                unwritten = (await self.entity_vector_store.upsert_entities_batch(
                     identities, merge_membership=False,
                 )).failed
+                failed += unwritten
+                if unwritten:
+                    await self._queue_identity_repair(str(record_key), org_id, connector_id)
+            identities_written = True  # or their repair is queued
             failed += await self._sync_record_linked_entities(
                 str(record_key), org_id, connector_id, record_group_id, record_doc.get("recordType"),
             )
@@ -1113,6 +1142,8 @@ class SinkOrchestrator(Transformer):
                 record_key,
                 error_text(exc),
             )
+            if not identities_written:
+                await self._queue_identity_repair(str(record_key), org_id, connector_id)
             return False
 
     # A record with a handful of images is cheaper to describe outright than

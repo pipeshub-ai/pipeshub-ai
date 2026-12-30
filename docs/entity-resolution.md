@@ -591,6 +591,13 @@ on the document after a restart. The cursor is valid only for the marker in
   its connectors' and its own, are queued again for one attempt. One that
   fails again is given up until the next sweep, so an outage longer than the
   retries delays a pass and does not lose it.
+- Indexing sets the same `entityIndexExhausted` flag on the connector when it
+  could not write a record's own point or its record group's (a rate-limited
+  embedding call, a failed read), so the next daily sweep queues the
+  connector's pass and the point is written without another record being
+  indexed. The pass does not re-embed unchanged points. A pass that completes
+  leaves the flag as it is, so one set while the pass runs is kept for the
+  next sweep; starting or requeueing a pass clears it.
 - A sweep that fails 3 times waits for the next interval. On the Redis vector
   backend, a sweep cannot page past 10,000 points of one org and stops there.
 

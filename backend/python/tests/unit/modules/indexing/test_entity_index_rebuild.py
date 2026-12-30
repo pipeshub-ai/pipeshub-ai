@@ -1054,6 +1054,43 @@ class TestTheSweepQueuesGivenUpPassesAgain:
         assert app[EntityIndexState.STATE] == MARKER
         assert app[EntityIndexState.EXHAUSTED] is False and app[EntityIndexState.FAILURES] == 0
 
+    async def test_a_point_indexing_lost_is_written_after_the_next_sweep(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app(orgId="org-1")
+        graph.docs[ORGS]["org-1"] = _done_org()
+        rebuilder = _rebuilder(graph, store)
+        await _run_until_idle(rebuilder)
+        graph.sources[(GROUPS, "app-1")] = [{"_key": "g1", "name": "Eng", "orgId": "org-1"}]
+
+        assert await mod.mark_connector_for_repair(graph, "org-1", "app-1") is True
+        assert await mod.mark_connector_for_repair(graph, "org-1", "app-1") is False  # already queued
+        assert await rebuilder.tick() == "idle"  # not before the sweep is due
+        graph.docs[ORGS]["org-1"][EntityIndexState.SWEPT_AT] = NOW - mod.SWEEP_INTERVAL_MS - 1
+        await _run_until_idle(rebuilder)
+
+        assert [e.entity_id for e in store.written()] == ["g1"]
+        app = graph.docs[APPS]["app-1"]
+        assert app[EntityIndexState.STATE] == MARKER and app[EntityIndexState.EXHAUSTED] is False
+
+    async def test_a_point_lost_while_a_pass_runs_is_not_forgotten_when_it_completes(self) -> None:
+        """Its group may sort before the pass's cursor, so completing the pass does not mean it was written."""
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app(orgId="org-1")
+        graph.docs[ORGS]["org-1"] = _done_org()
+        rebuilder = _rebuilder(graph, store)
+        assert await rebuilder.tick() == "connector"  # the groups' only page
+        graph.sources[(GROUPS, "app-1")] = [{"_key": "g1", "name": "Eng", "orgId": "org-1"}]
+        assert await mod.mark_connector_for_repair(graph, "org-1", "app-1") is True
+        await _run_until_idle(rebuilder)
+        app = graph.docs[APPS]["app-1"]
+        assert store.written() == []
+        assert app[EntityIndexState.STATE] == MARKER and app[EntityIndexState.EXHAUSTED] is True
+
+        graph.docs[ORGS]["org-1"][EntityIndexState.SWEPT_AT] = NOW - mod.SWEEP_INTERVAL_MS - 1
+        await _run_until_idle(rebuilder)
+        assert [e.entity_id for e in store.written()] == ["g1"]
+        assert app[EntityIndexState.EXHAUSTED] is False
+
     async def test_the_orgs_own_given_up_pass_runs_again(self) -> None:
         graph, store = FakeGraph(), FakeStore()
         graph.docs[ORGS]["org-1"] = _org(**_given_up(ORG_MARKER))

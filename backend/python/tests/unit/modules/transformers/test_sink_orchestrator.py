@@ -627,6 +627,62 @@ class TestSyncRecordGroupEntity:
 
         orch.entity_vector_store.upsert_entities_batch.assert_not_awaited()
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("lost_by", ["counted", "raised", "group read"])
+    async def test_a_lost_point_queues_the_connectors_repair(self, lost_by: str) -> None:
+        """Nothing on the record path writes the point again, so the daily sweep must requeue the connector's pass."""
+        orch = self._make_orchestrator_with_evs(group_doc={"groupName": "Engineering"})
+        orch.graph_provider.get_document = AsyncMock(return_value={"_key": "conn-1", "orgId": "org-1"})
+        orch.graph_provider.get_record_people = AsyncMock(return_value=[])
+        upsert = orch.entity_vector_store.upsert_entities_batch
+        if lost_by == "counted":
+            upsert.return_value = EntityWriteOutcome(failed=1)
+        elif lost_by == "raised":
+            upsert.side_effect = RuntimeError("store down")
+        else:
+            orch.graph_provider.get_record_group_by_id = AsyncMock(side_effect=RuntimeError("graph down"))
+
+        await orch._sync_record_identity_entities(self._make_ctx_with_group())
+
+        orch.graph_provider.update_node.assert_awaited_once_with("conn-1", "apps", {"entityIndexExhausted": True})
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("app", [
+        None,
+        {"_key": "conn-1", "orgId": "org-1", "entityIndexExhausted": True},
+        {"_key": "conn-1", "orgId": "org-2"},
+    ], ids=["connector gone", "already queued", "another org's"])
+    async def test_no_repair_is_queued_where_there_is_none_to_queue(self, app: dict | None) -> None:
+        orch = self._make_orchestrator_with_evs(group_doc={"groupName": "Engineering"})
+        orch.graph_provider.get_document = AsyncMock(return_value=app)
+        orch.graph_provider.get_record_people = AsyncMock(return_value=[])
+        orch.entity_vector_store.upsert_entities_batch.return_value = EntityWriteOutcome(failed=1)
+
+        await orch._sync_record_identity_entities(self._make_ctx_with_group())
+
+        orch.graph_provider.update_node.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_written_points_queue_no_repair(self) -> None:
+        orch = self._make_orchestrator_with_evs(group_doc={"groupName": "Engineering"})
+        orch.graph_provider.get_record_people = AsyncMock(return_value=[])
+
+        await orch._sync_record_identity_entities(self._make_ctx_with_group())
+
+        orch.graph_provider.get_document.assert_not_awaited()
+        orch.graph_provider.update_node.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_repair_that_cannot_be_queued_does_not_fail_the_record(self) -> None:
+        orch = self._make_orchestrator_with_evs(group_doc={"groupName": "Engineering"})
+        orch.graph_provider.get_document = AsyncMock(side_effect=ConnectionError("graph down"))
+        orch.graph_provider.get_record_people = AsyncMock(return_value=[])
+        orch.entity_vector_store.upsert_entities_batch.return_value = EntityWriteOutcome(failed=1)
+
+        await orch._sync_record_identity_entities(self._make_ctx_with_group())
+
+        orch.graph_provider.get_record_people.assert_awaited_once()
+
 
 # =========================================================================
 # sync_entities_for_duplicate (MD5-dedup entities-collection reconciliation)
@@ -726,6 +782,23 @@ class TestSyncEntitiesForDuplicate:
 
         store.upsert_entities_batch = AsyncMock(side_effect=_fail_people_only)
         assert await orch.sync_entities_for_duplicate(self._RECORD_DOC) is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure", ["counted", "raised"])
+    async def test_a_duplicates_lost_point_queues_the_connectors_repair(self, failure: str) -> None:
+        store = AsyncMock()
+        store.upsert_entities_batch = AsyncMock(
+            return_value=EntityWriteOutcome(failed=1),
+            side_effect=RuntimeError("store down") if failure == "raised" else None,
+        )
+        orch = self._make_orchestrator(entity_vector_store=store)
+        orch.graph_provider.get_named_entities_for_record = AsyncMock(return_value=[])
+        orch.graph_provider.get_record_people = AsyncMock(return_value=[])
+        orch.graph_provider.get_document = AsyncMock(return_value={"_key": "conn-b", "orgId": "org-9"})
+
+        assert await orch.sync_entities_for_duplicate(self._RECORD_DOC) is False
+
+        orch.graph_provider.update_node.assert_awaited_once_with("conn-b", "apps", {"entityIndexExhausted": True})
 
     @pytest.mark.asyncio
     async def test_taxonomy_rows_carry_duplicates_membership(self):
