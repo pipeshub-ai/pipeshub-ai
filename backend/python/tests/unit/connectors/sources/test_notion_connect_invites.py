@@ -985,6 +985,7 @@ class TestSyncUsersWhoLeft:
         await user_access.save_invite(store, "c1", Invite("u1", 1, 1, 1))
         await create_link(store, "c1", "u1", "org-1", now_ms=10**13)
         connector.data_entities_processor.get_user_by_user_id.return_value = user
+        connector.data_entities_processor.unlink_authenticator = AsyncMock()
         connector._get_fresh_datasource = AsyncMock()
         connector._assert_required_capabilities = AsyncMock()
         connector._ensure_workspace_from_bot = AsyncMock()
