@@ -77,6 +77,8 @@ def cypher_user_in_org(user: str, org: str) -> str:
 def _cypher_connector_of_org(var: str, org: str) -> str:
     """The connector ``var`` names is an app of ``org`` (as ``cypher_app_in_org``, which nested in here costs twice as long to
     plan): what decides for a group or role that is not stamped."""
+    # The names come from the callers' own text, never from a request; every value is a parameter.
+    # nosemgrep: pipeshub-cypher-fstring
     return (f"EXISTS {{ MATCH (kh_pa:App {{id: {var}.connectorId}}) WITH kh_pa, {_cypher_linked_orgs('kh_pa')} AS kh_ids "
             f"WHERE CASE WHEN coalesce(kh_pa.orgId, '') <> '' THEN kh_pa.orgId ELSE {_CYPHER_ONE_ORG} END = {org} RETURN kh_pa }}")
 
