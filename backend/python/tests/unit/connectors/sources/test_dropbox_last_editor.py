@@ -17,6 +17,8 @@ from app.models.entities import SourcePerson
 from app.sources.client.dropbox.dropbox_ import DropboxResponse
 
 LOGGER = logging.getLogger("dropbox-last-editor")
+ANN = "dbid:AAH4f99T0taONIb-OurWxbNQ6ywGRopQngc"  # an account id of the documented length (40)
+OUTSIDER = "dbid:AAB00000000000000000000000000000000000"
 LAST = EntityRelations.LAST_MODIFIED_BY.value
 WHEN = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
@@ -35,19 +37,19 @@ def _file(modified_by: str | None = None, shared: bool = True) -> FileMetadata:
     return entry
 
 
-MEMBERS = TeamMembers(raw=[_member("dbmid:ann", "dbid:ann", "ann@example.com", "Ann Ash"),
+MEMBERS = TeamMembers(raw=[_member("dbmid:ann", ANN, "ann@example.com", "Ann Ash"),
                            _member("dbmid:bob", None, "bob@example.com", "Bob Birch")], complete=True)
 
 
 def test_members_are_found_by_their_account_id() -> None:
     people = MEMBERS.people_by_account()
-    assert people == {"dbid:ann": SourcePerson(source_id="dbmid:ann", email="ann@example.com", display_name="Ann Ash")}
+    assert people == {ANN: SourcePerson(source_id="dbmid:ann", email="ann@example.com", display_name="Ann Ash")}
 
 
 @pytest.mark.parametrize(("entry", "expected"), [
-    (_file("dbid:ann"), "dbmid:ann"),
+    (_file(ANN), "dbmid:ann"),
     (_file(None), None),  # the account was deleted
-    (_file("dbid:outsider"), None),  # not a member the list named
+    (_file(OUTSIDER), None),  # not a member the list named
     (_file(shared=False), None),  # not in a shared folder: Dropbox names no one
 ])
 def test_the_last_editor_is_named_only_when_dropbox_names_a_listed_member(entry: FileMetadata, expected: str | None) -> None:
@@ -78,12 +80,12 @@ async def _record(team: DropboxConnector, entry: object):  # noqa: ANN202
 
 
 async def test_a_file_in_a_shared_folder_names_its_last_editor(team: DropboxConnector) -> None:
-    record = await _record(team, _file("dbid:ann"))
+    record = await _record(team, _file(ANN))
     assert record.last_modified_by == SourcePerson(source_id="dbmid:ann", email="ann@example.com", display_name="Ann Ash")
     assert LAST not in record.people_unknown
 
 
-@pytest.mark.parametrize("entry", [_file(shared=False), _file(None), _file("dbid:outsider")])
+@pytest.mark.parametrize("entry", [_file(shared=False), _file(None), _file(OUTSIDER)])
 async def test_a_file_dropbox_names_no_member_for_keeps_its_editor_unknown(team: DropboxConnector, entry: object) -> None:
     record = await _record(team, entry)
     assert record.last_modified_by is None
