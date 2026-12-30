@@ -201,3 +201,18 @@ async def test_the_in_process_reader_gets_the_flag(kwargs: dict, expected: bool)
             "a.eml", "r1", 1, "GITLAB", "org", b"mail", "v1", extension="eml", **kwargs,
         )]
     assert run.call_args.args == (eml_to_html, b"mail", expected)
+
+
+def test_masking_many_lines_in_one_block_does_not_search_the_block_once_per_line() -> None:
+    # replace_with() looks a node up in its parent's children, so masking n lines of one block took time in n squared.
+    from bs4.element import Tag
+
+    lines = "".join(f"&#103;{TOK[1:]}<br/>" for _ in range(200))
+    with patch.object(Tag, "index", side_effect=Tag.index, autospec=True) as index:
+        token = msg_module._REDACT.set(True)
+        try:
+            page = msg_module.body_html(f"<div>{lines}</div>")
+        finally:
+            msg_module._REDACT.reset(token)
+    assert "CANARYSECRET" not in page and page.count("<br/>") == 200
+    assert index.call_count < 10

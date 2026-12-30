@@ -75,7 +75,7 @@ def _strip_remote(soup: BeautifulSoup) -> None:
 
 
 def body_html(fragment: str) -> str:
-    from bs4 import BeautifulSoup, Doctype
+    from bs4 import BeautifulSoup, Doctype, NavigableString
 
     # The raw fragment is the only text that holds attribute values (a link target).
     soup = BeautifulSoup(_scrub(fragment), "html.parser")
@@ -92,11 +92,13 @@ def body_html(fragment: str) -> str:
         doctype.extract()
     if _REDACT.get():
         # The text as the HTML reader sees it, character references (&quot;) decoded.
-        for node in soup.find_all(string=True):
-            if (clean := _scrub(str(node))) != node:
-                node.replace_with(type(node)(clean))  # a comment stays a comment, hidden
-        # Attribute values decoded too: a link target that writes a token's characters as references (&#95;).
-        for tag in soup.find_all(True):
+        for tag in [soup, *soup.find_all(True)]:
+            # By position: replace_with() searches the parent for each node, time in the square of its children.
+            for i, node in enumerate(tag.contents):
+                if isinstance(node, NavigableString) and (clean := _scrub(str(node))) != node:
+                    node.extract(_self_index=i)
+                    tag.insert(i, type(node)(clean))  # a comment stays a comment, hidden
+            # Attribute values decoded too: a link target that writes a token's characters as references (&#95;).
             for name, value in tag.attrs.items():
                 tag[name] = [_scrub(v) for v in value] if isinstance(value, list) else _scrub(value)
     return str(soup)
