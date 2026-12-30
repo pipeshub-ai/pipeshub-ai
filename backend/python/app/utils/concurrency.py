@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import TYPE_CHECKING, Awaitable, List, TypeVar, cast
 
 from app.utils.env_utils import env_int
@@ -13,6 +13,8 @@ if TYPE_CHECKING:
     from app.services.llm_gateway.limiter import CrossLoopSemaphore
 
 T = TypeVar("T")
+
+_TOO_MANY_REQUESTS = 429
 
 # Process-wide ceiling on in-flight indexing LLM calls. Fan-out is three levels deep
 # (records x tables x row batches), so without this the provider sees hundreds of
@@ -105,19 +107,48 @@ def indexing_llm_slots_remaining() -> int:
 
     Used to skip the multi-turn extractor when the process is already saturated.
     """
+    from app.services.llm_gateway.llm_window import process_window
+
+    window = process_window()
+    if window is not None and window.mode == "on":
+        return window.remaining()
     sem = _indexing_llm_semaphore()
     return max(0, sem.limit - sem.in_use)
 
 
 @asynccontextmanager
-async def indexing_llm_slot() -> AsyncGenerator[None, None]:
+async def indexing_llm_slot(provider: str = "", credential: str = "", est_tokens: int = 0) -> AsyncGenerator[None, None]:
     """Hold a permit of the process-wide indexing LLM cap (the LLM gateway's).
 
     For a caller that makes its model call itself; ``LLMGateway.invoke`` takes the
     same permit and adds the breaker, the hang ceiling and rate-limit retries.
+    With ``provider`` the call also takes its place in that model key's window, when calls are sized automatically.
     """
-    async with _indexing_llm_semaphore().slot():
-        yield
+    from app.services.llm_gateway.llm_window import WindowBusy, process_window
+
+    window = process_window() if provider else None
+    if window is None:
+        async with _indexing_llm_semaphore().slot():
+            yield
+        return
+    from app.services.llm_gateway.fleet_breaker import provider_pk
+    from app.utils.llm import LLMUnavailableError
+
+    async with AsyncExitStack() as stack:
+        try:
+            ticket = await stack.enter_async_context(
+                window.slot(provider_pk(provider, credential), est_tokens, _indexing_llm_semaphore().slot)
+            )
+        except WindowBusy as exc:
+            raise LLMUnavailableError(
+                f"{provider}: no room within the model's rate limit yet", retry_after=exc.retry_after, sent=False
+            ) from exc
+        try:
+            yield
+        except Exception as exc:
+            ticket.throttled = getattr(exc, "status_code", None) == _TOO_MANY_REQUESTS
+            raise
+        ticket.succeeded = True
 
 
 async def gather_with_concurrency(

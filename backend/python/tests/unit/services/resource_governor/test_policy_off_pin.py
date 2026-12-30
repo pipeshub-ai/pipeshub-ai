@@ -102,6 +102,11 @@ EDITED = {
         "GateWaiters.__slots__", "GateWaiters.__init__", "GateWaiters.reset", "GateWaiters.retain",
         "GateWaiters.unretain", "GateWaiters.retained_snapshot", "GateWaiters.view", "admission_parse_lease_pool",
         "acquire_index_slot",  # the legacy semaphore path counts its holders and waiters
+        # INDEXING_LLM_AUTO_CONCURRENCY=on: a stage consumer (which has no governor and takes no memory gate) may follow a live size.
+        # `live_limit` is None unless it is on, and then `permits` is `limit` and the semaphore is the old asyncio.Semaphore
+        # (tests/unit/services/llm_gateway/test_llm_window.py::test_a_stage_consumer_admits_more_jobs_when_its_size_grows).
+        "StageAdmission.live_limit", "StageAdmission.permits", "StageAdmission.lease_limit", "index_semaphore",
+        "local_index_permits", "slot_pool_limit",
         "_wait_for_heavy_parse_slots",  # counts a caller that has to wait for the shared slots
         # PARSE_ADMISSION=classes. Every edit below is behind `wiring.classes_enabled()` or an argument only the class path
         # passes (`ctx`, a CostClass level, `ahead`), so with the flag off each runs its old body (the recorded trace above, and

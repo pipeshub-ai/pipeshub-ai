@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from app.services.llm_gateway.rate_hints import RateHints, parse_rate_hints
 from app.services.model_identity.transport.client_paths import iter_http_clients
 from app.services.spend_guard.retry_policy import clamp_retry_after
 
@@ -60,6 +61,8 @@ class WireOutcome:
     allowance_refused: bool = False
     # The provider's Retry-After (seconds) on the last 429 or 503 it answered, when it sent one.
     retry_after: float | None = None
+    # The rate limits the provider last stated in its headers, when it states them.
+    rate_hints: RateHints | None = None
 
     def judge(self, *, raised: BaseException | None, caller_budget_expired: bool = False) -> str:
         """``ok`` / ``ok_unrated`` (the request's fault) / ``fail`` / ``neutral`` / ``unsent`` (no wire evidence)."""
@@ -280,6 +283,12 @@ def note_response(status: int, retry_after: float | None = None) -> None:
         outcome.retry_after = retry_after
 
 
+def note_rate_hints(headers: Any) -> None:  # noqa: ANN401 - any mapping of header names to values
+    outcome = _current.get()
+    if outcome is not None and (hints := parse_rate_hints(lambda name: _header(headers, name))) is not None:
+        outcome.rate_hints = hints
+
+
 def _header(headers: Any, name: str) -> Any:  # noqa: ANN401 - any mapping of header names to values
     """``headers[name]`` whatever the case of its key (httpx and requests headers are case-insensitive; a plain dict is not)."""
     value = headers.get(name)
@@ -366,6 +375,7 @@ def _note_usage(body: bytes | None) -> None:
 def _response_hook(response: httpx.Response) -> None:
     with contextlib.suppress(Exception):
         note_response(response.status_code, parse_retry_after(response.headers))
+        note_rate_hints(response.headers)
     with contextlib.suppress(Exception):
         if _wants_usage(response):
             body = None
@@ -382,6 +392,7 @@ async def _async_request_hook(request: httpx.Request) -> None:
 async def _async_response_hook(response: httpx.Response) -> None:
     with contextlib.suppress(Exception):
         note_response(response.status_code, parse_retry_after(response.headers))
+        note_rate_hints(response.headers)
     with contextlib.suppress(Exception):
         if _wants_usage(response):
             body = None

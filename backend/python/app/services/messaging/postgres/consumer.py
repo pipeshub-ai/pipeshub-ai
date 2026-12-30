@@ -427,7 +427,7 @@ class PgMessagingConsumer(IMessagingConsumer):
 
     def _concurrency(self) -> int:
         if self.stage_admission is not None:
-            return self.stage_admission.limit
+            return self.stage_admission.permits
         if self.priority_lane is not None:
             return self.priority_lane.limit
         return max(1, messaging_env.max_concurrent_indexing) if self.indexing else 1
