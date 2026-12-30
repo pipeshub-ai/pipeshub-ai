@@ -138,7 +138,7 @@ EXACT_SEARCH_PARAMS = SearchParams(exact=True, quantization=QuantizationSearchPa
 
 
 def rescore_pool(leg: QueryRequest, quantization: DenseQuantization | None, segments: int | None) -> int | None:
-    """How many points one re-score for the collection reads for this leg; None where ``rescored_once`` leaves the leg alone."""
+    """How many points one re-score for the collection reads per shard for this leg (``segments``: per shard); None where ``rescored_once`` leaves the leg alone."""
     quantized = leg.params.quantization if leg.params is not None else None
     if not segments or quantized is None or not quantized.rescore or not quantized.oversampling:
         return None
@@ -172,7 +172,7 @@ def rescored_once(leg: QueryRequest, quantization: DenseQuantization | None, seg
             limit=pool,
             params=leg.params.model_copy(update={"quantization": QuantizationSearchParams(rescore=False)}),
         )],
-        "params": SearchParams(quantization=QuantizationSearchParams(ignore=True)),
+        "params": EXACT_SEARCH_PARAMS,  # every point of the pool is scored, never an approximate walk over them
     })
 
 

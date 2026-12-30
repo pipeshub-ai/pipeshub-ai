@@ -47,7 +47,7 @@ def test_the_quantized_copy_picks_one_pool_and_only_that_is_scored_on_the_origin
     assert pool.limit == dense.limit * 2 * RESCORE_POOL_FACTOR
     assert pool.params.quantization.rescore is False
     assert (pool.params.hnsw_ef, pool.params.acorn, pool.using) == (dense.params.hnsw_ef, dense.params.acorn, "dense")
-    assert sent.params.quantization.ignore is True and sent.limit == dense.limit
+    assert sent.params.quantization.ignore is True and sent.params.exact is True and sent.limit == dense.limit
 
 
 def test_the_access_filter_stays_on_the_request() -> None:
@@ -173,6 +173,21 @@ async def test_a_deeper_read_of_a_tie_widens_the_pool_too() -> None:
     await svc.query_nearest_points("records", [_request()])
     first, second = (call.kwargs["requests"][0] for call in svc.client.query_batch_points.await_args_list)
     assert second.limit == first.limit * 2 and second.prefetch[0].limit == first.prefetch[0].limit * 2
+
+
+async def test_a_failed_refresh_of_the_quantization_searches_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    svc = _service(12, [], [])
+    assert (await _sent_leg(svc)).prefetch
+    monkeypatch.setattr(provider, "_QUANTIZATION_CACHE_SECONDS", -1.0)  # what was read has expired
+    svc.client.get_collection.side_effect = RuntimeError("down")
+    assert not (await _sent_leg(svc)).prefetch
+
+
+@pytest.mark.parametrize(("shards", "pooled"), [(1, True), (3, False)])
+async def test_the_segments_are_counted_per_shard(shards: int, pooled: bool) -> None:
+    svc = _service(9, [])
+    svc.client.get_collection.return_value.config.params.shard_number = shards
+    assert bool((await _sent_leg(svc)).prefetch) is pooled
 
 
 async def test_forgetting_the_quantization_forgets_the_size() -> None:

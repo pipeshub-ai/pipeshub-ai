@@ -1442,7 +1442,7 @@ class QdrantService(IVectorDBService):
         return self.__dict__.setdefault("_dense_quantization_cache", {})
 
     def _collection_sizes(self) -> dict[str, tuple[int, int]]:
-        """``(segments, points)`` of a collection when its quantization was last read, by collection."""
+        """``(segments per shard, points)`` of a collection when its quantization was last read, by collection."""
         return self.__dict__.setdefault("_collection_size_cache", {})
 
     def _forget_dense_quantization(self, collection_name: str) -> None:
@@ -1555,13 +1555,16 @@ class QdrantService(IVectorDBService):
             info = await self.client.get_collection(collection_name)  # type: ignore[union-attr]
         except Exception as e:
             logger.debug("Qdrant collection quantization unavailable for search tuning: %s", type(e).__name__)
+            self._forget_dense_quantization(collection_name)  # the expired profile may be another one by now
             return None
         current = _current_quantization(_dense_quantization_config(getattr(info, "config", None))[0])
         profile = _dense_quantization_of(current)
         self._quantization_cache()[collection_name] = (now, profile)
-        size = (getattr(info, "segments_count", None), getattr(info, "points_count", None))
-        if all(isinstance(n, int) for n in size):
-            self._collection_sizes()[collection_name] = size  # type: ignore[assignment]
+        segments, points = getattr(info, "segments_count", None), getattr(info, "points_count", None)
+        shards = getattr(getattr(getattr(info, "config", None), "params", None), "shard_number", None)
+        if isinstance(segments, int) and isinstance(points, int):
+            # Qdrant counts the segments of all shards, and re-scores a pool in each shard.
+            self._collection_sizes()[collection_name] = (segments // (shards if isinstance(shards, int) and shards > 0 else 1), points)
         return profile
 
     async def reconcile_lexical_scoring(
