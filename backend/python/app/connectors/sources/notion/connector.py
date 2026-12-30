@@ -331,6 +331,8 @@ def _edit_part(revision: str | None) -> str | None:
 
 
 _UNREAD_MARK = "unread"
+# The reason a run shows when a parent page that was not synced yet could not be checked with Notion.
+_PLACEHOLDER_UNCHECKED = "Some pages whose parent page was not synced yet could not be checked with Notion."
 
 
 def _as_unread(revision: str | None) -> str:
@@ -655,6 +657,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self._walked_from_checkpoint: bool = False
         # Why this run is incomplete, in words a person can act on, and how often; logged and shown on the card.
         self._incomplete_reasons: dict[str, int] = {}
+        # A read that failed where what is stored of it was noted kept, so a full sync still unlinks the rest: the
+        # run is complete for unlinking but not shown as a success.
+        self._read_failed: bool = False
         self._failed_pages: set[str] = set()
         # This run's data source properties as catalog attributes (`_load_property_definitions`); none until read.
         self._property_defs = DefinitionsPass(())
@@ -905,12 +910,19 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         cannot be told apart from what Notion removed, so nothing is unlinked after it (Jira
         Cloud does the same)."""
         return FullSyncCoverage(
-            complete=not (self._sync_incomplete or self._walked_from_checkpoint), read_failed=self._sync_incomplete,
+            complete=not (self._sync_incomplete or self._walked_from_checkpoint),
+            read_failed=self._sync_incomplete or self._read_failed,
         )
 
     def _mark_incomplete(self, reason: str) -> None:
         """Part of Notion was left unread this run, for ``reason``: a sentence the connector's card shows."""
         self._sync_incomplete = True
+        self._incomplete_reasons[reason] = self._incomplete_reasons.get(reason, 0) + 1
+
+    def _mark_read_failed(self, reason: str) -> None:
+        """A read failed but what is stored of it was kept, so a full sync may still unlink the rest; shown like
+        :meth:`_mark_incomplete`."""
+        self._read_failed = True
         self._incomplete_reasons[reason] = self._incomplete_reasons.get(reason, 0) + 1
 
     def _report_incomplete_reasons(self) -> None:
@@ -1033,7 +1045,6 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         await self._record_property_coverage()
 
         await self._finish_sync()
-        self._report_incomplete_reasons()
         log_sync_finished(self.logger, "✅ Notion", items_to_retry=len(self._failed_pages))
 
     async def _finish_sync(self) -> None:
@@ -1075,6 +1086,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     "missing or out of date. They are retried on the next sync."
                 ),
             )
+        self._report_incomplete_reasons()
 
     # ==================== Per-user access ====================
     #
@@ -1576,10 +1588,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         that cannot be refreshed is revoked. A refresh that could not be tried leaves the pass
         incomplete, and the user keeps access until their listing goes stale."""
         outer_incomplete, outer_unread = self._sync_incomplete, unread_parts()
-        outer_reasons = dict(self._incomplete_reasons)
+        outer_reasons, outer_read_failed = dict(self._incomplete_reasons), self._read_failed
         for attempt in (1, 2):
             self._sync_incomplete = outer_incomplete  # a refused first attempt says nothing about the second
-            self._incomplete_reasons = dict(outer_reasons)
+            self._incomplete_reasons, self._read_failed = dict(outer_reasons), outer_read_failed
             reset_unread_parts(outer_unread)
             complete = await self._run_user_pass_once(connection, user)
             if complete is not None:
@@ -2176,6 +2188,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self._sync_incomplete = False
         self._walked_from_checkpoint = False
         self._incomplete_reasons = {}
+        self._read_failed = False
         self._failed_pages = set()
         self._failed_this_pass = set()
         self._property_defs = DefinitionsPass(())
@@ -2531,6 +2544,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     record.external_record_id, e,
                 )
                 self._note_kept([record.id])
+                self._mark_read_failed("Removing some Notion databases that no longer exist failed; the next sync tries again.")
         self.logger.info(
             "Leftover database pass: retired %d of %d container(s)",
             retired, len(leftovers),
@@ -2586,6 +2600,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                         stub.external_record_id, result,
                     )
                     untouched += 1
+                    self._mark_read_failed(_PLACEHOLDER_UNCHECKED)
                     continue
 
                 if stub.record_type == RecordType.DATABASE:
@@ -2598,6 +2613,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                             stub.external_record_id, e,
                         )
                         untouched += 1
+                        self._mark_read_failed(
+                            "Removing some Notion databases that no longer exist failed; the next sync tries again."
+                        )
                     continue
 
                 verdict, payload = result
@@ -2627,6 +2645,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                         )
                     else:
                         untouched += 1
+                        if self._PLACEHOLDER_OBJECT_TYPES.get(stub.record_type) and stub.external_record_id:
+                            # A stub that can be looked up answered "unknown": Notion's answer failed, not the stub.
+                            self._mark_read_failed(_PLACEHOLDER_UNCHECKED)
                 except _DatabaseGone:
                     if active_connection() is not None:
                         untouched += 1  # as for "gone" above: one user's view decides nothing here
@@ -2645,6 +2666,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                         stub.external_record_id, e,
                     )
                     untouched += 1
+                    self._mark_read_failed(_PLACEHOLDER_UNCHECKED)
 
             total += len(frontier)
             if total > self._PLACEHOLDER_SWEEP_SAFETY_MAX:
