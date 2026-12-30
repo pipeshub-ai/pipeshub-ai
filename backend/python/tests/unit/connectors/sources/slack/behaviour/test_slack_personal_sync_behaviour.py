@@ -5,6 +5,7 @@ shares every conversation with that person only.
 """
 
 import json
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -30,6 +31,10 @@ from slack_behaviour_setup import (
 )
 from test_slack_personal_full_sync_coverage_behaviour import KeepingSlackStore
 
+from app.connectors.core.base.connector.connector_service import ActionItem
+from app.connectors.sources.slack.common.channel_filter_item import (
+    NO_CHANNEL_MATCHES_ITEM,
+)
 from app.models.entities import FileRecord, MessageRecord, ProgressStatus
 
 DM_BOB, DM_DAVE, GROUP_DM, RANDOM = "D0BOB", "D0DAVE", "G0MPIM", "C0RANDOM"
@@ -194,6 +199,30 @@ class TestFiltersThatMatchNoChannel:
         await connector.run_sync()
 
         assert connector.last_action_items is None, "the stored items stay as they are"
+
+    async def test_a_type_the_token_may_not_list_says_nothing(self, workspace, store, checkpoints, monkeypatch) -> None:
+        connector, _ = await personal_connector(store, checkpoints, _filters(channel_ids=_chosen("list", "C0PRIVATE")))
+        monkeypatch.setattr(connector, "_listable_channel_types_param", AsyncMock(return_value="public_channel"))
+
+        await connector.run_sync()
+
+        assert connector.last_action_items is None, "the channel may be of a type that was not listed"
+
+    async def test_the_notice_goes_at_the_first_match_even_if_a_later_page_fails(
+        self, workspace, store, checkpoints, monkeypatch,
+    ) -> None:
+        connector, _ = await personal_connector(store, checkpoints, _filters(channel_ids=_chosen("list", GENERAL)))
+        connector.kept_action_items = [ActionItem(code=NO_CHANNEL_MATCHES_ITEM, title="old", message="old")]
+        first_page = workspace._api_conversations_list({"types": "public_channel"})["channels"]
+        monkeypatch.setattr(workspace, "_api_conversations_list", lambda params: (
+            {"ok": False, "error": "internal_error"} if params.get("cursor")
+            else {"ok": True, "channels": first_page, "response_metadata": {"next_cursor": "more"}}
+        ))
+
+        with pytest.raises(Exception, match="conversations"):
+            await connector.run_sync()
+
+        assert connector.last_action_items == []
 
 
 class TestPublicChannelsThePersonHasNotJoined:

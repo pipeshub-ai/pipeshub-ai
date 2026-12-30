@@ -1148,7 +1148,8 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                     self.logger.info("channel_types filter excludes all types — nothing to sync")
                     report_channel_match(self, self.sync_filters, matched=False)
                     return []
-        types_param = await self._listable_channel_types_param(allowed_types or ALL_CHANNEL_API_TYPES)
+        wanted_types = allowed_types or ALL_CHANNEL_API_TYPES
+        types_param = await self._listable_channel_types_param(wanted_types)
 
         self.channel_groups_cache.clear()
         self.channel_id_to_name_cache.clear()
@@ -1204,7 +1205,10 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                     continue  # a user token reads a public channel it is not in, never a private one
                 if include_ids and cid not in include_ids:
                     continue
-                matched = True
+                if not matched:
+                    matched = True
+                    # Now, not after the last page: a later page that fails must not leave an old notice standing.
+                    report_channel_match(self, self.sync_filters, matched=True)
 
                 try:
                     if cd.get("is_im"):
@@ -1251,8 +1255,9 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 listed_to_end = True
                 break
 
-        if matched or listed_to_end:
-            report_channel_match(self, self.sync_filters, matched=matched)
+        # A type the token may not list was not looked through, so the list cannot say that nothing matches.
+        if not matched and listed_to_end and wanted_types <= set(types_param.split(",")):
+            report_channel_match(self, self.sync_filters, matched=False)
         self.logger.info(f"✅ Channels — {total} synced")
         return record_groups
 
