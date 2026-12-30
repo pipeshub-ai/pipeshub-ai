@@ -46,7 +46,7 @@ flowchart LR
 
 **Write `operation` as the end of "PipesHub tried to …".** For example `'create the organisation'`. `serverFailureMessage` builds the sentence and lowercases a leading capital.
 
-**429, 503 and 504 are transient and keep `Retry-After`.** `transientError` keeps a 429's own words. A 503 or 504 keeps the service's words only when `isReaderWritten` matches them; otherwise the reader gets a fixed sentence and a retry hint. The `retry-after` header travels as `metadata.retryAfter`, and the error middleware sends it on.
+**429, 503 and 504 are transient and keep `Retry-After`.** `transientError` keeps a 429's own words. A 503 or 504 keeps the service's words only when `isReaderWritten` matches them, or when the connector service marked a 504 with `X-Source-Outage` (above); otherwise the reader gets a fixed sentence and a retry hint. The `retry-after` header travels as `metadata.retryAfter`, and the error middleware sends it on.
 
 **A call that got no answer is 503, or 504 on a timeout.** `unansweredKind` is the one definition of "unreachable" (fetch's `fetch failed`, a network code in the cause, an answer cut before its end (`isAnswerCutShort`: undici's `HTTPParserError` "Invalid EOF state", which may have no code), axios with a request and no response, a `TimeoutError`). Both `unansweredCallError` and `classifyError` use it. The error middleware applies `unansweredCallError` to any error that is not a `BaseError`, so a thrown fetch failure anywhere answers 503 with `SERVICE_UNAVAILABLE_MESSAGE`. A body whose detail is the string `ECONNREFUSED` is also a 503. Tested in `backend-error.test.ts` ("when the service cannot be reached", "unansweredCallError").
 
@@ -54,7 +54,7 @@ flowchart LR
 
 **Never build an `HttpError` from caught or upstream text.** The error middleware shows any `HttpError` message as written, 5xx included. Use `serverFailureMessage(operation)` for a failure, `markClientSafe` on an error whose sentence you wrote, and `keepDeliberateWording` for a guard clause's `HttpError` caught by the same `catch` that handles an outage. `no-caught-text-in-5xx.test.ts` walks `src/` and fails on an `InternalServerError` built from `error.message`, `String(error)` or a response's data.
 
-**A service's 5xx sentence is shown only from the allowlist.** To let one through, add the exact text to `READER_WRITTEN_MESSAGES` with a comment naming the file and constant it comes from, and a case in `backend-error-reaches-client.test.ts`. Matching is exact after whitespace is collapsed; a sentence that only looks readable is not enough.
+**A service's 5xx sentence is shown only from the allowlist, or when the connector service marks it with `X-Source-Outage`.** Python sets the mark only for a `ReaderWrittenInitError`: a text written there that quotes neither the app's answer nor the network. To let one through, add the exact text to `READER_WRITTEN_MESSAGES` with a comment naming the file and constant it comes from, and a case in `backend-error-reaches-client.test.ts`. Matching is exact after whitespace is collapsed; a sentence that only looks readable is not enough.
 
 **A sentence about the reader's own file goes in the second list.** `isReaderWritten` has two paths: an exact entry of `READER_WRITTEN_MESSAGES`, or, for a 503 that starts with the name of the file the reader uploaded, a tail in `READER_WRITTEN_FILE_MESSAGES`. The tail path accepts `<file name> <tail>` with a non-empty name of at most 512 characters and nothing else, so only the name varies. Add a tail there with a comment naming the Python function that builds the sentence, and keep that function returning `f"{file_name} " + tail`. `backend/python/tests/unit/services/chat_attachments/test_reader_written_tails.py` builds each of those sentences in Python and fails when its tail and the list here differ, in either direction.
 
@@ -89,7 +89,7 @@ Older duplicate refusals in `user_management` (an email already in use, an invit
 ## Decisions
 
 - **An unreachable service answers 503, not 500** (#4949). A 500 told the reader and the log that our code broke when a service was down.
-- **5xx wording is an allowlist, not a filter.** Earlier code guessed from a message's shape whether it was readable. `connector-service connection refused at 10.0.0.4` reads like a sentence and still names our topology, so only text we wrote or listed in `READER_WRITTEN_MESSAGES` is shown.
+- **5xx wording is an allowlist, not a filter.** Earlier code guessed from a message's shape whether it was readable. `connector-service connection refused at 10.0.0.4` reads like a sentence and still names our topology, so only text we wrote, listed in `READER_WRITTEN_MESSAGES` or marked by the connector service (`X-Source-Outage`) is shown.
 - **A mapped 5xx carries `{ status }` as its cause** (#5630), so an upstream 500 is `upstream_5xx` at WARNING on the request's lines, not an ERROR blamed on Node.
 - **One `upstream.call.end` per attempt, written by the transport** (#5630), so no call site logs its calls and a retry is visible as a new line.
 - **Service calls go only to registered bases** (#6192). `upstreamFetch` used to pass any URL to `fetch`, and `buildUrl` checked only the scheme and credentials. One check (`checkUpstreamUrl`) now covers commands and raw callers, and a command is refused before its retry loop instead of being retried.
@@ -122,7 +122,7 @@ Older duplicate refusals in `user_management` (an email already in use, an invit
 - [ ] A new HTTP status error extends `HttpError` in `http.errors.ts`; its message is written for the reader.
 - [ ] A new infrastructure error extends `BaseError`, not `HttpError`, so its text stays in the log.
 - [ ] A new status in `errorForStatus` keeps the 4xx/5xx split and gets a case in `backend-error.test.ts`.
-- [ ] A Python 5xx sentence meant for readers goes in `READER_WRITTEN_MESSAGES` (or, when it starts with the reader's file name, its tail in `READER_WRITTEN_FILE_MESSAGES`), with its source named and a test.
+- [ ] A Python 5xx sentence meant for readers (other than a connector's `ReaderWrittenInitError`, which is marked) goes in `READER_WRITTEN_MESSAGES` (or, when it starts with the reader's file name, its tail in `READER_WRITTEN_FILE_MESSAGES`), with its source named and a test.
 - [ ] `UnauthorizedError` (401) only when the request's own bearer or session is refused or, on an anonymous route, the credential it submits (`WrongCredentialError`): every client refreshes or drops its token on a 401. Behind `authenticate`, a wrong form field is a `BadRequestError`, an unknown target a `NotFoundError`, a refusal a `ForbiddenError` (`tests/modules/auth/wrong-credential-sites.test.ts`).
 
 ### Editing the retry policy or upstream registry

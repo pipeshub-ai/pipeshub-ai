@@ -95,24 +95,6 @@ from app.connectors.sources.atlassian.core.html_utils import (
     has_unknown_macro_placeholder,
     inline_images_as_markdown,
 )
-from app.ee.permission_sync.jira_data_center import JiraDataCenterPermissionsMixin
-from app.ee.permission_sync.jira_issue_security import (
-    HOLDER_USER,
-    ROLE_LIST_MAX_AGE_MS,
-    UNREADABLE_VIEWERS_VERSION,
-    IssueSecurityContext,
-    SchemeKnowledge,
-    apply_issue_access,
-    apply_issue_access_settled,
-    close_kept_issues,
-    close_stored_issue,
-    level_reads_alike,
-    levels_after_walk,
-    plan_level_reread,
-    pre_walk_marker,
-    read_security_level,
-    unreadable_reason,
-)
 from app.connectors.sources.atlassian.core.oauth import OAUTH_JIRA_CONFIG_PATH
 from app.connectors.sources.atlassian.core.people import (
     WITHDRAW_CONFIRMATIONS,
@@ -146,12 +128,30 @@ from app.connectors.sources.atlassian.jira.work_periods import (
     save_project_work_periods,
     version_periods,
 )
+from app.connectors.utils.record_ids import new_record_id
+from app.connectors.utils.value_mapper import ValueMapper, map_relationship_type
 from app.ee.permission_sync.jira_comment_access import (
     COMMENT_RECORD_PREFIX,
     is_restricted_comment,
 )
-from app.connectors.utils.record_ids import new_record_id
-from app.connectors.utils.value_mapper import ValueMapper, map_relationship_type
+from app.ee.permission_sync.jira_data_center import JiraDataCenterPermissionsMixin
+from app.ee.permission_sync.jira_issue_security import (
+    HOLDER_USER,
+    ROLE_LIST_MAX_AGE_MS,
+    UNREADABLE_VIEWERS_VERSION,
+    IssueSecurityContext,
+    SchemeKnowledge,
+    apply_issue_access,
+    apply_issue_access_settled,
+    close_kept_issues,
+    close_stored_issue,
+    level_reads_alike,
+    levels_after_walk,
+    plan_level_reread,
+    pre_walk_marker,
+    read_security_level,
+    unreadable_reason,
+)
 from app.models.blocks import (
     Block,
     BlockGroup,
@@ -194,8 +194,8 @@ from app.sources.external.jira.jira import JiraDataSource
 from app.utils import error_class
 from app.utils.api_call import ApiCallError
 from app.utils.error_class import error_text, log_skipped_part
-from app.utils.logging_fields import log_event
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
+from app.utils.logging_fields import log_event
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import datetime_to_epoch_ms
 
@@ -6577,9 +6577,8 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             if response.status != HttpStatusCode.OK.value:
                 raise jira_connection_error(response.status, self.site_url, "Check the username and password, or the personal access token.")
             return True
-        except ConnectorInitError as e:
-            self.logger.warning(f"Jira connection test failed: {e}")
-            raise
+        except ConnectorInitError:
+            raise  # it says why; the caller logs it
         except Exception as e:
             if is_source_outage(e):
                 raise

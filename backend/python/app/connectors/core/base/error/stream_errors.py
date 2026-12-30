@@ -559,11 +559,12 @@ def is_source_outage(error: BaseException) -> bool:
 
 def outage_status_for(error: BaseException) -> HTTPException | None:
     """A connector's own words raised from an outage: its text, the outage's status and headers. A 502 or 504 is marked
-    as the source's own, so the gateway shows those words instead of a sentence that names nobody."""
+    as the source's own when we wrote the text ourselves, so the gateway shows it. Any other text may quote the network
+    (a host, an address), and stays in this service's log."""
     mapped = _outage(error.__cause__)
     if mapped is None:
         return None
     headers = mapped.headers
-    if mapped.status_code != HttpStatusCode.TOO_MANY_REQUESTS.value:
+    if mapped.status_code != HttpStatusCode.TOO_MANY_REQUESTS.value and _is_a(error, "ReaderWrittenInitError"):
         headers = {**(headers or {}), **_OUTAGE}
     return HTTPException(mapped.status_code, str(error), headers=headers)

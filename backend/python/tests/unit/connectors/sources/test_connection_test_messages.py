@@ -66,7 +66,7 @@ class TestJira:
             await connector.test_connection_and_access()
         assert "Jira" in str(refused.value) and SITE in str(refused.value) and says in str(refused.value)
         assert outage_status_for(refused.value) is None  # answered as a 400: the admin's to fix
-        assert [r.levelno for r in lines.records] == [logging.WARNING]
+        assert not lines.records  # the caller logs it, once
 
     @pytest.mark.asyncio
     async def test_an_outage_is_not_called_wrong_credentials(self, jira: tuple) -> None:
@@ -77,6 +77,11 @@ class TestJira:
         assert "credential" not in str(outage.value)
         answer = outage_status_for(outage.value)
         assert answer is not None and answer.status_code == 502 and answer.headers == {SOURCE_OUTAGE_HEADER: "1"}
+
+    def test_a_rate_limit_is_not_called_a_missing_answer(self) -> None:
+        limited = jira_connection_error(429, SITE, "Check it.")
+        answer = outage_status_for(limited)
+        assert "limiting this account's requests" in str(limited) and answer is not None and answer.status_code == 429
 
     def test_no_site_known(self) -> None:
         assert str(jira_connection_error(401, None, "Check it.")) == "Jira rejected the credentials (HTTP 401). Check it."

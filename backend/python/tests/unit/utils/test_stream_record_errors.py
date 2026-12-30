@@ -669,8 +669,18 @@ class TestOutageStatusFor:
     def test_outage_status(self, cause: int, expected: int) -> None:
         mapped = outage_status_for(self._wrapped(_httpx_status(cause)))
         assert mapped is not None and mapped.status_code == expected
-        # The words name the source: marked, so the gateway shows them.
-        assert mapped.headers == {SOURCE_OUTAGE_HEADER: "1"}
+        # The text may quote the network (a host, an address): not marked, so the gateway keeps it off the screen.
+        assert SOURCE_OUTAGE_HEADER not in (mapped.headers or {})
+
+    def test_only_a_text_we_wrote_is_marked_for_the_reader(self) -> None:
+        from app.connectors.core.base.connector.connector_service import (
+            ReaderWrittenInitError,
+        )
+
+        ours = ReaderWrittenInitError("Confluence did not answer. Try again in a few minutes.")
+        ours.__cause__ = _httpx_status(503)
+        mapped = outage_status_for(ours)
+        assert mapped is not None and mapped.headers == {SOURCE_OUTAGE_HEADER: "1"}
 
     @pytest.mark.parametrize("cause", [401, 403, 404])
     def test_a_refusal_is_not_an_outage(self, cause: int) -> None:

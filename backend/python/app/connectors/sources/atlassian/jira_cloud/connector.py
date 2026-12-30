@@ -8041,9 +8041,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             if response.status != HttpStatusCode.OK.value:
                 raise jira_connection_error(response.status, self.site_url, "Check the email and API token, or reconnect the OAuth app.")
             return True
-        except ConnectorInitError as e:
-            self.logger.warning(f"Jira connection test failed: {e}")
-            raise
+        except ConnectorInitError:
+            raise  # it says why; the caller logs it
         except Exception as e:
             if is_source_outage(e):
                 raise

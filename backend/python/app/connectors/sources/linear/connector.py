@@ -40,6 +40,7 @@ from app.connectors.core.attributes.kit import (
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
+    ReaderWrittenInitError,
 )
 from app.connectors.core.base.connector.failure_notices import (
     note_token_accepted,
@@ -682,7 +683,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 if isinstance(rejected := classify(org_response), LinearAuthError):
                     raise rejected
                 dropped = getattr(rejected, "status", None) is None and isinstance(rejected, LinearTransientError)
-                raise ConnectorInitError(self._start_failure_message(rejected, org_response.message)) from (
+                ours = isinstance(rejected, (LinearRateLimited, LinearTransientError))
+                failure = ReaderWrittenInitError if ours else ConnectorInitError
+                raise failure(self._start_failure_message(rejected, org_response.message)) from (
                     ConnectionError("no answer from Linear") if dropped else rejected)
 
             org_data = org_response.data.get("organization", {}) if org_response.data else {}
@@ -697,10 +700,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             return True
 
         except Exception as e:
-            self.logger.log(
-                logging.WARNING if isinstance(e, ConnectorInitError) else logging.ERROR, f"❌ Failed to initialize Linear client: {e}")
             if isinstance(e, ConnectorInitError):
-                raise  # already in words for the person, with the outage as its cause
+                raise  # it says why, with the failure as its cause; the caller logs both
+            self.logger.error(f"❌ Failed to initialize Linear client: {e}")
             raise ConnectorInitError(str(e)) from e
 
     @staticmethod
@@ -719,8 +721,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             why = await renew_access_token(self)
         except Exception as e:
             # A renewal that may work next time is no reason to ask the owner to reconnect.
-            self.logger.warning(f"Linear refused the stored token ({refused.message}), and it could not be renewed now: {e}")
-            raise ConnectorInitError(
+            raise ReaderWrittenInitError(
                 "Linear no longer accepts this connector's sign-in, and it could not be renewed just now. Try again in a few "
                 "minutes; if it keeps failing, reconnect Linear in the connector's settings."
             ) from e

@@ -390,7 +390,8 @@ class GitHubTeamsConnector(BaseConnector):
             if response.success and response.data:
                 self.logger.info("GitHub Teams connection test successful.")
                 return True
-            level = WARNING if response.status_code in (HTTP_UNAUTHORIZED, HTTP_TOO_MANY_REQUESTS) else ERROR
+            outage = is_source_outage(ApiCallError(response.error or "", status_code=response.status_code))
+            level = WARNING if outage or response.status_code == HTTP_UNAUTHORIZED else ERROR
             self.logger.log(level, "GitHub Teams connection test failed: %s", response.error)
             if response.status_code == HTTP_UNAUTHORIZED:
                 # Say why, rather than the generic "verify your credentials".
