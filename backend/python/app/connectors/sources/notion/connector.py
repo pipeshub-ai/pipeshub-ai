@@ -13,10 +13,11 @@ import logging
 import math
 import mimetypes
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from logging import Logger
-from typing import Any, AsyncGenerator, AsyncIterator, Awaitable, Callable, Collection, Dict, List, Mapping, NoReturn, Optional, Tuple, Union
+from typing import Any, AsyncGenerator, AsyncIterator, Awaitable, Callable, Collection, Dict, List, Mapping, NoReturn, Optional, Sequence, Tuple, Union
 from http import HTTPStatus
 from urllib.parse import quote, unquote, urlparse
 from uuid import uuid4
@@ -434,6 +435,17 @@ class _RecordGone:
 RECORD_GONE = _RecordGone()
 
 
+@dataclass
+class _CommentRecheck:
+    """One run's comment re-check: the pages it reads, once, whoever they are read as."""
+
+    plan: list[str]
+    after: str
+    at: int
+    carried: frozenset[str]  # the plan's pages that an earlier run left to be read
+    written: dict[str, Any] | None = None
+
+
 class _DatabaseGone(Exception):
     """Notion returned a definitive 404/trash for a database container."""
 
@@ -596,13 +608,17 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
     _PLACEHOLDER_SWEEP_CONCURRENCY = 3
     # Runaway backstop only — `visited` already guarantees termination.
     _PLACEHOLDER_SWEEP_SAFETY_MAX = 10000
-    # Pages whose comments are re-read per sync, in rotation (see _recheck_page_comments): enough
-    # for one full cycle in about a day at the hourly schedule, within these bounds.
-    # shortcut: above 24 x the max (12,000 pages) a cycle takes longer than a day, and a comment
-    # change waits for the rotation; upgrade to comment webhooks.
+    # Pages whose comments are re-read per run, in rotation (see _recheck_page_comments): every page
+    # about once a day, sized by the time since the last run's re-check, within these bounds.
+    # shortcut: a run reads at most the max, so above that a cycle takes (pages / max) runs and a
+    # comment change waits for the rotation; upgrade to comment webhooks.
     _COMMENT_RECHECK_PAGES_PER_SYNC = 15
     _COMMENT_RECHECK_MAX_PAGES_PER_SYNC = 500
-    _COMMENT_RECHECK_SYNCS_PER_CYCLE = 24
+    _COMMENT_RECHECK_CYCLE_MS = 24 * 60 * 60 * 1000
+    # Assumed when the sync point does not say when the last re-check ran.
+    _COMMENT_RECHECK_UNTIMED_MS = 60 * 60 * 1000
+    # Times a run tries one page, so a page one person cannot read may still be read as another.
+    _COMMENT_RECHECK_TRIES_PER_RUN = 2
     # Pages whose sync-time comments are kept for the stream that indexes them.
     _SYNC_COMMENTS_CACHE_MAX = 20000
     # Row values the sync keeps for the streams to come, as JSON text; in memory they take a few times this.
@@ -682,6 +698,14 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self._fresh_data_sources: set[str] = set()
         # Pages whose blocks and comments this sync already read: the comment recheck skips them.
         self._walked_pages: set[str] = set()
+        # The same across the whole run, once saved; with the re-check's plan and its tries per page.
+        self._comments_saved: set[str] = set()
+        # Ids whose comments the reader of the last walk was not allowed to see: not read, not "none".
+        self._comments_refused: set[str] = set()
+        self._recheck: _CommentRecheck | None = None
+        self._recheck_tries: Counter[str] = Counter()
+        # Counts and ids of the person's pass now running, for its log line.
+        self._pass_stats: dict[str, Any] = {}
         # page id -> (revision, comments_by_block) the sync read; the stream indexing that
         # revision uses them instead of one comments call per block again.
         self._sync_comments: dict[str, tuple[str | None, dict[str, list[tuple[dict[str, Any], str]]]]] = {}
@@ -1291,6 +1315,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             if user is None or not user.id:
                 # The user no longer exists in PipesHub: their credential has nobody to act for.
                 await self._forget_user(connection.user_id)
+                self._log_user_pass(connection.user_id, complete=False, skipped="user_removed")
                 continue
             try:
                 if user.is_active is False:
@@ -1302,10 +1327,13 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     await self.data_entities_processor.withdraw_user_from_connector(self.connector_id, user.id)
                 else:
                     connected.append((connection, user))
+                    continue
+                self._log_user_pass(connection.user_id, complete=False, skipped="not_connected")
             except Exception as e:
                 # One user's failure must not stop everyone else's sync; this run is not complete.
                 log_skipped_part(self.logger, e, "Notion per-user sync: could not update user %s: %s", connection.user_id, e)
                 self._mark_incomplete("Updating a connected person's Notion access failed.")
+                self._log_user_pass(connection.user_id, complete=False, skipped="update_failed")
 
         await self._link_connected_users(connected)
         await self._send_due_reminders({connection.user_id for connection, _ in connected})
@@ -1317,34 +1345,59 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         # They are closed with the connector (_close_client).
         all_complete = True
         for connection, user in connected:
-            if connection.method == METHOD_CONNECTOR and not sign_in_verified:
-                complete = False
-                note_unread_parts()
-                self._mark_incomplete(
-                    "PipesHub could not confirm whose Notion sign-in the connector uses, so that person's pages were not read."
-                )
-            else:
-                complete = await self._run_user_pass(connection, user)
-            if complete:
-                connection.last_complete_listing_at = now
-                connection.last_error = None
-                if not await self._update_connection(connection):
-                    # Disconnected while the pass ran: what it granted must not outlive the connection.
-                    await self.data_entities_processor.withdraw_user_from_connector(self.connector_id, user.id)
+            started = get_epoch_timestamp_in_ms()
+            skipped: str | None = None
+            self._pass_stats = {}
+            complete = finished = False
+            try:
+                if connection.method == METHOD_CONNECTOR and not sign_in_verified:
                     complete = False
-                    self._mark_incomplete("A person disconnected Notion while their pages were being read.")
-            elif not await self._still_connected(connection):
-                # Disconnected while an unfinished pass ran: no later sync sees them to take back its grants.
-                await self.data_entities_processor.withdraw_user_from_connector(self.connector_id, user.id)
-            elif connection.active and connection.stale(now):
-                # Its last complete view is too old to trust: no access until one completes.
-                self.logger.warning("Notion per-user sync: user %s has no recent complete listing", connection.user_id)
-                await self.data_entities_processor.withdraw_user_from_connector(self.connector_id, user.id)
+                    skipped = "sign_in_unverified"
+                    note_unread_parts()
+                    self._mark_incomplete(
+                        "PipesHub could not confirm whose Notion sign-in the connector uses, so that person's pages were not read."
+                    )
+                else:
+                    complete = await self._run_user_pass(connection, user)
+                if complete:
+                    connection.last_complete_listing_at = now
+                    connection.last_error = None
+                    if not await self._update_connection(connection):
+                        # Disconnected while the pass ran: what it granted must not outlive the connection.
+                        await self.data_entities_processor.withdraw_user_from_connector(self.connector_id, user.id)
+                        complete = False
+                        self._mark_incomplete("A person disconnected Notion while their pages were being read.")
+                elif not await self._still_connected(connection):
+                    # Disconnected while an unfinished pass ran: no later sync sees them to take back its grants.
+                    await self.data_entities_processor.withdraw_user_from_connector(self.connector_id, user.id)
+                elif connection.active and connection.stale(now):
+                    # Its last complete view is too old to trust: no access until one completes.
+                    self.logger.warning("Notion per-user sync: user %s has no recent complete listing", connection.user_id)
+                    await self.data_entities_processor.withdraw_user_from_connector(self.connector_id, user.id)
+                finished = True
+            finally:
+                # Also when the run is cancelled or an access update raises.
+                self._log_user_pass(
+                    connection.user_id, complete=complete and finished, skipped=skipped,
+                    duration_ms=get_epoch_timestamp_in_ms() - started, **self._pass_stats,
+                )
             all_complete = all_complete and complete
+        await self._finish_comment_recheck(every_view_listed=all_complete)
         if all_complete:
             await self._delete_records_nobody_sees([user for _, user in connected])
         else:
             self._sync_incomplete = True
+
+    def _log_user_pass(
+        self, user_id: str, *, complete: bool, skipped: str | None = None, duration_ms: int | None = None,
+        removed_ids: Sequence[str] = (), failed_ids: Sequence[str] = (), **counts: int,
+    ) -> None:
+        """One line per person per run: counts, then at most 10 Notion ids of each kind. No names or content."""
+        log_event(
+            self.logger, "notion.user_pass.end", connector_id=self.connector_id, target_user_id=user_id,
+            complete=complete, skipped=skipped, **counts, duration_ms=duration_ms,
+            removed_ids=",".join(removed_ids[:10]) or None, failed_ids=",".join(failed_ids[:10]) or None,
+        )
 
     async def _withdraw_stale_connections(self) -> None:
         """A connection with no complete listing for ``STALE_AFTER_MS`` loses access, also when the sync
@@ -1602,7 +1655,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         incomplete, and the user keeps access until their listing goes stale."""
         outer_incomplete, outer_unread = self._sync_incomplete, unread_parts()
         outer_reasons, outer_read_failed = dict(self._incomplete_reasons), self._read_failed
+        outer_tries = Counter(self._recheck_tries)
         for attempt in (1, 2):
+            self._recheck_tries = Counter(outer_tries)
             self._sync_incomplete = outer_incomplete  # a refused first attempt says nothing about the second
             self._incomplete_reasons, self._read_failed = dict(outer_reasons), outer_read_failed
             reset_unread_parts(outer_unread)
@@ -1634,6 +1689,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         outer_incomplete = self._sync_incomplete
         self._sync_incomplete = False
         self._failed_this_pass = set()  # what one user cannot read, another may
+        self._pass_stats = {}
         complete: bool | None = False
         with acting_as(connection):
             try:
@@ -1689,6 +1745,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     note_unread_parts()
                     self._mark_incomplete("Reading a connected person's Notion pages failed.")
             finally:
+                self._pass_stats["failed"] = len(self._failed_this_pass)
+                self._pass_stats["failed_ids"] = sorted(self._failed_this_pass)
                 self._sync_incomplete = outer_incomplete or self._sync_incomplete or not complete
         return complete
 
@@ -1707,6 +1765,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             for row in await self.data_entities_processor.get_user_granted_records(self.connector_id, user.id)
             if row.get("externalRecordId") and row.get("id")
         }
+        self._pass_stats["granted_before"] = len(granted)
         grant = user_grant(connection)
         readable: set[str] = set()
         data_source_ids: set[str] = set()
@@ -1720,6 +1779,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 self._mark_incomplete("Notion's list of what a connected person can see stopped before the end.")
                 continue
             live = {i: obj for i, obj in listed.items() if not (obj.get("archived") or obj.get("in_trash"))}
+            self._pass_stats[f"listed_{object_type}s"] = len(live)
+            self._pass_stats["listed_new"] = self._pass_stats.get("listed_new", 0) + len(live.keys() - granted.keys())
             stored = {
                 r.external_record_id: r
                 for r in await self.data_entities_processor.get_records_by_record_type(self.connector_id, record_type)
@@ -1798,6 +1859,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         if lost:
             self.logger.debug("Notion per-user sync: user %s can no longer open %d record(s)", connection.user_id, len(lost))
             await self.data_entities_processor.remove_user_grants(self.connector_id, user.id, lost)
+            gone = set(lost)
+            self._pass_stats.setdefault("removed_ids", []).extend(e for e, i in granted.items() if i in gone)
+            self._pass_stats["removed"] = len(self._pass_stats["removed_ids"])
         return confirmed, decided
 
     async def _queue_waiting(self, record_type: RecordType, records: list[Record]) -> None:
@@ -1964,6 +2028,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 )
                 if not await self._delete_records(doomed):
                     self._mark_incomplete("Removing parent pages that no longer exist in Notion failed.")
+        await self._finish_comment_recheck(every_view_listed=True)
 
     @staticmethod
     def _read_page_ids(stored: dict[str, Record]) -> set[str]:
@@ -2218,6 +2283,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self._read_failed = False
         self._failed_pages = set()
         self._failed_this_pass = set()
+        self._comments_saved = set()
+        self._comments_refused = set()
+        self._recheck = None
+        self._recheck_tries = Counter()
         self._property_defs = DefinitionsPass(())
         self._property_defs_read = False
 
@@ -2228,43 +2297,106 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 self._touched_data_sources.add(record.parent_external_record_id)
 
     async def _recheck_page_comments(self, live: dict[str, dict[str, Any]], stored_ids: set) -> None:
-        """Re-read the comments of a rotating slice of stored pages.
+        """Re-read the comments of a rotating slice of stored pages, each once per run.
 
         Notion does not move a page's last_edited_time for a comment, so the watermark walk never
-        sees one added or deleted. Each sync re-walks the next pages by id after where the last
-        one stopped; the comment digest in the revision leaves an unchanged page as it is, and a
+        sees one added or deleted. A run re-walks the next pages by id after where the last one
+        stopped; the comment digest in the revision leaves an unchanged page as it is, and a
         changed one is indexed again with its comment attachments added or pruned.
+
+        The first call of a run plans the slice over every stored page; each call reads those of
+        them the caller lists (in per-user mode, one call per person's pass).
         """
-        ids = sorted(obj_id for obj_id in live if obj_id in stored_ids and obj_id not in self._walked_pages)
-        if not ids:
+        run = self._recheck or await self._plan_comment_recheck(stored_ids)
+        if run is None:
             return
-        key = generate_record_sync_point_key(RecordType.WEBPAGE.value, "notion_comment_recheck", "global")
-        saved = (await self.pages_sync_point.read_sync_point(key)) or {}
-        after = saved.get("after") or ""
-        per_sync = min(
-            self._COMMENT_RECHECK_MAX_PAGES_PER_SYNC,
-            max(self._COMMENT_RECHECK_PAGES_PER_SYNC, math.ceil(len(ids) / self._COMMENT_RECHECK_SYNCS_PER_CYCLE)),
-        )
-        start = bisect.bisect_right(ids, after)
-        slice_ids = (ids[start:] + ids[:start])[:per_sync]
-        # Pages whose recheck failed last sync go first, as the partial-sync notice promises.
-        id_set = set(ids)
-        retry = [i for i in saved.get("retry") or [] if i in id_set and i not in slice_ids]
-        failed: list[str] = []
+        todo = [
+            i for i in run.plan
+            if i in live and i not in self._comments_saved and self._recheck_tries[i] < self._COMMENT_RECHECK_TRIES_PER_RUN
+        ]
+        # A person's token may lack "Read comments": it would read every page as having none.
+        if todo and active_connection() is not None and not await self._token_reads_comments(todo[0]):
+            todo = []
+        read: list[str] = []
         batch: list[tuple[Record, list[Permission]]] = []
-        for obj_id in retry + slice_ids:
+        for obj_id in todo:
+            self._recheck_tries[obj_id] += 1
             records = await self._records_for_search_object(live[obj_id], "page", recheck_comments=True)
             if records:
                 batch.extend(records)
-            elif records == []:
+                read.append(obj_id)
+            elif records is None:
+                read.append(obj_id)
+            else:
                 self._mark_incomplete("The comments of some pages could not be checked again.")
-                failed.append(obj_id)
         if batch:
             await self._save_content_records(batch)
-        point: dict[str, Any] = {"after": slice_ids[-1]}
-        if failed:
-            point["retry"] = failed[: self._COMMENT_RECHECK_MAX_PAGES_PER_SYNC]
-        await self.pages_sync_point.update_sync_point(key, point)
+        self._comments_saved.update(i for i in read if i not in self._comments_refused)
+        # The whole rest of the plan: if the run stops here, the next one reads it.
+        await self._write_recheck_point(run, [i for i in run.plan if i not in self._comments_saved])
+
+    async def _plan_comment_recheck(self, stored_ids: set) -> _CommentRecheck | None:
+        ids = sorted(stored_ids - self._comments_saved)
+        if not ids:
+            return None
+        saved = (await self.pages_sync_point.read_sync_point(self._recheck_sync_point_key())) or {}
+        after = saved.get("after") or ""
+        now = get_epoch_timestamp_in_ms()
+        at = saved.get("at")
+        elapsed = self._COMMENT_RECHECK_UNTIMED_MS if at is None else min(max(now - at, 0), self._COMMENT_RECHECK_CYCLE_MS)
+        size = min(
+            self._COMMENT_RECHECK_MAX_PAGES_PER_SYNC,
+            max(self._COMMENT_RECHECK_PAGES_PER_SYNC, math.ceil(len(ids) * elapsed / self._COMMENT_RECHECK_CYCLE_MS)),
+        )
+        start = bisect.bisect_right(ids, after)
+        # What the last run left goes first, as the partial-sync notice promises, and counts toward the run's max.
+        id_set = set(ids)
+        retry = [i for i in saved.get("retry") or [] if i in id_set][: self._COMMENT_RECHECK_MAX_PAGES_PER_SYNC]
+        carried = frozenset(retry)
+        fresh: list[str] = []
+        for page_id in (ids[start:] + ids[:start])[:size]:
+            if page_id not in carried:
+                if len(retry) + len(fresh) >= self._COMMENT_RECHECK_MAX_PAGES_PER_SYNC:
+                    break
+                fresh.append(page_id)
+            after = page_id  # moves only past pages that are in the plan
+        self._recheck = _CommentRecheck(plan=retry + fresh, after=after, at=now, carried=carried)
+        return self._recheck
+
+    async def _token_reads_comments(self, page_id: str) -> bool:
+        """False only when Notion answers 403. Any other failure is left to the page reads."""
+        self._pass_stats["comment_probes"] = self._pass_stats.get("comment_probes", 0) + 1
+        try:
+            datasource = await self._get_fresh_datasource()
+            response = await datasource.retrieve_comments(block_id=page_id, page_size=1)
+        except Exception as e:
+            log_skipped_part(self.logger, e, "Notion comment access check failed: %s", e)
+            return True
+        return getattr(response, "status_code", None) != HTTPStatus.FORBIDDEN
+
+    def _recheck_sync_point_key(self) -> str:
+        return generate_record_sync_point_key(RecordType.WEBPAGE.value, "notion_comment_recheck", "global")
+
+    async def _finish_comment_recheck(self, *, every_view_listed: bool) -> None:
+        """The last write of a run that reached its end. Pages that failed are kept. A page no call tried is kept
+        only if a view was missing, and only once: nobody may ever list it, and it must not fill the next runs."""
+        run = self._recheck
+        if run is None:
+            return
+        unread = [i for i in run.plan if i not in self._comments_saved]
+        failed = [i for i in unread if self._recheck_tries[i]]
+        untried = [] if every_view_listed else [i for i in unread if not self._recheck_tries[i] and i not in run.carried]
+        # shortcut: failed pages beyond this wait for the rotation. Half the run's max, so pages that fail
+        # every run at most double the length of a rotation.
+        room = self._COMMENT_RECHECK_MAX_PAGES_PER_SYNC // 2
+        await self._write_recheck_point(run, failed[:room] + untried)
+
+    async def _write_recheck_point(self, run: _CommentRecheck, retry: list[str]) -> None:
+        # ``retry`` is written even when empty: a sync point write merges, so a key left out keeps its old value.
+        point: dict[str, Any] = {"after": run.after, "at": run.at, "retry": retry}
+        if point != run.written:
+            await self.pages_sync_point.update_sync_point(self._recheck_sync_point_key(), point)
+            run.written = point
 
     async def _refresh_touched_data_sources(self) -> None:
         """Save the data sources whose rows changed this sync under a new revision.
@@ -3980,6 +4112,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         if connection is not None:
             await self._index_again_for_first_reader(stored, user_grant(connection), saved_as_changed=saved_as_changed)
         await save_synced_records(self.data_entities_processor, routed)
+        saved_ids = {record.external_record_id for record, _ in rows}
+        # A save without comments also undoes an earlier reader's, so the page is still to be re-checked.
+        self._comments_saved -= saved_ids & self._comments_refused
+        self._comments_saved |= (saved_ids & self._walked_pages) - self._comments_refused
         # Every save path, not only the watermark walk: the reconcile pass saves rows the walk never returns.
         return await self._write_row_values([record for record, _ in rows])
 
@@ -4036,6 +4172,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     )
                     if obj_id:
                         self._failed_pages.add(obj_id)
+                        self._failed_this_pass.add(obj_id)
                     return []
 
         try:
@@ -4053,6 +4190,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         if not record:
             if obj_id:
                 self._failed_pages.add(obj_id)
+                self._failed_this_pass.add(obj_id)
             return []
 
         indexing_enabled = self._indexing_wanted(RecordType.WEBPAGE if object_type == "page" else RecordType.DATASOURCE)
@@ -4499,6 +4637,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 file_records.append(file_record)
 
         # Fetch comments for page and all collected block IDs
+        self._comments_refused.discard(page_id)
         all_comments = await self._fetch_comments_for_blocks(page_id, all_block_ids)
 
         # Group comments by block_id
@@ -4654,6 +4793,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     # capability: no comments to read. Anything else (429, 5xx, 401) is a
                     # failure the caller must see, or the page indexes without its comments.
                     if self._comments_unavailable(response):
+                        self._comments_refused.add(block_id)
                         self.logger.debug(
                             "Comments unavailable for block %s (status %s); skipping",
                             block_id, response.status_code,
@@ -4684,6 +4824,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 if data.get("object") == "error":
                     error_code = data.get("code", "unknown")
                     if error_code in ("object_not_found", "restricted_resource"):
+                        self._comments_refused.add(block_id)
                         self.logger.debug(
                             "Comments unavailable for block %s (%s); skipping", block_id, error_code,
                         )
