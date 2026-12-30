@@ -1544,6 +1544,53 @@ class TestLifespan:
             async with lifespan(mock_app):
                 pass  # Should not raise
 
+    async def test_the_role_checks_run_while_the_service_does_and_stop_with_it(self) -> None:
+        """The pass that finds connectors whose roles are not checked, and the checks it queued, end at the shutdown."""
+        from app.connectors_main import lifespan
+
+        mock_container = _make_container()
+        gp = _make_graph_provider()
+        mock_container.data_store = AsyncMock(return_value=_make_data_store(gp))
+        mock_app = MagicMock()
+        mock_registry = MagicMock()
+        mock_registry._connectors = {}
+        mock_toolset_registry = MagicMock()
+        mock_toolset_registry.list_toolsets.return_value = []
+        events: list[str] = []
+        begun = asyncio.Event()
+
+        async def checks(graph_provider: object, _logger: object) -> None:
+            assert graph_provider is gp
+            events.append("begun")
+            begun.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                events.append("ended")
+
+        async def stop_queued() -> None:
+            events.append("queued checks stopped")
+
+        with (
+            patch("app.connectors_main.get_initialized_container", new_callable=AsyncMock, return_value=mock_container),
+            patch("app.connectors_main.initialize_connector_registry", new_callable=AsyncMock, return_value=mock_registry),
+            patch("app.connectors_main.startup_service.initialize", new_callable=AsyncMock),
+            patch("app.connectors_main.start_messaging_producer", new_callable=AsyncMock),
+            patch("app.connectors_main.resume_sync_services", new_callable=AsyncMock),
+            patch("app.connectors_main.start_kafka_consumers", new_callable=AsyncMock, return_value=[]),
+            patch("app.connectors_main.shutdown_container_resources", new_callable=AsyncMock),
+            patch("os.getenv", side_effect=_mock_os_getenv("neo4j")),
+            patch("app.connectors_main.get_toolset_registry", return_value=mock_toolset_registry),
+            patch("app.connectors_main.get_oauth_config_registry", return_value=MagicMock()),
+            patch("app.connectors.core.sync.role_checks.check_unchecked_connectors_forever", checks),
+            patch("app.modules.retrieval.record_query.role_carriers.stop_role_carrier_backfills", stop_queued),
+        ):
+            async with lifespan(mock_app):
+                await asyncio.wait_for(begun.wait(), 20)
+                assert events == ["begun"]
+        # The pass first: it would queue new ones.
+        assert events == ["begun", "ended", "queued checks stopped"]
+
     async def test_shutdown_error_is_caught(self):
         """Error during shutdown is caught and does not propagate."""
         from app.connectors_main import lifespan

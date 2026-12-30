@@ -2296,6 +2296,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             # Only the "is ready" notice depends on it; the steps below must still run.
             logger.error(f"Failed to start the first-sync watch: {e}", exc_info=True)
 
+        from app.connectors.core.sync.role_checks import (
+            check_unchecked_connectors_forever,
+        )
+
+        app.state.role_checks_task = spawn_detached(
+            check_unchecked_connectors_forever(graph_provider, logger), name="role_checks",
+        )
+
         try:
             await start_reconciler()
         except Exception as e:
@@ -2529,7 +2537,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         "flat_storage_migration_task", "skill_resources_blob_migration_task",
         "stale_sync_repair_task", "licence_watch_task", "janitor_task", "first_sync_watch_task", "linear_no_priority_task",
         # generated_code_requeue_task is detached: cancelling the start-up task does not stop it, and it publishes events
-        "generated_code_requeue_task", "gitlab_item_keys_task",
+        "generated_code_requeue_task", "role_checks_task", "gitlab_item_keys_task",
     ):
         task = getattr(app.state, task_name, None)
         if task is not None and not task.done():
@@ -2538,6 +2546,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 await task
             except (asyncio.CancelledError, Exception):
                 pass
+    from app.modules.retrieval.record_query.role_carriers import (
+        stop_role_carrier_backfills,
+    )
+
+    # The checks the pass above and the ended syncs queued.
+    await stop_role_carrier_backfills()
     await plugin_host.stop()
     try:
         accessible_records_cache = getattr(app.state, "accessible_records_cache", None)

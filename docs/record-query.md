@@ -1378,8 +1378,16 @@ It is a bounded hybrid search beside the engine
   (`roleCarriersVersion`, a hash of both, `role_carriers_version`): a
   connector completed under any other set reads as pending, as one never
   backfilled does. The backfill adds the existing edges and sets that
-  version. It is queued the first time the recall check meets the connector
-  (`role_carriers.py`) and runs in the background, never inside the query
+  version. It is queued before anyone asks, by the connectors service
+  (`app/connectors/core/sync/role_checks.py`): when a sync of the connector
+  ends, and by a pass every five minutes over the connectors not complete
+  yet, for those no sync end reaches (a collection, a source that
+  applications push to, a paused connector, one synced before this version,
+  one whose backfill failed). The pass reads the list of an organization's
+  connectors and nothing else once all are complete, and keeps at most 10
+  under way in a process, so an update does not start them all together. A
+  query that meets an incomplete connector queues it too
+  (`role_carriers.py`). It runs in the background, never inside the query
   that queued it: one worker per process pages through the queued
   connectors in turn, 500 records per page with a pause between pages, and
   the connector node keeps the cursor (`roleCarriersAfter`, valid for the
@@ -1391,8 +1399,10 @@ It is a bounded hybrid search beside the engine
   seconds; a stopped process's claim runs out. The worker is replaced
   when it died or runs on another loop, a connector it was paging goes
   back to the queue however it stopped, and the app's shutdown stops it.
-  A failed page waits five minutes before a query can queue the connector
-  again. Until the set is complete, and when the read fails,
+  A failed page waits five minutes before the connector can be queued
+  again, twice as long after each further failure in a row, at most an
+  hour, and only the first of them is a warning in the log. Until the set
+  is complete, and when the read fails,
   every hit stays possible: a pending backfill only
   keeps more hits for the judge, it never drops one. Once complete, a mail
   found for "assigned to Mira" is a miss, not a candidate for the judge:
