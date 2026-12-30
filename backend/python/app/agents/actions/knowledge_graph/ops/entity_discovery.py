@@ -70,7 +70,10 @@ from app.modules.retrieval.entity_permissions import (
 from app.modules.retrieval.provenance import graph_record_refs, note_retrieved_by
 from app.modules.retrieval.title_hits import MIN_TITLE_COSINE, TITLE_SEARCH_TOP_K
 from app.utils.chat_helpers import get_record_id_shortener_if_enabled
-from app.utils.embedding_retry import is_quota_exhausted
+from app.utils.embedding_retry import (
+    is_query_embedding_failure,
+    is_quota_exhausted,
+)
 from app.utils.error_class import classify_error, innermost_type
 from app.utils.not_indexed import not_indexed_note
 
@@ -405,18 +408,19 @@ def _error(message: str, *, retryable: bool = False) -> str:
 
 
 def _search_failure(exc: EntityAccessError) -> str:
-    """What to say of a search that could not run. The query is embedded first, so the embedding provider's refusal is
-    named, as a content search names it: "try again" at once meets the same limit."""
+    """What to say of a search that could not run. An embedding provider's refusal of the query is named, as a content
+    search names it: "try again" at once meets the same limit. The vector store's own is not the provider's."""
     from app.modules.retrieval.retrieval_service import (
         EMBEDDING_OUT_OF_CREDIT_MESSAGE,
         EMBEDDING_RATE_LIMITED_MESSAGE,
     )
 
     cause = exc.__cause__
-    if cause is not None and is_quota_exhausted(cause):
-        return EMBEDDING_OUT_OF_CREDIT_MESSAGE
-    if cause is not None and classify_error(cause) == "rate_limited":
-        return EMBEDDING_RATE_LIMITED_MESSAGE
+    if cause is not None and is_query_embedding_failure(cause):
+        if is_quota_exhausted(cause):
+            return EMBEDDING_OUT_OF_CREDIT_MESSAGE
+        if classify_error(cause) == "rate_limited":
+            return EMBEDDING_RATE_LIMITED_MESSAGE
     return "Entity search failed — try again."
 
 

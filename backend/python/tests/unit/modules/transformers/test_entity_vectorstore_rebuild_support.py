@@ -475,6 +475,23 @@ async def test_an_embedding_in_flight_across_a_reset_is_not_cached() -> None:
     assert "pricing" not in store._query_vector_cache
 
 
+async def test_only_a_failure_of_the_embedding_call_is_noted_as_one() -> None:
+    from app.utils.embedding_retry import is_query_embedding_failure
+
+    store, db = TestARecreatedCollectionReachesRunningServices._searching_store(collection_dimension=2)
+    store._query_vector_cache.clear()
+    store._dense_embeddings.embed_query = MagicMock(side_effect=ValueError("provider"))
+    with pytest.raises(ValueError, match="provider") as embedding:
+        await store._query_vectors("pricing")
+    assert is_query_embedding_failure(embedding.value)
+
+    store._query_vector_cache["pricing"] = ([0.1, 0.2], None)
+    db.query_nearest_points = AsyncMock(side_effect=ValueError("store"))
+    with pytest.raises(ValueError, match="store") as search:
+        await store.search_entities("pricing", ORG, set(), {"c1"})
+    assert not is_query_embedding_failure(search.value)
+
+
 async def test_a_reset_waiting_on_a_reinitialisation_keeps_the_fresh_state() -> None:
     """The dimension check passes while another call re-initialises under the
     lock; once that call has the new model, the waiting reset must not undo it."""

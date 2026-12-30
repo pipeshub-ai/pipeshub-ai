@@ -39,6 +39,7 @@ from app.agents.actions.knowledge_graph.ops.record_attributes import (
     LOOKUP_UNAVAILABLE,
     CatalogUnreadable,
     CoverageUnavailable,
+    NotFoundInScope,
     bind_held,
     check_visible,
     describe_lines,
@@ -466,6 +467,8 @@ async def execute_find_records(
                 await catalog.confirm(query.attribute_keys, deadline=deadline)
                 binding = await bind_held(state, context, catalog, query, apps=apps or None, anchor=anchor,
                                           correlation_id=qid, deadline=deadline)
+            except NotFoundInScope as exc:
+                return False, str(exc)  # the check ran out of time: the query itself may be right
             except attr.AttributeQueryError as exc:
                 return False, CallError(exc)
         passages: dict[str, list[str]] = {}
@@ -497,6 +500,8 @@ async def execute_find_records(
             raise
     except QueryNotRunnable as exc:
         return False, CallError(exc)
+    except NotFoundInScope as exc:
+        return False, str(exc)
     except attr.AttributeQueryError as exc:
         # Raised before any figure is shown: a key no record the asker reads holds answers as one that does not exist.
         return False, CallError(exc)

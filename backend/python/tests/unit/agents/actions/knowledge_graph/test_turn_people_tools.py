@@ -1500,8 +1500,9 @@ class TestUnknownIdsReadTheSameInEveryTool:
             with patch(
                 "app.agents.actions.knowledge_graph.navigator.GraphNavigator.navigate", new=AsyncMock(return_value=view),
             ):
-                texts.append(answered(await KnowledgeGraph(state=state).navigate(node_id="guessed-id")))
-        assert texts[0] == texts[1] == (False, NODE_NOT_FOUND_MESSAGE)
+                output = await KnowledgeGraph(state=state).navigate(node_id="guessed-id")
+                texts.append((output.success, output.error_code, output.error))
+        assert texts[0] == texts[1] == (False, "not_found", NODE_NOT_FOUND_MESSAGE)
 
     async def test_navigate_opening_another_orgs_id_reads_as_not_found(self) -> None:
         # Were a listing ever to hand back another org's node, the gate answers what an unknown id gets.
@@ -1514,7 +1515,8 @@ class TestUnknownIdsReadTheSameInEveryTool:
         with patch(
             "app.agents.actions.knowledge_graph.navigator.GraphNavigator.navigate", new=AsyncMock(return_value=view),
         ):
-            assert answered(await KnowledgeGraph(state=state).navigate(node_id=F_ORG2)) == (False, NODE_NOT_FOUND_MESSAGE)
+            output = await KnowledgeGraph(state=state).navigate(node_id=F_ORG2)
+        assert (output.success, output.error_code, output.error) == (False, "not_found", NODE_NOT_FOUND_MESSAGE)
 
     async def test_list_files_leaves_no_trace_of_an_id_the_org_has_no_node_for(self) -> None:
         def items(*extra: tuple[str, str]) -> Any:  # noqa: ANN401

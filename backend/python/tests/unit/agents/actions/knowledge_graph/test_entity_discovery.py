@@ -40,6 +40,7 @@ from app.modules.retrieval.retrieval_service import (
 )
 from app.modules.retrieval.selection_scope import SelectionScope
 from app.modules.retrieval.title_hits import TITLE_SEARCH_TOP_K
+from app.utils.embedding_retry import mark_query_embedding_failure
 from tests.support.log_capture import assert_text_free
 from tests.support.provider_errors import SENTINELS, openai_error, with_cause
 from tests.support.settle import settle
@@ -237,11 +238,22 @@ class TestGuards:
         response = httpx.Response(429, request=httpx.Request("POST", "https://llm.example/embeddings"))
         failed = EntityAccessError("Entity vector search failed")
         failed.__cause__ = openai.RateLimitError("429", response=response, body=body.get("error"))
+        mark_query_embedding_failure(failed.__cause__)
         patched[1].side_effect = failed
         ok, text = await execute_search_entities(_state(), "legal")
         payload = json.loads(text)
         assert ok is False and payload["retryable"] is True
         assert payload["message"] == said
+
+    @pytest.mark.asyncio
+    async def test_a_limit_of_the_vector_store_is_not_called_the_providers(self, patched) -> None:
+        failed = EntityAccessError("Entity vector search failed")
+        failed.__cause__ = openai.RateLimitError(
+            "429", response=httpx.Response(429, request=httpx.Request("POST", "https://store.example")), body=None,
+        )
+        patched[1].side_effect = failed
+        ok, text = await execute_search_entities(_state(), "legal")
+        assert ok is False and json.loads(text)["message"] == "Entity search failed — try again."
 
     @pytest.mark.asyncio
     async def test_search_failure_is_a_failed_call(self, patched) -> None:

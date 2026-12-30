@@ -80,6 +80,7 @@ async def _navigate(state: dict[str, Any], node_id: str, view: NavigationView) -
         assert answer.error_code == "not_found"
         return answer.success, str(answer.error)
     success, text = answer
+    assert success, "a refusal is a ToolOutput with its code"
     return success, text
 
 
