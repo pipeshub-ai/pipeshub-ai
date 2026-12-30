@@ -3210,11 +3210,17 @@ engines_on_at_restart() {
   engines_previously_on || [[ "${HARNESS_ENGINE_RUNS:-false}" != false ]]
 }
 
-# What .env (the file the stack was started with) says about coding engines, for the summaries.
-engines_state_line() {
+# What .env (the file the stack was started with) says about coding engines, for the summaries. Whether the release has
+# arm64 engines takes running its app image, so only the summary after the signature check asks (arg: verified).
+engines_state_line() { # args: [verified]
+  local pins=""
   if [[ "$(env_unquoted HARNESS_ENGINE_RUNS)" == true ]]; then
-    echo "on (HARNESS_ENGINE_RUNS=true)"
-  elif [[ -n "$(engines_build_arch_gap)" ]]; then
+    echo "on (HARNESS_ENGINE_RUNS=true)"; return
+  fi
+  if [[ "${1:-}" == verified && "$(engines_build_arch)" == arm64 ]]; then
+    pins="$(engines_allowlist_in_image "$(engines_app_image)" "$ENGINES_IMAGE_ALLOWLIST" </dev/null 2>/dev/null || true)"
+  fi
+  if [[ -n "$(engines_build_arch_gap "$pins")" ]]; then
     echo "off (their images need x86_64)"
   else
     echo "off (./install.sh --enable-engines turns them on)"
@@ -3505,15 +3511,14 @@ engines_build_arch() {
 }
 
 # That architecture when the release has no engine images for it, or nothing. The release's own allowlist says (each
-# entry's `platforms`): this installer also installs older releases, whose engines are x86_64 only. While the allowlist
-# cannot be read (the app image is not here yet) arm64 counts as supported; engines_ensure_images reads it later.
+# entry's `platforms`): this installer also installs older releases, whose engines are x86_64 only. Without the allowlist
+# (the app image is not here, or its signature is not checked yet) arm64 counts as supported; engines_ensure_images
+# reads it later.
 engines_build_arch_gap() { # args: [allowlist lines, as ENGINES_ALLOWLIST_PY prints them]
   local arch pins="${1:-}"
   arch="$(engines_build_arch)"
   [[ "$arch" != amd64 ]] || return 0
   if [[ "$arch" == arm64 ]]; then
-    [[ -n "$pins" ]] \
-      || pins="$(engines_allowlist_in_image "$(engines_app_image)" "$ENGINES_IMAGE_ALLOWLIST" </dev/null 2>/dev/null || true)"
     if [[ -z "$pins" ]] || ! grep -qv '"platforms":{.*"arm64":{' <<< "$pins"; then return 0; fi
   fi
   echo "$arch"
@@ -10254,7 +10259,7 @@ else
   printf "  ${CYAN}Commands:${RESET}  %s\n" "$BANNER_CLI_DIR"
 fi
 if $ENGINES_REQUESTED || [[ -n "$(env_unquoted PIPESHUB_ENGINES)$(env_unquoted HARNESS_ENGINE_RUNS)" ]]; then
-  printf "  ${CYAN}Coding engines:${RESET} %s\n" "$(engines_state_line)"
+  printf "  ${CYAN}Coding engines:${RESET} %s\n" "$(engines_state_line verified)"
 fi
 _ENGINES_ON=false
 if [[ "$(env_unquoted HARNESS_ENGINE_RUNS)" == true || "$(env_unquoted PIPESHUB_ENGINES)" == on ]]; then _ENGINES_ON=true; fi

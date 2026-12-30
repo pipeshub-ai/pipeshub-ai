@@ -2030,6 +2030,14 @@ eq "an upgrade on arm64 goes on" "$RC" "0"
 contains "with engines off" "$(app_env)" "HARNESS_ENGINE_RUNS=false"
 contains "and says why" "$OUT" "this release builds the engine images for x86_64 only"
 lacks "and does not send the user to a command that cannot work" "$OUT" "finish with ./install.sh --enable-engines"
+contains "nor does the summary at the end" "$OUT" "off (their images need x86_64)"
+new_install arm-unverified repo
+upgrade_ready
+printf 'PIPESHUB_ENGINES=off\nHARNESS_ENGINE_RUNS=false\n' >>"$WORK/.env"
+run_install --upgrade --no-pull --print-env-only
+eq "a summary before the signature check: exits 0" "$RC" "0"
+contains "it says engines are off" "$OUT" "off (./install.sh --enable-engines turns them on)"
+lacks "without running the app image" "$(cat "$DOCKER_LOG")" "--entrypoint python"
 new_install arm-launch-gvisor repo
 upgrade_ready
 printf '#!/bin/sh\ncase "$1" in -m) echo aarch64 ;; *) echo Linux ;; esac\n' >"$BIN/uname"
@@ -2080,9 +2088,13 @@ contains "another architecture is still refused" "$OUT" "and Docker here runs ri
 eq "with nothing built" "$(cat "$BUILD_LOG")" ""
 new_install arm-native-claude repo
 arm_release
+cc_versions "$CC_NEW"
+RUN_ENV=(DOCKER_ARCH=aarch64)
 run_install --add-claude-code
 RUN_ENV=()
-eq "nor is Claude Code's image" "$(cat "$BUILD_LOG")" ""
+lacks "Claude Code's image on arm64 is still refused" "$RC" "0"
+contains "saying why" "$OUT" "PipesHub has tested only the x86_64 Claude Code, and Docker here runs arm64"
+eq "with nothing built" "$(cat "$BUILD_LOG")" ""
 new_install arm-half repo
 arm_release
 sed -i.bak 's/"kind": "codex", "platforms": {"arm64": {}}/"kind": "codex"/' "$APP_IMAGE_FS/app/python/harness_engines/allowlist.json"
