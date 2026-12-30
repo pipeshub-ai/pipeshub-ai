@@ -14,6 +14,7 @@ from app.agents.actions.knowledge_graph.knowledge_graph import (
     _copies_outside_selection,
 )
 from app.agents.actions.knowledge_graph.ops.fetch import execute_fetch_record
+from tests.unit.agents.actions.knowledge_graph.policy_fakes import answered
 
 _FETCH = "app.agents.actions.knowledge_graph.ops.fetch"
 LIMITED = {"apps": ["a"], "records": ["f"], "connectionApps": [], "connectionRecordGroups": [],
@@ -67,7 +68,7 @@ class TestACopyOutsideTheConversation:
             ), patch(
                 "app.agents.actions.knowledge_graph.knowledge_graph.ids_within_scope", new=AsyncMock(return_value=set()),
             ):
-                return await KnowledgeGraph(state=state).navigate(node_id="PA-1")
+                return answered(await KnowledgeGraph(state=state).navigate(node_id="PA-1"))
 
         beyond, absent = await navigate([outside]), await navigate([])
 

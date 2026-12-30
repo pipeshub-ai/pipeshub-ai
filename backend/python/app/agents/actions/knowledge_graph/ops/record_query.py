@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import ValidationError
 
 from app.agents.actions.knowledge_graph.listing_citations import cite_listed_records
+from app.agents.actions.knowledge_graph.ops import CallError
 from app.agents.actions.knowledge_graph.ops.entity_discovery import (
     NAMED_ENTITIES_DISABLED_MSG,
 )
@@ -351,7 +352,7 @@ async def execute_find_records(
     try:
         query = RecordQuery.model_validate(raw)
     except ValidationError as exc:
-        return False, _errors(exc)
+        return False, CallError(_errors(exc))
     conditions = walk_conditions(query.where)
     by_people = any(isinstance(c, (PersonCondition, OrganizationCondition)) for c in conditions)
     if (by_people or (query.group_by and (query.group_by.organization or query.group_by.by_person
@@ -359,7 +360,7 @@ async def execute_find_records(
         return False, PEOPLE_NOT_ALLOWED_MSG
     for cond in conditions:
         if isinstance(cond, EntityCondition) and not policy.allows(cond.entity.type):
-            return False, f"Entity type {cond.entity.type!r} is not available in this workspace."
+            return False, CallError(f"Entity type {cond.entity.type!r} is not available in this workspace.")
     if any(isinstance(c, MentionCondition) for c in conditions) and not policy.named_entities:
         return False, NAMED_ENTITIES_DISABLED_MSG
     # The turn's dates hold for this tool as they do for search: never read from the call's arguments.
@@ -400,7 +401,7 @@ async def execute_find_records(
                 binding = await bind_held(state, context, catalog, query, apps=apps or None, anchor=anchor,
                                           correlation_id=qid, deadline=deadline)
             except attr.AttributeQueryError as exc:
-                return False, str(exc)
+                return False, CallError(exc)
         passages: dict[str, list[str]] = {}
         names = _people_names(people)
         remembered = _remembered_entities(state, query, names)
@@ -426,10 +427,10 @@ async def execute_find_records(
                 recall_task.cancel()
             raise
     except QueryNotRunnable as exc:
-        return False, str(exc)
+        return False, CallError(exc)
     except attr.AttributeQueryError as exc:
         # Raised before any figure is shown: a key no record the asker reads holds answers as one that does not exist.
-        return False, str(exc)
+        return False, CallError(exc)
     except CoverageUnavailable as exc:
         # Read as "nothing indexed", every key of the connector would answer unknown and a total would look complete.
         log_event(logger, "record_query.coverage_unreadable", level=logging.WARNING, query_id=qid,

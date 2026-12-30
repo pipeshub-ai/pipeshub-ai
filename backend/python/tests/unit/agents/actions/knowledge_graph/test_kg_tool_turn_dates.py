@@ -51,7 +51,7 @@ from app.services.graph_db.dated_scope import DatedRow, row_in_time_range
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from tests.support.cursor_config import cursor_config, printed_cursor
 from tests.support.record_access import InMemoryRecordAccess
-from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
+from tests.unit.agents.actions.knowledge_graph.policy_fakes import answered, full_mode
 from tests.unit.modules.retrieval.entity_access_fakes import entity_graph
 
 pytestmark = pytest.mark.asyncio
@@ -392,7 +392,7 @@ async def _navigate(state: dict, response: MagicMock | None = None, **kwargs: ob
     with patch("app.agents.actions.knowledge_graph.navigator.KnowledgeHubService.get_nodes", new=get_nodes), \
          patch("app.agents.actions.knowledge_graph.navigator.KnowledgeHubService._belongs_to", new=AsyncMock(return_value=False)):
         out = await KnowledgeGraph(state=state).navigate(**kwargs)
-    return out, get_nodes
+    return answered(out), get_nodes
 
 
 class TestNavigate:

@@ -4,6 +4,8 @@ import logging
 from dataclasses import replace
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
+import openai
 import pytest
 
 from app.agents.actions.knowledge_graph.ops import entity_discovery, entity_filters
@@ -31,6 +33,10 @@ from app.modules.retrieval.entity_permissions import (
     EntityHit,
     EntitySearchHits,
     EntitySearchTimedOut,
+)
+from app.modules.retrieval.retrieval_service import (
+    EMBEDDING_OUT_OF_CREDIT_MESSAGE,
+    EMBEDDING_RATE_LIMITED_MESSAGE,
 )
 from app.modules.retrieval.selection_scope import SelectionScope
 from app.modules.retrieval.title_hits import TITLE_SEARCH_TOP_K
@@ -221,6 +227,21 @@ class TestGuards:
         ok, text = await execute_search_entities(_state(), "legal")
         assert ok is False
         assert "try again" in json.loads(text)["message"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("body", "said"), [
+        ({}, EMBEDDING_RATE_LIMITED_MESSAGE),
+        ({"error": {"code": "insufficient_quota", "message": "quota"}}, EMBEDDING_OUT_OF_CREDIT_MESSAGE),
+    ])
+    async def test_a_provider_that_refuses_the_query_is_named(self, patched, body: dict, said: str) -> None:
+        response = httpx.Response(429, request=httpx.Request("POST", "https://llm.example/embeddings"))
+        failed = EntityAccessError("Entity vector search failed")
+        failed.__cause__ = openai.RateLimitError("429", response=response, body=body.get("error"))
+        patched[1].side_effect = failed
+        ok, text = await execute_search_entities(_state(), "legal")
+        payload = json.loads(text)
+        assert ok is False and payload["retryable"] is True
+        assert payload["message"] == said
 
     @pytest.mark.asyncio
     async def test_search_failure_is_a_failed_call(self, patched) -> None:

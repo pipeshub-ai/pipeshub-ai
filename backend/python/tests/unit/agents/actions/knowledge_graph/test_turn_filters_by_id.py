@@ -41,6 +41,7 @@ from app.modules.demo_data.chat import EXCLUDED_APP_IDS_STATE_KEY
 from app.modules.retrieval.allowed_scope import frozen_scope
 from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
+from tests.unit.agents.actions.knowledge_graph.policy_fakes import answered
 
 DAY = 86_400_000
 D10, D15, D20, D30 = (1_760_000_000_000 + n * DAY for n in (10, 15, 20, 30))
@@ -284,7 +285,7 @@ class TestNavigateUnderFilters:
             "app.agents.actions.knowledge_graph.navigator.GraphNavigator.navigate",
             new=AsyncMock(return_value=_opened(record_id)),
         ):
-            return await KnowledgeGraph(state=state).navigate(node_id=record_id)
+            return answered(await KnowledgeGraph(state=state).navigate(node_id=record_id))
 
     async def test_opening_a_record_outside_the_dates_says_so_and_is_not_a_failure(self) -> None:
         assert await self._open(_state(dates=TURN), OUT) == (True, OUTSIDE_DATE_FILTER_MESSAGE)
@@ -374,7 +375,7 @@ async def _open(state: dict[str, Any], record_id: str) -> tuple[bool, str]:
         "app.agents.actions.knowledge_graph.navigator.GraphNavigator.navigate",
         new=AsyncMock(return_value=_opened(record_id)),
     ):
-        return await KnowledgeGraph(state=state).navigate(node_id=record_id)
+        return answered(await KnowledgeGraph(state=state).navigate(node_id=record_id))
 
 
 class TestWhoIsTold:
@@ -437,7 +438,7 @@ class TestNavigateByLink:
         resolver = MagicMock()
         resolver.resolve_many = AsyncMock(return_value=SimpleNamespace(matches=[SimpleNamespace(id=HIDDEN)]))
         with patch("app.agents.actions.knowledge_graph.knowledge_graph.RecordResolver", return_value=resolver):
-            ok, text = await KnowledgeGraph(state=_state(dates=TURN)).navigate(node_id="ABC-12")
+            ok, text = answered(await KnowledgeGraph(state=_state(dates=TURN)).navigate(node_id="ABC-12"))
         assert not ok and text != OUTSIDE_DATE_FILTER_MESSAGE
 
 
