@@ -37149,7 +37149,7 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     CodeGraphUnavailable:
-      description: The query service could not be reached, or could not check access or read the graph. Never an empty result.
+      description: The query service could not be reached, or could not check access or read the graph. On `/code-graph/*` it is also the answer when the request did not finish within the code-graph deadline (`CODE_GRAPH_DEADLINE_SECONDS`, 45 s by default), which covers the whole request, the retrieval service a semantic search waits on included, so it does not always mean the graph failed to answer; `/graph/*` has no such deadline. Never an empty result.
       headers:
         Retry-After:
           $ref: '#/components/headers/Retry-After'

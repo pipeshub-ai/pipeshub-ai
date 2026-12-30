@@ -57,7 +57,13 @@ from app.utils.error_class import error_text, log_failure
 from app.utils.not_indexed import is_not_indexed
 
 from .catalog import ConnectorCatalog, ConnectorInfo
-from .identifiers import CanonicalRef, RefKind, normalize_weburl, resolve_canonical_ref
+from .identifiers import (
+    CanonicalRef,
+    RefKind,
+    external_id_forms,
+    normalize_weburl,
+    resolve_canonical_ref,
+)
 from .models import LookupMatch, LookupResult
 
 if TYPE_CHECKING:
@@ -632,10 +638,14 @@ class RecordResolver:
     async def _by_external_id(
         self, external_id: str, connectors: list[ConnectorInfo], raw: str
     ) -> list[LookupMatch]:
-        """``get_record_by_external_id`` across the given connectors."""
+        """``get_record_by_external_id`` across the given connectors, for each form the id may be stored in."""
         if not connectors:
             return []
-        tasks = [self._graph.get_record_by_external_id(c.id, external_id) for c in connectors]
+        tasks = [
+            self._graph.get_record_by_external_id(c.id, form)
+            for form in external_id_forms(external_id)
+            for c in connectors
+        ]
         results = await gather_with_concurrency(GRAPH_FANOUT_CONCURRENCY, *tasks, return_exceptions=True)
         matches = []
         for rec in results:

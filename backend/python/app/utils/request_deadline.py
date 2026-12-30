@@ -26,8 +26,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 __all__ = [
-    "PersonWaiting", "deadline_after", "knowledge_hub_deadline_seconds", "person_waits", "request_deadline",
-    "search_deadline_seconds", "seconds_left", "source_answered",
+    "PersonWaiting", "code_graph_deadline_seconds", "deadline_after", "knowledge_hub_deadline_seconds", "person_waits",
+    "request_deadline", "search_deadline_seconds", "seconds_left", "source_answered",
 ]
 
 _DEADLINE: ContextVar[float | None] = ContextVar("request_deadline", default=None)
@@ -55,6 +55,17 @@ def _deadline_from_env(name: str, default: float) -> float | None:
     if not math.isfinite(value):
         return default
     return value if value > 0 else None
+
+
+# Inside the MCP server's 60 s wait for a code-graph tool (`TIMEOUT_MS` in backend/nodejs/apps/src/modules/mcp/
+# code-graph.tools.ts), with room for a cancelled PostgreSQL unit's rollback wait (`ABORT_TIMEOUT_S` in
+# app/core/db/uow.py, 5 s) and for the answer to travel back.
+_DEFAULT_CODE_GRAPH_DEADLINE_SECONDS = 45.0
+
+
+def code_graph_deadline_seconds() -> float | None:
+    """How long one code-graph HTTP call may wait on the graph store, from ``CODE_GRAPH_DEADLINE_SECONDS``."""
+    return _deadline_from_env("CODE_GRAPH_DEADLINE_SECONDS", _DEFAULT_CODE_GRAPH_DEADLINE_SECONDS)
 
 
 def search_deadline_seconds() -> float | None:

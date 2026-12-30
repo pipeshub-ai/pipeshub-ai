@@ -202,8 +202,8 @@ async def test_site_callers_are_named_by_concurrent_bounded_outlines(monkeypatch
 
 
 async def test_a_scan_that_fails_leaves_the_answer_as_it_was(monkeypatch, caplog) -> None:
-    """An outage of the scoped scan is not an empty scan: the graph's answer is returned without unlinked sites and the
-    failure is logged. (CG09 F1 changes this to a reported, truncated `unlinked_call_sites`; update this expectation with it.)"""
+    """An outage of the scoped scan is not an empty scan: the graph's answer stands, the failure is logged, and
+    `unlinked_call_sites` says it is a floor (`truncated`, count 0) rather than reading as 'no unlinked sites'."""
     graph = BigOrg(others=1)
 
     async def down(*_a, **_k) -> list[dict]:
@@ -214,5 +214,7 @@ async def test_a_scan_that_fails_leaves_the_answer_as_it_was(monkeypatch, caplog
     with caplog.at_level("WARNING"):
         out = await tool._with_unlinked_sites({"neighbors": []}, CONN, None, "function:target", set(),
                                               include_tests=True, target_path="src/b.py")
-    assert out == {"neighbors": []}
+    assert out["neighbors"] == []
+    sites = out["unlinked_call_sites"]
+    assert (sites["count"], sites["sites"], sites["truncated"]) == (0, [], True)
     assert "unlinked call sites unavailable" in caplog.text
