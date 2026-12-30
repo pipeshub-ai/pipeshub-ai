@@ -431,11 +431,32 @@ async def test_a_move_racing_a_classification_leaves_one_edge_on_the_target(back
 
     classify = await provider.begin_transaction([], [EDGES], explicit=True)
     move: asyncio.Task[int] | None = None
+    exclusive_begin_entered = asyncio.Event()
+    orig_begin_transaction = None
     try:
         await provider.batch_create_edges(
             [{"_from": f"{CollectionNames.RECORDS.value}/{rec}", "_to": f"{TOPICS}/{win}", "createdAtTimestamp": 2}],
             EDGES, transaction=classify,
         )
+        if not isinstance(db, _Neo4j):
+            orig_begin_transaction = provider.http_client.begin_transaction
+
+            async def _track_exclusive_begin(
+                read: list[str],
+                write: list[str],
+                exclusive: list[str] | None = None,
+                lock_timeout_seconds: float | None = None,
+            ) -> str:
+                if EDGES in (exclusive or ()):
+                    exclusive_begin_entered.set()
+                return await orig_begin_transaction(
+                    read,
+                    write,
+                    exclusive=exclusive,
+                    lock_timeout_seconds=lock_timeout_seconds,
+                )
+
+            provider.http_client.begin_transaction = _track_exclusive_begin
         move = asyncio.create_task(provider.move_taxonomy_edges(TOPICS, lose, win, org, set_merged_from=lose))
         if isinstance(db, _Neo4j):
             # Wait for the write query for this test's source edge to block while
@@ -453,9 +474,19 @@ async def test_a_move_racing_a_classification_leaves_one_edge_on_the_target(back
                     await asyncio.sleep(0.05)
         else:
             # ArangoDB blocks the move's exclusive transaction on the edge
-            # collection until classification commits.
-            await asyncio.sleep(0.2)
-            if move.done():
+            # collection until classification commits. Wait for the move to
+            # reach begin_transaction(exclusive=[EDGES]) rather than sleeping,
+            # so slow target validation or key lookup cannot mask a missing lock.
+            begin_wait = asyncio.create_task(exclusive_begin_entered.wait())
+            try:
+                async with asyncio.timeout(5):
+                    done, _ = await asyncio.wait(
+                        {begin_wait, move}, return_when=asyncio.FIRST_COMPLETED,
+                    )
+            finally:
+                begin_wait.cancel()
+                await asyncio.gather(begin_wait, return_exceptions=True)
+            if move in done:
                 await move
                 pytest.fail("The move completed before blocking on classification")
         await provider.commit_transaction(classify)
@@ -470,6 +501,9 @@ async def test_a_move_racing_a_classification_leaves_one_edge_on_the_target(back
             if move is not None:
                 await asyncio.gather(move, return_exceptions=True)
         raise
+    finally:
+        if orig_begin_transaction is not None:
+            provider.http_client.begin_transaction = orig_begin_transaction
     await move
 
     assert [t for t, _, _ in await db.edges(rec)] == [win]
