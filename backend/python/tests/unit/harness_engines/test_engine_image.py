@@ -58,16 +58,18 @@ def _run(
     variant: str | None = None,
     tag: str | None = "pxh-e8-im1:never",
     version: str | None = None,
+    arch: str = "amd64",
+    platform: str = "",
 ) -> tuple[int, str, bool]:
     stub = tmp_path / "bin"
     stub.mkdir(exist_ok=True)
     marker = tmp_path / "docker-called"
     # The context is the last argument; its listing shows what the build can COPY.
     (stub / "docker").write_text(
-        f'#!/bin/sh\nprintf "%s\\n" "$@" > {marker}\nfor last; do :; done\nls "$last" > {marker}.context\n'
+        f'#!/bin/sh\n[ "$1" != version ] || {{ echo {arch}; exit 0; }}\nprintf "%s\\n" "$@" > {marker}\nfor last; do :; done\nls "$last" > {marker}.context\n'
     )
     (stub / "docker").chmod(0o755)
-    env = {**os.environ, "PATH": f"{stub}:{os.environ['PATH']}"}
+    env = {**os.environ, "PATH": f"{stub}:{os.environ['PATH']}", "DOCKER_DEFAULT_PLATFORM": platform}
     script = IMAGES / kind / "build.sh"
     if allowlist is not None:
         # A copy of the image tree whose allowlist pins the test asset.
@@ -225,6 +227,60 @@ def test_up01_a_version_the_allowlist_does_not_pin_stops_the_build(tmp_path: Pat
     assert not docker_called
 
 
+def _arm64_pinned(kind: str, asset_sha: str, binary: bytes) -> dict[str, object]:
+    pinned = _pinned(kind, "0" * 64, "0" * 64)
+    arm = pinned["engines"][0]["platforms"]["arm64"]  # type: ignore[index]
+    arm["binaryDigest"] = f"sha256:{hashlib.sha256(binary).hexdigest()}"
+    arm["asset"]["sha256"] = asset_sha
+    return pinned
+
+
+@pytest.mark.parametrize("kind", ENGINES)
+def test_arm64_builds_the_arm64_asset_and_refuses_any_other(tmp_path: Path, kind: str) -> None:
+    """ARM64: on an arm64 Docker the entry's `platforms` gives the asset, member and digest; x86_64's do not pass."""
+    binary = b"the arm64 binary"
+    member = str(_entry(kind)["platforms"]["arm64"]["asset"]["member"])  # type: ignore[index]
+    asset = tmp_path / "asset.tar.gz"
+    pinned = _arm64_pinned(kind, _asset(asset, member, binary), binary)
+    native, other = tmp_path / "arm64", tmp_path / "amd64"
+    native.mkdir()
+    other.mkdir()
+    code, output, docker_called = _run(native, kind, asset, pinned, arch="arm64")
+    assert code == 0 and docker_called, output
+    argv = (native / "docker-called").read_text().splitlines()
+    assert f"ENGINE_SHA256={hashlib.sha256(binary).hexdigest()}" in argv
+    code, output, docker_called = _run(other, kind, asset, pinned)
+    assert code != 0 and "FAILED" in output and not docker_called
+
+
+@pytest.mark.parametrize(
+    ("daemon", "platform", "arm64"),
+    [("amd64", "linux/aarch64", True), ("amd64", "linux/arm64/v8", True), ("arm64", "linux/x86_64", False), ("arm64", "linux/amd64", False)],
+)
+def test_arm64_docker_default_platform_picks_the_build_under_any_name_docker_takes(
+    tmp_path: Path, daemon: str, platform: str, arm64: bool
+) -> None:
+    binary = b"the binary"
+    asset = tmp_path / "asset.tar.gz"
+    if arm64:
+        member = str(_entry("codex")["platforms"]["arm64"]["asset"]["member"])  # type: ignore[index]
+        pinned = _arm64_pinned("codex", _asset(asset, member, binary), binary)
+    else:
+        pinned = _pinned("codex", _asset(asset, _member("codex"), binary), hashlib.sha256(binary).hexdigest())
+    code, output, docker_called = _run(tmp_path, "codex", asset, pinned, arch=daemon, platform=platform)
+    assert code == 0 and docker_called, output
+
+
+def test_arm64_an_engine_without_an_arm64_build_is_refused_before_docker_build(tmp_path: Path) -> None:
+    asset = tmp_path / "asset.tar.gz"
+    binary = b"the pinned binary"
+    pinned = _pinned("opencode", _asset(asset, _member("opencode"), binary), hashlib.sha256(binary).hexdigest())
+    del pinned["engines"][0]["platforms"]  # type: ignore[index]
+    code, output, docker_called = _run(tmp_path, "opencode", asset, pinned, arch="arm64")
+    assert code != 0 and not docker_called
+    assert "has no arm64 build in the allowlist" in output
+
+
 TOOLS = IMAGES / "opencode" / "tools"
 LOCK = TOOLS / "requirements.lock"
 TOP_LEVEL = {
@@ -252,6 +308,16 @@ def test_it3_every_package_is_pinned_by_version_and_wheel_hash() -> None:
     assert set(top) == TOP_LEVEL
     assert not set(top) & set(deps)
     assert {re.sub(r"[-_.]+", "-", name) for name, _version, _hashes in entries} == set(top) | set(deps)
+
+
+def test_arm64_the_source_build_of_matplotlib_is_the_locks_version_and_every_file_is_hash_pinned() -> None:
+    pins = {
+        lock.name: re.findall(r"^([a-z0-9-]+)==(\S+) \\\n    --hash=sha256:[0-9a-f]{64}$", lock.read_text(), re.M)
+        for lock in (TOOLS / "musl-arm64").glob("*.lock")
+    }
+    top, _deps = cast("tuple[dict[str, str], dict[str, str]]", _runtime_note().read_lock(LOCK))  # type: ignore[attr-defined]
+    assert pins["matplotlib.lock"] == [("matplotlib", top["matplotlib"])]
+    assert len(pins["build.lock"]) == (TOOLS / "musl-arm64" / "build.lock").read_text().count("==") > 0
 
 
 # SKILLPACKS (SK-03): the office skill packs' Node packages, one lock for every engine's tools image.
@@ -350,7 +416,7 @@ def _overlay(
         "esac\n"
     )
     (stub / "docker").chmod(0o755)
-    env = {**os.environ, "PATH": f"{stub}:{os.environ['PATH']}"}
+    env = {**os.environ, "PATH": f"{stub}:{os.environ['PATH']}", "DOCKER_DEFAULT_PLATFORM": ""}
     done = subprocess.run(
         ["sh", str(IMAGES / "pipeshub" / "build.sh"), *kinds],
         capture_output=True,
@@ -459,13 +525,13 @@ def _run_admin(
     stub.mkdir(exist_ok=True)
     marker = tmp_path / "docker-called"
     (stub / "docker").write_text(
-        f'#!/bin/sh\nprintf "%s\\n" "$@" > {marker}\nfor last; do :; done\nls "$last" > {marker}.context\n'
+        f'#!/bin/sh\n[ "$1" != version ] || {{ echo amd64; exit 0; }}\nprintf "%s\\n" "$@" > {marker}\nfor last; do :; done\nls "$last" > {marker}.context\n'
     )
     (stub / "docker").chmod(0o755)
     # A curl that leaves a mark: an admin build must never download anything.
     (stub / "curl").write_text(f"#!/bin/sh\ntouch {tmp_path / 'curl-called'}\nexit 7\n")
     (stub / "curl").chmod(0o755)
-    env = {**os.environ, "PATH": f"{stub}:{os.environ['PATH']}"}
+    env = {**os.environ, "PATH": f"{stub}:{os.environ['PATH']}", "DOCKER_DEFAULT_PLATFORM": ""}
     script = IMAGES / kind_dir / "build.sh"
     if allowlist is not None:
         root = tmp_path / "repo"
@@ -539,14 +605,15 @@ def test_ccpy_the_engine_only_variant_keeps_its_tag_and_the_lock_is_opencodes(tm
 
 
 def test_ccpy_every_compiled_pin_has_a_wheel_for_alpine_and_for_debian() -> None:
-    """Same versions on both bases: a pin with a native module carries its musllinux and its manylinux hash."""
+    """Same versions on both bases: a pin with a native module carries its musllinux and its manylinux hash for x86_64
+    and for arm64, where matplotlib has no musllinux wheel (musl-arm64/ compiles it)."""
     entries = re.findall(r"^([a-z0-9._-]+)==(\S+) \\\n((?:    --hash=sha256:[0-9a-f]{64}(?: \\)?\n)+)", LOCK.read_text(), re.M)
     compiled = {
         "numpy", "pandas", "matplotlib", "contourpy", "fonttools", "kiwisolver", "lxml", "markupsafe", "pillow", "scipy",
         "cffi", "charset-normalizer", "cryptography", "pypdfium2",
     }
     counts = {name: hashes.count("--hash") for name, _version, hashes in entries}
-    assert {name for name, count in counts.items() if count == 2} == compiled
+    assert {name: counts[name] for name in compiled} == {name: 3 if name == "matplotlib" else 4 for name in compiled}
     assert {count for name, count in counts.items() if name not in compiled} == {1}
 
 

@@ -8,6 +8,9 @@
 # An engine may have several allow-listed versions (C14.01): --version picks the entry, and without it the
 # kind's first entry (its default version) is built.
 #
+# The image is built for the architecture Docker builds for here (DOCKER_DEFAULT_PLATFORM, else the daemon's own): on
+# another than x86_64 the entry's `platforms` gives the asset and digest used, and an entry without it is refused.
+#
 # KIND names the allowlist entry and the image directory beside this script (KIND with `_` as `-`: its
 # Dockerfile and licenses/). The release asset is downloaded (or taken from --asset), verified against the
 # allowlist's asset sha256, unpacked, and the binary verified against the allowlist's binaryDigest before it
@@ -76,13 +79,25 @@ done
 DIR="$HERE/$(echo "$KIND" | tr _ -)"
 [ -f "$DIR/Dockerfile" ] || { echo "no image directory for $KIND" >&2; exit 2; }
 
-# An allowlist field of the entry; a missing one prints the second argument when given, else fails.
+ARCH=${DOCKER_DEFAULT_PLATFORM:-}
+if [ -n "$ARCH" ]; then ARCH=${ARCH#linux/}; ARCH=${ARCH%%/*}
+else ARCH=$(docker version --format '{{.Server.Arch}}') || { echo "Docker did not answer" >&2; exit 1; }; fi
+case "$ARCH" in x86_64) ARCH=amd64 ;; aarch64) ARCH=arm64 ;; esac
+
+# An allowlist field of the entry, as ARCH has it; a missing one prints the second argument when given, else fails.
 field() {
-    python3 - "$ALLOWLIST" "$KIND" "$PICK" "$@" <<'EOF'
+    ENGINE_ARCH=$ARCH ENGINE_CANDIDATE=$CANDIDATE python3 - "$ALLOWLIST" "$KIND" "$PICK" "$@" <<'EOF'
+import os
 import json, sys
 entry = next((e for e in json.load(open(sys.argv[1]))["engines"] if e["kind"] == sys.argv[2] and sys.argv[3] in ("", e["version"])), None)
 if entry is None:
     sys.exit(f"{sys.argv[2]}@{sys.argv[3]} is not in the allowlist")
+arch = os.environ["ENGINE_ARCH"]
+if arch != "amd64":
+    # A candidate brings its own digest, so an architecture can be tested before the allowlist lists it.
+    if arch not in entry.get("platforms", {}) and not os.environ["ENGINE_CANDIDATE"]:
+        sys.exit(f"{entry['kind']}@{entry['version']} has no {arch} build in the allowlist; it is x86_64 only")
+    entry = {**entry, **entry.get("platforms", {}).get(arch, {})}
 del sys.argv[3]
 value = entry
 for key in sys.argv[3].split("."):

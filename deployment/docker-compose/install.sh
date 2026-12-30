@@ -3478,24 +3478,40 @@ engines_repo_root() {
   fi
 }
 
-# The architecture Docker builds for here when the engine images cannot be built for it, or nothing: the allowlist's
-# engine binaries and the wheels tools/requirements.lock pins are x86_64 only. Docker is asked, not uname: a daemon can
-# run on another machine. DOCKER_DEFAULT_PLATFORM=linux/amd64 builds them under emulation.
-engines_build_arch_gap() {
+# The architecture Docker builds images for here, by Docker's name (amd64 when it does not say). Docker is asked, not
+# uname: a daemon can run on another machine. DOCKER_DEFAULT_PLATFORM=linux/amd64 builds under emulation.
+engines_build_arch() {
   local arch="${DOCKER_DEFAULT_PLATFORM:-}"
   if [[ -n "$arch" ]]; then arch="${arch#linux/}"; arch="${arch%%/*}"
   else arch="$(docker info --format '{{.Architecture}}' 2>/dev/null || true)"; fi
-  case "$arch" in ""|x86_64|amd64) ;; *) echo "$arch" ;; esac
+  case "$arch" in ""|x86_64|amd64) echo amd64 ;; aarch64|arm64) echo arm64 ;; *) echo "$arch" ;; esac
+}
+
+# That architecture when the release has no engine images for it, or nothing. The release's own allowlist says (each
+# entry's `platforms`): this installer also installs older releases, whose engines are x86_64 only. While the allowlist
+# cannot be read (the app image is not here yet) arm64 counts as supported; engines_ensure_images reads it later.
+engines_build_arch_gap() { # args: [allowlist lines, as ENGINES_ALLOWLIST_PY prints them]
+  local arch pins="${1:-}"
+  arch="$(engines_build_arch)"
+  [[ "$arch" != amd64 ]] || return 0
+  if [[ "$arch" == arm64 ]]; then
+    [[ -n "$pins" ]] \
+      || pins="$(engines_allowlist_in_image "$(engines_app_image)" "$ENGINES_IMAGE_ALLOWLIST" </dev/null 2>/dev/null || true)"
+    if [[ -z "$pins" ]] || ! grep -qv '"platforms":{.*"arm64":{' <<< "$pins"; then return 0; fi
+  fi
+  echo "$arch"
 }
 
 # Why the wizard does not offer coding engines on this machine, or nothing. Only what no answer to its questions can
-# change: a Linux Docker Engine without gVisor is offered it.
+# change: a Linux Docker Engine without gVisor is offered it. An app image already here may be one this run replaces, so
+# whether the release has arm64 engines is left to engines_ensure_images.
 engines_host_reason() {
   local arch
-  arch="$(engines_build_arch_gap)"
-  if [[ -n "$arch" ]]; then
-    echo "their images are built for x86_64 only, and Docker here runs ${arch}"; return
-  fi
+  arch="$(engines_build_arch)"
+  case "$arch" in
+    amd64|arm64) ;;
+    *) echo "their images are built for x86_64 and arm64 only, and Docker here runs ${arch}"; return ;;
+  esac
   [[ "${PIPESHUB_ENGINES_WITHOUT_GVISOR:-$(env_unquoted PIPESHUB_ENGINES_WITHOUT_GVISOR)}" == true ]] && return 0
   if $IS_MACOS || $IS_WINDOWS || $IS_WSL \
       || [[ "$(docker info --format '{{.OperatingSystem}}' 2>/dev/null || true)" == *"Docker Desktop"* ]] \
@@ -3560,16 +3576,17 @@ engines_copy_source() { # args: app image -> 0, 1 (not copied) or 2 (copied, but
 # built, or are loaded, or come from a registry. What it cannot read, engines_ensure_images reports.
 engines_arch_ready() { # -> 0, or 1 with the reason in ENGINES_FAIL
   local arch pins
-  arch="$(engines_build_arch_gap)"
-  [[ -n "$arch" && -z "$(engines_registry)" ]] || return 0
+  [[ "$(engines_build_arch)" != amd64 && -z "$(engines_registry)" ]] || return 0
   pins="$(engines_allowlist_in_image "$(engines_app_image)" "$ENGINES_IMAGE_ALLOWLIST" </dev/null 2>/dev/null)" || return 0
+  arch="$(engines_build_arch_gap "$pins")"
+  [[ -n "$arch" ]] || return 0
   [[ -n "$(engines_missing_images "$(printf '%s\n' "$pins" | cut -f1)")" ]] || return 0
   ENGINES_FAIL="$(engines_arch_refusal "$arch")"
   return 1
 }
 
 engines_arch_refusal() { # args: arch
-  echo "the engine images are built for x86_64 only, and Docker here runs $1; run coding engines on an x86_64 server"
+  echo "this release builds the engine images for x86_64 only, and Docker here runs $1; upgrade PipesHub, or run coding engines on an x86_64 server"
 }
 
 # Every engine's run image on this Docker host, as the worker names it: present ones are kept (an air-gapped host
@@ -3578,10 +3595,10 @@ engines_arch_refusal() { # args: arch
 # whose app image is built from this checkout (arg "build", or IMAGE_SOURCE=local with no app image yet). The build
 # files are a checkout that pins exactly those images, else the app image's own (engine-build-files); anything else is
 # refused before a setting changes. 0, or 1 with the reason in ENGINES_FAIL. Sets ENGINE_IMAGES, ENGINES_BUILT,
-# ENGINES_PULLED.
+# ENGINES_PULLED, and ENGINES_ARCH_GAP (engines_build_arch_gap of the release it read).
 engines_ensure_images() { # args: [build]
   local root image pins="" checkout="" wanted effective absent src="" gap arch img kind i=0 rc=0 tags
-  ENGINES_FAIL=""; ENGINE_IMAGES=""; ENGINES_BUILT=""; ENGINES_PULLED=""
+  ENGINES_FAIL=""; ENGINE_IMAGES=""; ENGINES_BUILT=""; ENGINES_PULLED=""; ENGINES_ARCH_GAP=""
   root="$(engines_repo_root)"
   image="$(engines_app_image)"
   if [[ "${1:-}" == build ]] || { [[ "${IMAGE_SOURCE:-prebuilt}" == local ]] && ! docker image inspect "$image" >/dev/null 2>&1; }; then
@@ -3614,14 +3631,15 @@ engines_ensure_images() { # args: [build]
     ENGINE_IMAGES="$effective"
     return 0
   fi
-  arch="$(engines_build_arch_gap)"
+  arch="$(engines_build_arch_gap "$pins")"
+  ENGINES_ARCH_GAP="$arch"
   if [[ -n "$(engines_registry)" ]]; then
     # A build makes the bare name, which the worker does not run once a registry is set.
     while IFS= read -r img; do
       [[ -n "$img" ]] || continue
       info "Pulling ${img} from HARNESS_ENGINE_IMAGE_REGISTRY..."
       if ! docker pull "$img" >/dev/null 2>&1; then
-        ENGINES_FAIL="HARNESS_ENGINE_IMAGE_REGISTRY is set, so the worker runs ${img}, which is neither on this host nor pullable from that registry; push the engine images there under those names, or docker load them here (air-gapped-install.md)${arch:+. PipesHub builds them for x86_64 only, and Docker here runs ${arch}}"
+        ENGINES_FAIL="HARNESS_ENGINE_IMAGE_REGISTRY is set, so the worker runs ${img}, which is neither on this host nor pullable from that registry; push the engine images there under those names, or docker load them here (air-gapped-install.md)${arch:+. This release builds them for x86_64 only, and Docker here runs ${arch}}"
         return 1
       fi
       ENGINES_PULLED="${ENGINES_PULLED:+$ENGINES_PULLED }${img}"
@@ -3736,6 +3754,10 @@ if name in names:
 out("version", name if VERSION.fullmatch(name) else "?", real, sha)
 '
 
+claude_code_arch_refusal() { # args: arch
+  echo "PipesHub has tested only the x86_64 Claude Code, and Docker here runs $1; run it on an x86_64 server"
+}
+
 # CC-VERSIONS (--add-claude-code): builds Claude Code's run image from the admin's own binary. The accepted versions are
 # the app image's allowlist (the one its worker reads), read with its own python as --enable-engines reads it; the
 # binary must hash to one of them, and engine-build.sh checks the digest again before docker build. The build files are a
@@ -3784,6 +3806,11 @@ claude_code_add() { # args: [binary path]
     *)
       ENGINES_FAIL="${path} is ${version:+Claude Code ${version}, }not a version this release accepts (${digest}). Accepted: ${accepted}. Install one with: claude install ${newest}, then re-run ./install.sh --add-claude-code" ;;
   esac
+  # On another architecture the host's own claude is never the tested x86_64 binary: reinstalling it would not help.
+  arch="$(engines_build_arch)"
+  if [[ "$arch" != amd64 && "$status" =~ ^(digest|version)$ ]]; then
+    ENGINES_FAIL="$(claude_code_arch_refusal "$arch")"
+  fi
   [[ "$status" == ok ]] || return 1
   success "${path} is Claude Code ${version}, the binary PipesHub tested (${digest})"
   img="$(printf '%s\n' "$pins" | awk -F '\t' -v v="$version" '$1 == v && !n++ {print $3}')"
@@ -3791,9 +3818,8 @@ claude_code_add() { # args: [binary path]
   if docker image inspect "$effective" >/dev/null 2>&1; then
     success "${effective} is already on this Docker host; nothing to build."
   else
-    arch="$(engines_build_arch_gap)"
-    if [[ -n "$arch" ]]; then
-      ENGINES_FAIL="Claude Code's image is built for x86_64 only, and Docker here runs ${arch}; run it on an x86_64 server"
+    if [[ "$arch" != amd64 ]]; then
+      ENGINES_FAIL="$(claude_code_arch_refusal "$arch")"
       return 1
     fi
     if [[ -z "$src" && -n "$root" ]]; then
@@ -3920,7 +3946,7 @@ engines_prepare_for_launch() { # args: [build] when the app image is built from 
     warn "Coding engines: ${ENGINES_FAIL}."
     engines_set_env HARNESS_ENGINE_RUNS false
     engines_set_env PIPESHUB_ENGINES off
-    if [[ -n "$(engines_build_arch_gap)" ]]; then
+    if [[ -n "$ENGINES_ARCH_GAP" ]]; then
       warn "PipesHub starts with coding engines off; everything else works without them."
     else
       warn "PipesHub starts with coding engines off; finish with ./install.sh --enable-engines."
@@ -6633,7 +6659,7 @@ if ! ${SKIP_WIZARD:-false}; then
     if [[ -n "$_engines_host_reason" ]]; then
       header "Coding engines"
       info "Coding engines (Codex, OpenCode) are not offered on this machine: ${_engines_host_reason}."
-      info "PipesHub works without them. To use them, install PipesHub on an x86_64 Linux server with Docker Engine."
+      info "PipesHub works without them. To use them, install PipesHub on a Linux server with Docker Engine."
     elif ! $FLAG_YES; then
       header "Coding engines"
       printf "  Coding engines (Codex, OpenCode) let agents write and run code in a sandbox. They need gVisor on\n"
