@@ -210,6 +210,11 @@ TEAM_ISSUES_CHECKPOINT_PREFIX = "team_issues_v3_"
 LABEL_GROUPS_UNRETIRED = "label_groups_unretired"
 # Projects whose records are being written, or whose write failed part way (see ``_write_project_records``).
 PENDING_PROJECTS_KEY = "projects-pending-write"
+# Shown to whoever starts the connector (turning it on, opening its team filter) while Linear refuses its sign-in.
+CREDENTIALS_REJECTED = (
+    "Linear rejected the saved credentials. Replace the API key or reconnect Linear in the connector's settings, "
+    "then try again."
+)
 
 
 class ProjectRefreshIncompleteError(Exception):
@@ -694,6 +699,10 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             self.logger.info(f"✅ Linear client initialized successfully for organization: {self.organization_name}")
             return True
 
+        except LinearAuthError as e:
+            # The owner's to fix, so a warning; why it was refused and not renewed stays in the log.
+            self.logger.warning(f"❌ Failed to initialize Linear client: {e}")
+            raise ConnectorInitError(CREDENTIALS_REJECTED) from e
         except Exception as e:
             self.logger.error(f"❌ Failed to initialize Linear client: {e}")
             raise ConnectorInitError(str(e)) from e
