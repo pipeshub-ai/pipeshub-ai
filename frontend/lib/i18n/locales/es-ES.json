@@ -5704,10 +5704,10 @@
           "needReconnect_many": "{{count}} tienen que volver a conectarse",
           "needReconnect_other": "{{count}} tienen que volver a conectarse",
           "search": "Buscar personas por nombre o correo",
-          "inviteEveryoneHint": "Todas las personas que aún no se han conectado",
           "inviteEveryone": "Invitar a todos ({{count}})",
           "noMatches": "Nadie coincide con «{{q}}»",
-          "nobody": "Aún no hay nadie. Las personas aparecen tras la próxima sincronización."
+          "nobody": "Aún no hay nadie. Las personas aparecen tras la próxima sincronización.",
+          "peopleList": "Personas que pueden conectarse"
         },
         "link": {
           "title": "Conecta tu cuenta de {{source}}",
@@ -5729,7 +5729,21 @@
           "rateLimited": "Demasiados intentos, inténtalo de nuevo en un minuto.",
           "cancelled": "Cancelaste el inicio de sesión.",
           "signInFailed": "El inicio de sesión no terminó. Inténtalo de nuevo."
-        }
+        },
+        "mine": {
+          "title": "Conectores que necesitan tu cuenta",
+          "description": "Conecta tu cuenta para ver en la búsqueda y el chat lo que puedes abrir allí.",
+          "loadError": "No pudimos cargar los conectores que necesitan tu cuenta."
+        },
+        "disconnect": "Desconectar",
+        "disconnectWho": "Desconectar tu cuenta de {{name}}",
+        "disconnectDialog": {
+          "title": "¿Desconectar tu cuenta de {{name}}?",
+          "message": "Dejarás de ver resultados de este conector hasta que vuelvas a conectarte.",
+          "pickAgain": "Para volver a conectarte, inicia sesión en {{source}} y elige tus páginas de nuevo.",
+          "confirming": "Desconectando…"
+        },
+        "disconnected": "Desconectado de {{name}}"
       },
       "indexPriorityNotice": "Priorizar la indexación de este conector",
       "indexPriorityNoticeEnterprise": "La prioridad de indexación forma parte de la Enterprise Edition."

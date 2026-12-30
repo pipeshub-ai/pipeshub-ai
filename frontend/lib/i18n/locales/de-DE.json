@@ -5642,10 +5642,10 @@
           "needReconnect_one": "{{count}} muss sich neu verbinden",
           "needReconnect_other": "{{count}} müssen sich neu verbinden",
           "search": "Personen nach Name oder E-Mail suchen",
-          "inviteEveryoneHint": "Alle, die sich noch nicht verbunden haben",
           "inviteEveryone": "Alle einladen ({{count}})",
           "noMatches": "Niemand passt zu „{{q}}“",
-          "nobody": "Noch niemand zu sehen. Personen erscheinen nach der nächsten Synchronisierung."
+          "nobody": "Noch niemand zu sehen. Personen erscheinen nach der nächsten Synchronisierung.",
+          "peopleList": "Personen, die sich verbinden können"
         },
         "link": {
           "title": "Verbinden Sie Ihr {{source}}-Konto",
@@ -5667,7 +5667,21 @@
           "rateLimited": "Zu viele Versuche. Versuchen Sie es in einer Minute erneut.",
           "cancelled": "Sie haben die Anmeldung abgebrochen.",
           "signInFailed": "Die Anmeldung wurde nicht abgeschlossen. Versuchen Sie es erneut."
-        }
+        },
+        "mine": {
+          "title": "Konnektoren, die Ihr Konto benötigen",
+          "description": "Verbinden Sie Ihr Konto, um in Suche und Chat zu sehen, was Sie dort öffnen können.",
+          "loadError": "Die Konnektoren, die Ihr Konto benötigen, konnten nicht geladen werden."
+        },
+        "disconnect": "Trennen",
+        "disconnectWho": "Ihr Konto von {{name}} trennen",
+        "disconnectDialog": {
+          "title": "Ihr Konto von {{name}} trennen?",
+          "message": "Sie sehen keine Ergebnisse dieses Konnektors mehr, bis Sie sich erneut verbinden.",
+          "pickAgain": "Um sich erneut zu verbinden, melden Sie sich bei {{source}} an und wählen Ihre Seiten neu aus.",
+          "confirming": "Wird getrennt…"
+        },
+        "disconnected": "Von {{name}} getrennt"
       },
       "indexPriorityNotice": "Indexierung für diesen Connector priorisieren",
       "indexPriorityNoticeEnterprise": "Die Indexierungspriorität ist Teil der Enterprise Edition."

@@ -5904,10 +5904,10 @@
           "needReconnect_many": "{{count}} se musí znovu připojit",
           "needReconnect_other": "{{count}} se musí znovu připojit",
           "search": "Hledat lidi podle jména nebo e-mailu",
-          "inviteEveryoneHint": "Všichni, kdo se ještě nepřipojili",
           "inviteEveryone": "Pozvat všechny ({{count}})",
           "noMatches": "Nikdo neodpovídá „{{q}}“",
-          "nobody": "Zatím tu nikdo není. Lidé se zobrazí po další synchronizaci."
+          "nobody": "Zatím tu nikdo není. Lidé se zobrazí po další synchronizaci.",
+          "peopleList": "Lidé, kteří se mohou připojit"
         },
         "link": {
           "title": "Připojte svůj účet {{source}}",
@@ -5929,7 +5929,21 @@
           "rateLimited": "Příliš mnoho pokusů, zkuste to znovu za minutu.",
           "cancelled": "Přihlášení jste zrušili.",
           "signInFailed": "Přihlášení nebylo dokončeno. Zkuste to znovu."
-        }
+        },
+        "mine": {
+          "title": "Konektory, které potřebují váš účet",
+          "description": "Připojte svůj účet, abyste ve vyhledávání a chatu viděli, co tam můžete otevřít.",
+          "loadError": "Konektory, které potřebují váš účet, se nepodařilo načíst."
+        },
+        "disconnect": "Odpojit",
+        "disconnectWho": "Odpojit váš účet od {{name}}",
+        "disconnectDialog": {
+          "title": "Odpojit váš účet od {{name}}?",
+          "message": "Dokud se znovu nepřipojíte, neuvidíte výsledky z tohoto konektoru.",
+          "pickAgain": "Pro opětovné připojení se přihlaste do {{source}} a znovu vyberte své stránky.",
+          "confirming": "Odpojování…"
+        },
+        "disconnected": "Odpojeno od {{name}}"
       },
       "indexPriorityNotice": "Upřednostnit indexování pro tento konektor",
       "indexPriorityNoticeEnterprise": "Priorita indexování je součástí edice Enterprise."
