@@ -119,7 +119,7 @@ jobs:
   # ---------------------------------------------------------------------------
   # Stops before any build a stable release that could not be signed, or a signing run nobody would have to approve.
   # Every build pushes a candidate to Docker Hub. For a pushed tag it uses release-build, which has no reviewer and accepts only
-  # v* tags (creating one is the go-ahead to build). A run started by hand waits for the reviewer of dockerhub-publish.
+  # v* tags (creating one is the go-ahead to build). A run started with "Run workflow" waits for the reviewer of dockerhub-publish.
   # GitHub creates a missing environment with no protection on first use, so its rules are checked, not assumed.
   preflight:
     name: Release preflight
