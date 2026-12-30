@@ -3,7 +3,7 @@ A failed connector-stats read is the same 503, never zero records."""
 import asyncio
 import logging
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -136,3 +136,16 @@ def test_a_failed_stats_read_is_the_graph_503_never_ready_with_no_records(world)
     listed = world.c.get("/api/v1/local-repos")
     assert listed.status_code == 200
     assert [(r["repoKey"], r["state"], r["reasonCode"]) for r in listed.json()["repos"]] == [(KEY, "unavailable", "graph_unavailable")]
+
+
+@pytest.mark.parametrize("path", READS, ids=["list", "status"])
+def test_a_limit_check_that_cannot_answer_is_the_graph_503_with_its_reason_code(world, path: str) -> None:  # noqa: F811
+    """The shared check answers its own string-detail 503; this API's clients read ``detail.reasonCode``."""
+    from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+    from tests.unit.api.routes.test_local_repos import _limited
+
+    _synced(world)
+    with patch("app.api.connection_limit.connection_coverage", AsyncMock(side_effect=PermissionVerificationUnavailableError())):
+        res = _limited(world).get(path)
+    assert (res.status_code, res.headers.get("Retry-After")) == (503, "5"), res.text
+    assert res.json()["detail"]["reasonCode"] == "graph_unavailable", res.text

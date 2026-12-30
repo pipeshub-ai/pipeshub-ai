@@ -770,7 +770,12 @@ async def _connectors_in_limit(request: Request) -> frozenset[str] | None:
     if connection_limit(request.state.user) is None:
         return None
     org_id, user_id = _caller(request)
-    whole, _ = await connection_apps(request, request.app.state.graph_provider, org_id, user_id)
+    try:
+        whole, _ = await connection_apps(request, request.app.state.graph_provider, org_id, user_id)
+    except HTTPException as exc:
+        if exc.status_code != 503:
+            raise
+        raise _graph_unavailable() from exc  # the shared helper's string detail becomes this API's one refusal shape
     return whole
 
 
