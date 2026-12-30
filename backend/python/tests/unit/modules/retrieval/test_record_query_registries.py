@@ -127,11 +127,12 @@ def _stored_fields() -> list[str]:
 @pytest.mark.parametrize("name", _stored_fields())
 def test_field_value_reads_the_row_where_the_registry_says(name: str) -> None:
     spec = FIELDS.get(name) or INTERNAL_FIELDS[name]
-    value = ["a", "", None] if spec.multi else 7
+    # A flag reads only a stored boolean, as TRUE or FALSE.
+    value = ["a", "", None] if spec.multi else True if spec.flag else 7
     row = {spec.row_name: value} if spec.store is Store.RECORD else {ROW_SECTIONS[spec.store]: {spec.row_name: value}}
     assert stored_value(row, spec) == value
     if name != "close_date":  # read as a calendar date, below
-        assert field_value(row, name) == (["a"] if spec.multi else 7)
+        assert field_value(row, name) == (["a"] if spec.multi else "TRUE" if spec.flag else 7)
     assert field_value({}, name) is None
 
 
