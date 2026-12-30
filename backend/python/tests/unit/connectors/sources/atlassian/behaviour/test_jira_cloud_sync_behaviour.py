@@ -2569,6 +2569,7 @@ class TestRestrictedComments:
         search.add("ENG", None, [{"issues": [commented(1, "2024-05-01T10:00:00.000+0000", [latest], total=2)]}, {"issues": []}])
         api.on("GET", f"{JIRA}/issue/1/comment", json_response({"errorMessages": ["boom"]}, status=500))
         connector, _ = await ready_connector(db, checkpoints)
+        connector._principals_stored[("user_group", "g-admins")] = True  # as the group read before the issues leaves it
         await connector._sync_all_project_issues([project("ENG", "10000")], [], None)
         assert "comment_c1" not in db.records and "1" in tickets(db)
 

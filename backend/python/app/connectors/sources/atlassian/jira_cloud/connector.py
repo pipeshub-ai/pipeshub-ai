@@ -711,9 +711,12 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self.indexing_filters = None
 
         self.value_mapper = ValueMapper()
-        # Project role ids by name as last read, and group ids by name as this sync read them in
+        # Project role ids by name, per project key, as last read, and group ids by name as this sync read them in
         # full: a restricted comment names its role by name, and may name its group by name alone.
-        self._role_ids: dict[str, str] = {}
+        # A project managed by its team has roles of its own, so one name is another id in each such project.
+        self._role_ids: dict[str, dict[str, str]] = {}
+        # ("role" or "user_group", its id) -> whether it is stored (``_comment_readers_stored``), since the last group read.
+        self._principals_stored: dict[tuple[str, str], bool] = {}
         self._group_ids_by_name: dict[str, str] = {}
         # True when /applicationrole returned 403 (sync user is not a Jira admin)
         self._app_roles_forbidden: bool = False
@@ -6503,6 +6506,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             )
             if unresolved:
                 self._leave_changed(issue_record, existing_record, retry=True)
+                note_unread_parts()  # the connector page then says this sync was not complete
             records.extend(built_comments)
             delete_ids.extend(stale_ids)
             comment_records = {r.external_record_id: r for r, _, _ in built_comments}

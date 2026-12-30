@@ -13,6 +13,7 @@ import re
 from dataclasses import dataclass
 from enum import Enum
 from urllib.parse import parse_qs, unquote, urlparse
+from uuid import UUID
 
 
 class RefKind(str, Enum):
@@ -92,11 +93,14 @@ _SLACK_PERMALINK = re.compile(
 _SLACK_THREAD_TS = re.compile(r"^\d{10}\.\d{6}$")
 
 # Linear: /issue/TEAM-123 or /TEAM/TEAM-123
-_LINEAR_ISSUE = re.compile(r"/(?:issue|[A-Z]{2,10})/([A-Z]{2,10}-\d+)", re.IGNORECASE)
+_LINEAR_ISSUE = re.compile(r"/(?:issue|[A-Z]{2,10})/([A-Z][A-Z0-9]{1,9}-\d+)", re.IGNORECASE)
 
 _RECORD_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 # Notion: 32-char hex (no dashes) or UUID with dashes
 _NOTION_UUID = re.compile(r"/([0-9a-f]{32})$|/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$", re.IGNORECASE)
+
+# A UUID written without its dashes, as Notion shows page ids in its links
+_UNDASHED_UUID = re.compile(r"^[0-9a-f]{32}$", re.IGNORECASE)
 
 # ServiceNow: ?sys_id=<32 hex>
 _SERVICENOW_SYS_ID = re.compile(r"(?:^|[?&])sys_id=([0-9a-f]{32})", re.IGNORECASE)
@@ -138,6 +142,17 @@ def _has_label(host: str, label: str) -> bool:
     return label in host.split(".")
 
 
+def external_id_forms(external_id: str) -> list[str]:
+    """The spellings a source may have stored ``external_id`` under, as given first.
+
+    32 hex digits are either an id of that form (a ServiceNow sys_id) or a UUID
+    without its dashes: Notion's links drop them, its API, whose ids are stored, keeps them.
+    """
+    if not _UNDASHED_UUID.match(external_id):
+        return [external_id]
+    return [external_id, str(UUID(hex=external_id))]
+
+
 def resolve_canonical_ref(raw: str) -> CanonicalRef | None:
     """Parse ``raw`` into a ``CanonicalRef``.
 
@@ -160,8 +175,10 @@ def resolve_canonical_ref(raw: str) -> CanonicalRef | None:
             return CanonicalRef(kind=RefKind.RECORD_ID, value=raw)
         # Google Drive file ids are 25–44 base64url characters.
         # Classify them early so the resolver tries Drive-type connectors first.
+        # No connector hint: other sources' ids have this shape too (a Notion id
+        # without dashes, a ServiceNow sys_id), and a hint would keep the search on Drive.
         if re.match(r"^[A-Za-z0-9_-]{25,44}$", raw):
-            return CanonicalRef(kind=RefKind.DRIVE_FILE, value=raw, connector_hint="GOOGLE_DRIVE")
+            return CanonicalRef(kind=RefKind.DRIVE_FILE, value=raw)
         # Treat remaining non-URL strings as bare external ids
         if re.match(r"^[\w\-./]{2,200}$", raw):
             return CanonicalRef(kind=RefKind.EXTERNAL_ID, value=raw)

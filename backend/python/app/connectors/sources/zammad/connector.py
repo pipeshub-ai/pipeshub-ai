@@ -153,6 +153,8 @@ KB_LISTING_ASSET_TYPES = (
 ATTACHMENT_ID_PARTS_COUNT = 3
 KB_ANSWER_ATTACHMENT_PARTS_COUNT = 2
 TICKET_ID_LISTING_PAGE_SIZE = 50
+# The owner Zammad shows as "-": nobody is assigned.
+NO_OWNER_ID = 1
 # Held tickets counted per call. Elasticsearch's _count is exact at any size; a chunk
 # that comes up short is listed, so bigger means fewer counts but longer listings.
 TICKET_ID_COUNT_CHUNK = 1_000
@@ -2227,6 +2229,9 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
         creator_name = customer.get("name", "") if creator_email else ""
         assignee_email = owner.get("email", "")
         assignee_name = owner.get("name", "") if assignee_email else ""
+        # An owner outside the user list (inactive, no email) is not linked, but the ticket is not unassigned.
+        owner_id = ticket_data.get("owner_id")
+        unlinked_owner = [str(owner_id)] if owner_id and owner_id != NO_OWNER_ID and not owner else []
 
         # Parse timestamps
         created_at = self._parse_zammad_datetime(ticket_data.get("created_at", ""))
@@ -2274,6 +2279,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
             type=ItemType.ISSUE,
             assignee=assignee_name,
             assignee_email=assignee_email,
+            assignee_source_id=unlinked_owner,
             creator_email=creator_email,
             creator_name=creator_name,
             inherit_permissions=True,

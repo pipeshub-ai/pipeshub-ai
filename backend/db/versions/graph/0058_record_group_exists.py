@@ -17,6 +17,5 @@ def upgrade():
 
 
 def downgrade():
-    for name, args in FUNCTIONS.items():
-        op.execute(f"DROP FUNCTION IF EXISTS graph.{name}({args})")
+    op.execute("DROP FUNCTION IF EXISTS graph.records_exist_by_group(text, text[], text)")
     op.execute("DELETE FROM kernel.function_registry WHERE proc::oid NOT IN (SELECT oid FROM pg_proc)")

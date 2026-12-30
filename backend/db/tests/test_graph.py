@@ -766,14 +766,15 @@ TICKETS = {      # id -> (connector, recordType, webUrl): the issue ENG-1 in the
     "tlow": ("c1", "TICKET", "https://x.atlassian.net/browse/eng-1"), "tdup": ("c1", "TICKET", "https://h/browse/browse/ENG-1"),
     "tc2": ("c2", "TICKET", "https://y.atlassian.net/browse/ENG-1"), "tfile": ("c1", "FILE", "https://x.atlassian.net/browse/ENG-1"),
     "tnone": ("c1", "TICKET", None), "tmid": ("c1", "TICKET", "https://x.atlassian.net/jira/browse/ENG-1"),
+    "tlin": ("c1", "TICKET", "https://linear.app/acme/issue/ENG-1/a-title"), "tlin12": ("c1", "TICKET", "https://linear.app/acme/issue/ENG-12/of-ENG-1"),
 }
 OLD_ISSUE = ("SELECT n.id FROM graph.nodes n WHERE n.org_id = current_setting('app.org_id') AND n.coll = 'records' AND n.doc->>'connectorId' = %s "
              "AND n.doc->>'recordType' = 'TICKET' AND n.doc->>'webUrl' ~ %s")
 
 
 def _issue_pattern(key: str) -> str:
-    """jira_issue_browse_url_regex of the provider (re.escape of '/browse/<key>' between the same anchors)."""
-    return f".*{re.escape(f'/browse/{key}')}(?:[/?#].*)?$"
+    """jira_issue_browse_url_regex of the provider (the key behind Jira's or Linear's path, between the same anchors)."""
+    return f".*/(?:browse|issue)/{re.escape(key)}(?:[/?#].*)?$"
 
 
 def test_the_issue_lookup_returns_a_record_the_plain_statement_matched_for_the_org_alone(rdb):
@@ -793,7 +794,7 @@ def test_the_issue_lookup_returns_a_record_the_plain_statement_matched_for_the_o
                     new = [r[0] for r in c.execute("SELECT node_id FROM graph.record_by_issue_url(%s, %s)", (conn, _issue_pattern(key)))]
                     assert len(new) <= 1 and set(new) <= old and bool(new) == bool(old), (org, conn, key, new, old)
         as_role(c, "pipeshub_connectors", A)
-        assert {r[0] for r in c.execute(OLD_ISSUE, ("c1", _issue_pattern("ENG-1")))} == {"t1", "t1s", "t1q", "t1h", "tdup", "tmid"}
+        assert {r[0] for r in c.execute(OLD_ISSUE, ("c1", _issue_pattern("ENG-1")))} == {"t1", "t1s", "t1q", "t1h", "tdup", "tmid", "tlin"}
         as_role(c, "pipeshub_connectors", B)
         assert c.execute("SELECT count(*) FROM graph.record_by_issue_url('c1', %s)", (_issue_pattern("ENG-12"),)).fetchone()[0] == 1
         for org in ("", "c" * 24):

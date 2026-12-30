@@ -4209,9 +4209,21 @@ class TestTransformTicketEdgeCases:
         })
         assert result is not None
         assert (result.creator_email, result.creator_name) == ("user@test.com", "Una User")
-        # An owner not in the listing (a system user, or one left out) gives no assignee.
-        assert (result.assignee_email, result.assignee) == ("", "")
+        # An owner not in the listing (inactive, or without an email) is linked to nobody, but the ticket still says it has one.
+        assert (result.assignee_email, result.assignee, result.assignee_source_id) == ("", "", ["999"])
         ds.get_user.assert_not_awaited()
+
+    @pytest.mark.parametrize("owner_id", [None, 1, 100])
+    async def test_no_owner_and_a_linked_owner_leave_no_unlinked_one(self, connector, owner_id: int | None) -> None:
+        connector.base_url = "https://z.example.com"
+        connector._state_map = {}
+        connector._priority_map = {}
+        connector._user_id_to_data = {100: {"email": "user@test.com", "name": "Una User", "role_ids": []}}
+        ds = _mock_ds()
+        ds.list_links = AsyncMock(return_value=_resp(success=True, data={"links": [], "assets": {}}))
+        connector._get_fresh_datasource = AsyncMock(return_value=ds)
+        result = await connector._transform_ticket_to_ticket_record({"id": 1, "title": "Test", "owner_id": owner_id})
+        assert result.assignee_source_id == []
 
     async def test_link_fetch_failure(self, connector):
         """Writing the ticket replaces its link edges, so a ticket whose links weren't read is not written."""
