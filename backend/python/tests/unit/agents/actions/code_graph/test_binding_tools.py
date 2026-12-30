@@ -210,6 +210,7 @@ async def test_relation_enum_schemas_go_through_their_guard(collection) -> None:
                                      update_collection_schema=AsyncMock(return_value=True))
     guard = MagicMock(ensure_wide=AsyncMock(return_value=True), is_wide=AsyncMock(return_value=True))
     provider._skill_schema_guards = {}
+    provider._typed_schema_guards = {}
     provider._edge_schema_guards = {collection: guard}
     assert await provider._apply_schema(collection, {"rule": {}}) is True
     guard.ensure_wide.assert_awaited_once_with("startup")
