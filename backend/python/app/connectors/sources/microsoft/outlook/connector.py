@@ -92,6 +92,7 @@ from app.connectors.sources.microsoft.common.content_type_utils import (
     attachment_metadata_from_graph,
 )
 from app.connectors.sources.microsoft.common.exchange_admin import ExchangeAdminClient, SharedMailbox
+from app.connectors.sources.microsoft.common.graph_models import load_graph_models
 from app.connectors.sources.microsoft.common.msgraph_client import (
     RecordUpdate,
     UserListing,
@@ -428,6 +429,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
             # Load credentials
             self.credentials = await self._get_credentials(connector_id)
+            await load_graph_models()
 
             # A re-init (config change) replaces the client: close the old one's sign-in session.
             await close_graph_client(getattr(self, "external_client", None), self.logger)

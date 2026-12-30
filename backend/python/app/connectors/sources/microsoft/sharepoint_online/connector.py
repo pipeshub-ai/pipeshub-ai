@@ -131,6 +131,7 @@ from app.connectors.sources.microsoft.common.account_check import (
     withdraw_unconfirmed_accounts,
 )
 from app.connectors.sources.microsoft.common.apps import SharePointOnlineApp
+from app.connectors.sources.microsoft.common.graph_models import load_graph_models
 from app.connectors.sources.microsoft.common.graph_people import source_person
 from app.connectors.sources.microsoft.common.msgraph_client import (
     MSGraphClient,
@@ -1210,6 +1211,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 query_parameters=query_params
             )
 
+            await load_graph_models()
             root_site = await self.client.sites.by_site_id("root").get(request_configuration=request_config)
 
             if (

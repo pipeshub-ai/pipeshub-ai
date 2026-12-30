@@ -202,6 +202,7 @@ class TestOneDriveConnectorInit:
 
         with patch("app.connectors.sources.microsoft.onedrive.connector.ClientSecretCredential") as mock_cred, \
              patch("app.connectors.sources.microsoft.onedrive.connector.GraphServiceClient"), \
+             patch("app.connectors.sources.microsoft.onedrive.connector.load_graph_models", new_callable=AsyncMock) as mock_load, \
              patch("app.connectors.sources.microsoft.onedrive.connector.MSGraphClient"):
             mock_cred_instance = AsyncMock()
             mock_cred_instance.get_token = AsyncMock()
@@ -209,6 +210,7 @@ class TestOneDriveConnectorInit:
 
             result = await connector.init()
             assert result is True
+            mock_load.assert_awaited_once()
 
 
 # ===========================================================================

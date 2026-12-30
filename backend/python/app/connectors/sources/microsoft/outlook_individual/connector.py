@@ -95,6 +95,7 @@ from app.connectors.sources.microsoft.common.constants import (
 from app.connectors.sources.microsoft.common.content_type_utils import (
     attachment_metadata_from_graph,
 )
+from app.connectors.sources.microsoft.common.graph_models import load_graph_models
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
 from app.connectors.sources.microsoft.common.outlook_constants import (
     SHARED_MAILBOX_PREFIX,
@@ -410,6 +411,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             if not access_token:
                 raise self._not_signed_in_error()
 
+            await load_graph_models()
             # Store current token for refresh detection
             self._current_access_token = access_token
             # A re-init (config change) replaces the client: close the old ones.
