@@ -2002,12 +2002,14 @@ class GoogleDriveWorkspacePermissionsMixin:
         for group_id in set(lost_groups) - set(people):
             if _is_audience_group(group_id):
                 everyone.update(*self._audience_people(group_id))
-                continue
-            await self._synced_group_members(group_id)
-            members = self._group_people.get(group_id)
-            everyone |= members or set()
+                known = group_id in self._audience_members  # not when its write failed in this run
+            else:
+                await self._synced_group_members(group_id)
+                members = self._group_people.get(group_id)
+                everyone |= members or set()
+                known = members is not None
             # One that is no longer stored was deleted at the source (`_remove_deleted_groups`): it holds nobody.
-            unlisted |= members is None and await processor.get_user_group_by_external_id(
+            unlisted |= not known and await processor.get_user_group_by_external_id(
                 self.connector_id, group_id, raise_on_error=True) is not None
         opened = {reader} & everyone
         ask = sorted(e for e in everyone - opened if e in synced and e in by_email)

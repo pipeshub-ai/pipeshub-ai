@@ -624,6 +624,30 @@ async def test_a_lost_group_waits_while_its_people_or_an_answer_are_not_known(
     assert (DAVE in _people(ws, "f")) == (unknown != "the group is deleted") and not _owed(ws)
 
 
+@pytest.mark.parametrize("stored", [True, False])
+async def test_a_lost_audience_waits_while_its_people_are_not_loaded(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, stored: bool,
+) -> None:
+    """Dave, of another domain, had the file from the partner's domain share and still opens it. The write of the audiences
+    failed in this run, so only the people listed on that domain are known: none. One that is not stored holds nobody."""
+    ws, audience = drives, "domain-members:partner.org"  # noqa: F811
+    ws.world.add_user(DAVE)
+    ws.records.active_users.append(User(id="u-dave", email=DAVE, is_active=True))
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB)
+    await ws.sync()
+    connector = ws.connector
+    ws.world.files["f"].perms[:] = [reader(DAVE)]
+    await connector._park_holder_recheck("f", None, changed_drive=True, groups=[audience])
+    connector._sync_notes = _ItemNotes()  # a later run, in which nobody read the file's list
+    monkeypatch.setattr(ws.records, "get_user_group_by_external_id", AsyncMock(return_value=Mock() if stored else None), raising=False)
+    connector._audience_members = {}
+    await connector._recheck_parked_holders()
+    assert DAVE not in _people(ws, "f") and _owed(ws) == (["f::moved"] if stored else [])
+    connector._audience_members = {audience: {DAVE}}
+    await connector._recheck_parked_holders()
+    assert (DAVE in _people(ws, "f")) == stored and not _owed(ws)
+
+
 async def test_a_failed_look_up_of_the_grants_does_not_keep_the_people_from_being_asked(
     drives: Workspace, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
