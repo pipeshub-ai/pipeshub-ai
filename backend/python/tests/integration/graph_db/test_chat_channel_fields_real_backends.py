@@ -14,11 +14,21 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from app.config.constants.arangodb import CollectionNames, Connectors, OriginTypes, ProgressStatus
+from app.config.constants.arangodb import (
+    CollectionNames,
+    Connectors,
+    OriginTypes,
+    ProgressStatus,
+)
 from app.models.entities import MessageRecord, RecordGroup, RecordGroupType, RecordType
 from app.modules.retrieval.entity_permissions import AdmittedIds
 from app.modules.retrieval.record_query.pushdown import Pushdown
-from tests.integration.real_graph import backend_unavailable, connect_arango, connect_neo4j, connect_postgres
+from tests.integration.real_graph import (
+    backend_unavailable,
+    connect_arango,
+    connect_neo4j,
+    connect_postgres,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
