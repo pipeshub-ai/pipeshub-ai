@@ -522,6 +522,7 @@ class TestStoredButNotRewritten:
             unlinked = await _full_sync(conn, store)
 
         assert conn.full_sync_coverage().complete is True
+        assert conn.full_sync_coverage().read_failed is True
         wrongly, gone = _removed(store, notion, before, unlinked)
         assert gone == ["gone-page"]
         assert wrongly == []
@@ -651,6 +652,33 @@ class TestQuickSyncFromACheckpoint:
         coverage = conn.full_sync_coverage()
         assert coverage.complete is True
         assert coverage.read_failed is False
+
+    @pytest.mark.asyncio
+    async def test_a_parent_stub_that_could_not_be_read_is_reported_until_it_can(self) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        notion.page("child", {"type": "page_id", "page_id": "hidden"}, T3)
+        notion.failures["page", "hidden"] = 500
+
+        await _next_sync(conn, store)
+
+        assert store.records["hidden"].is_placeholder is True
+        assert conn._failed_pages == set()
+        assert conn.full_sync_coverage().read_failed is True
+
+        unlinked = await _full_sync(conn, store)
+
+        coverage = conn.full_sync_coverage()
+        assert coverage.complete is True, "one unread parent must not stop a full sync from unlinking what is gone"
+        assert coverage.read_failed is True
+        assert store.records["hidden"].id not in unlinked
+
+        notion.failures.clear()
+        notion.page("hidden")
+        await _next_sync(conn, store)
+
+        assert store.records["hidden"].is_placeholder is False
+        assert conn.full_sync_coverage().read_failed is False
 
 
 class TestNewPageNotionWillNotShowInFull:

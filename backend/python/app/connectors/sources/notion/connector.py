@@ -652,6 +652,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self._sync_incomplete: bool = False
         # A walk of this sync started from a checkpoint, so it listed only recent edits. Not a failure.
         self._walked_from_checkpoint: bool = False
+        # A stored parent stub or leftover database container could not be reconciled. It is noted kept, so a
+        # full sync may still unlink the rest, but the run is shown as partial (`_leave_for_next_sync`).
+        self._left_for_next_sync: bool = False
         self._failed_pages: set[str] = set()
         # This run's data source properties as catalog attributes (`_load_property_definitions`); none until read.
         self._property_defs = DefinitionsPass(())
@@ -901,10 +904,12 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         comments failed, a user read that stopped early) did not see it, and what it did not see
         cannot be told apart from what Notion removed, so nothing is unlinked after it (Jira
         Cloud does the same). Nor after a walk from a checkpoint, which reads only recent edits;
-        that is how a quick sync works, so on its own it is not a failed read."""
+        that is how a quick sync works, so on its own it is not a failed read. A parent stub or
+        database container left for the next sync is a failed read, but it was noted kept, so the
+        rest is still unlinked."""
         return FullSyncCoverage(
             complete=not (self._sync_incomplete or self._walked_from_checkpoint),
-            read_failed=self._sync_incomplete,
+            read_failed=self._sync_incomplete or self._left_for_next_sync,
         )
 
     @staticmethod
@@ -2145,6 +2150,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         """What a run notes about its own failures starts empty: a page left in ``_failed_this_pass`` is not tried again."""
         self._sync_incomplete = False
         self._walked_from_checkpoint = False
+        self._left_for_next_sync = False
         self._failed_pages = set()
         self._failed_this_pass = set()
         self._property_defs = DefinitionsPass(())
@@ -2499,7 +2505,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     "Leaving Notion database container %s for the next sync: %s",
                     record.external_record_id, e,
                 )
-                self._note_kept([record.id])
+                self._leave_for_next_sync(record)
         self.logger.info(
             "Leftover database pass: retired %d of %d container(s)",
             retired, len(leftovers),
@@ -2554,6 +2560,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                         "Placeholder sweep: %s failed, leaving stub for next sync: %s",
                         stub.external_record_id, result,
                     )
+                    self._leave_for_next_sync(stub)
                     untouched += 1
                     continue
 
@@ -2566,6 +2573,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                             self.logger, e, "Placeholder sweep: failed to retire database container %s: %s",
                             stub.external_record_id, e,
                         )
+                        self._leave_for_next_sync(stub)
                         untouched += 1
                     continue
 
@@ -2595,6 +2603,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                             stub.external_record_id, moved,
                         )
                     else:
+                        # A type no endpoint answers for was never asked about, so nothing failed.
+                        if stub.record_type in self._PLACEHOLDER_OBJECT_TYPES:
+                            self._leave_for_next_sync(stub)
                         untouched += 1
                 except _DatabaseGone:
                     if active_connection() is not None:
@@ -2613,6 +2624,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                         self.logger, e, "Placeholder sweep: failed to reconcile %s: %s",
                         stub.external_record_id, e,
                     )
+                    self._leave_for_next_sync(stub)
                     untouched += 1
 
             total += len(frontier)
@@ -4094,6 +4106,11 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         """Note stored records kept: a page through the workspace, a file through its page. The grants a page has in
         per-user mode are read by each user's own pass (``_delete_records_nobody_sees``)."""
         self.data_entities_processor.note_kept_records(self.connector_id, record_ids, access_read=True)
+
+    def _leave_for_next_sync(self, record: Record) -> None:
+        """Keep a stored parent stub or database container that could not be reconciled, and show the run as partial."""
+        self._left_for_next_sync = True
+        self._note_kept([record.id])
 
     async def _note_stored_record_kept(self, external_id: Optional[str]) -> None:
         """During a full sync, note a stored record this run leaves unwritten as kept."""

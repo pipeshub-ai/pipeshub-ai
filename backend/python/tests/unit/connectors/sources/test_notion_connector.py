@@ -7053,6 +7053,7 @@ class TestSweepPlaceholderRecords:
         conn.data_entities_processor.on_record_deleted.assert_awaited_once_with(stub.id)
         # Cascade would take the real rows with it.
         conn.data_entities_processor.on_records_deleted_cascade.assert_not_awaited()
+        assert conn.full_sync_coverage().read_failed is False
 
     @pytest.mark.asyncio
     async def test_archived_parent_is_treated_as_gone(self):
@@ -7081,6 +7082,18 @@ class TestSweepPlaceholderRecords:
         conn.data_entities_processor.on_record_deleted.assert_not_awaited()
         conn.data_entities_processor.on_new_records.assert_not_awaited()
         conn._mock_tx.batch_update_nodes.assert_not_awaited()
+        assert conn.full_sync_coverage().read_failed is True
+
+    @pytest.mark.asyncio
+    async def test_a_read_that_raises_leaves_the_stub_and_is_reported(self):
+        stub = _make_stub()
+        ds = MagicMock(retrieve_data_source_by_id=AsyncMock(side_effect=RuntimeError("connection reset")))
+        conn = self._conn_with_stubs([stub], ds)
+
+        await conn._sweep_placeholder_records()
+
+        conn.data_entities_processor.on_record_deleted.assert_not_awaited()
+        assert conn.full_sync_coverage().read_failed is True
 
     @pytest.mark.asyncio
     async def test_unsupported_record_type_is_skipped_without_an_api_call(self):
@@ -7092,6 +7105,7 @@ class TestSweepPlaceholderRecords:
 
         conn.data_entities_processor.on_record_deleted.assert_not_awaited()
         conn.data_entities_processor.on_new_records.assert_not_awaited()
+        assert conn.full_sync_coverage().read_failed is False
 
     @pytest.mark.asyncio
     async def test_database_container_stub_is_retired(self):
