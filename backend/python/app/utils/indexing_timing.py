@@ -192,7 +192,7 @@ class RecordTimeline:
 
     __slots__ = (
         "record_id", "event_type", "tier", "started", "facts", "ended", "graph", "_marks", "_stages", "_graph_token",
-        "permit", "connector", "broker", "topic", "lag_ms",
+        "permit", "connector", "broker", "topic", "lag_ms", "_stage_errors",
     )
 
     def __init__(
@@ -219,6 +219,8 @@ class RecordTimeline:
         self._graph_token: Token | None = None
         self._marks: dict[str, float] = {}
         self._stages: dict[str, _StageStat] = {}
+        # Why each of STAGES failed, as an error class: never the exception, whose frames would stay alive with it.
+        self._stage_errors: dict[str, str] = {}
         # The index gate's permit this record holds (set once admitted): landed when the record sends its first embedding batch.
         self.permit: Permit | None = None
 
@@ -255,8 +257,11 @@ class RecordTimeline:
     def has_mark(self, name: str) -> bool:
         return name in self._marks
 
-    def add(self, name: str, seconds: float, *, slow: bool = False, failed: bool = False) -> int:
-        """Add one step's duration; returns how many slow steps the stage has had."""
+    def add(self, name: str, seconds: float, *, slow: bool = False, error_class: str | None = None) -> int:
+        """Add one step's duration; returns how many slow steps the stage has had. ``error_class``: the step raised.
+
+        A stage keeps the class of its last failure (a fallback that failed in turn), except that a cancellation never
+        replaces another class: it is mostly what a failure did to the steps beside it."""
         stat = self._stages.get(name)
         if stat is None:
             stat = self._stages[name] = _StageStat()
@@ -266,16 +271,23 @@ class RecordTimeline:
             stat.max = seconds
         if slow:
             stat.slow += 1
-        if failed:
+        if error_class is not None:
             stat.failed += 1
+            stage_name = stage_of(name)
+            if error_class != "cancelled" or stage_name not in self._stage_errors:
+                self._stage_errors[stage_name] = error_class
         return stat.slow
 
-    def stage_facts(self, now: float | None = None) -> list[tuple[str, float, int, bool]]:
-        """``(stage, seconds, steps, ok)`` for each of :data:`STAGES` this record spent time in, in that order.
+    def stage_facts(self, now: float | None = None) -> list[tuple[str, float, int, bool, str | None]]:
+        """``(stage, seconds, steps, ok, error class)`` for each of :data:`STAGES` this record spent time in, in that order.
 
         ``queued`` is the wait for an indexing slot and for a parse slot; ``parse`` the parse itself (ok once it
-        returned); the others add up the busy time of the pipeline steps that belong to them (ok when none raised)."""
+        returned); the others add up the busy time of the pipeline steps that belong to them (ok when none raised).
+        ``queued`` and ``parse`` are no steps that raise here: their error class is that of the record's own noted
+        failure, None when none was noted."""
         phases = self.phases(now)
+        noted = self.facts.get("exc")
+        noted_class = _error_class(noted) if isinstance(noted, BaseException) else None
         found: dict[str, list] = {}
         queued = phases.get("wait_slot", 0.0) + (phases.get("parse_wait", 0.0) if "parse" in phases else 0.0)
         found["queued"] = [queued, 1, ADMITTED in self._marks]
@@ -286,7 +298,11 @@ class RecordTimeline:
             entry[0] += stat.total
             entry[1] += stat.count
             entry[2] = entry[2] and not stat.failed
-        return [(name, *found[name]) for name in STAGES if name in found]
+        return [
+            (name, seconds, steps, ok, None if ok else self._stage_errors.get(name, noted_class))
+            for name in STAGES if name in found
+            for seconds, steps, ok in (found[name],)
+        ]
 
     def stage_totals(self) -> dict[str, tuple[int, float, float]]:
         return {
@@ -468,7 +484,7 @@ def _announce_end(timeline: RecordTimeline, settled: tuple[str, object, object, 
         org_id = org.org_id if org is not None else None
         connector = connector_type(timeline.connector)
         record_id = str(record_id) if record_id else None
-        for name, seconds, steps, ok in timeline.stage_facts(now):
+        for name, seconds, steps, ok, error_class in timeline.stage_facts(now):
             platform_events.emit(
                 "indexing.stage.completed",
                 stage=name,
@@ -478,6 +494,7 @@ def _announce_end(timeline: RecordTimeline, settled: tuple[str, object, object, 
                 duration_seconds=seconds,
                 count=steps,
                 outcome="success" if ok else "failure",
+                error_class=error_class,
             )
     if timeline.broker is not None:
         broker_events.consumed(
@@ -575,13 +592,14 @@ def record_stage(
     *,
     detail: str | None = None,
     logger: logging.Logger | None = None,
-    failed: bool = False,
+    error_class: str | None = None,
 ) -> None:
-    """Add a measured step to the current record and warn if it was slow. ``failed``: the step raised."""
+    """Add a measured step to the current record and warn if it was slow. ``error_class``: the class of what the step
+    raised, None when it returned."""
     threshold = slow_step_seconds()
     slow = seconds >= threshold
     timeline = _current.get()
-    slow_count = timeline.add(name, seconds, slow=slow, failed=failed) if timeline is not None else 1
+    slow_count = timeline.add(name, seconds, slow=slow, error_class=error_class) if timeline is not None else 1
     if not slow or not timing_enabled() or slow_count > _MAX_SLOW_WARNINGS_PER_STAGE:
         return
     with contextlib.suppress(Exception):
@@ -608,12 +626,14 @@ def stage(
     """Time the enclosed step as ``name`` on the current record.
 
     Timed whether the step succeeds or raises, so a step that fails after
-    a long wait still shows where that wait was.
+    a long wait still shows where that wait was, and its error class why.
     """
     started = time.perf_counter()
-    failed = True
+    error_class: str | None = None
     try:
         yield
-        failed = False
+    except BaseException as exc:
+        error_class = _error_class(exc)
+        raise
     finally:
-        record_stage(name, time.perf_counter() - started, detail=detail, logger=logger, failed=failed)
+        record_stage(name, time.perf_counter() - started, detail=detail, logger=logger, error_class=error_class)

@@ -18,6 +18,7 @@ from app.services.messaging.postgres.consumer import PgMessagingConsumer
 from app.services.messaging.postgres.producer import PgMessagingProducer
 from app.services.messaging.postgres.queue import Delivery
 from app.utils import indexing_timing as timing
+from app.utils.api_call import ApiCallError
 from tests.support.platform_event_capture import captured_events, facts
 from tests.unit.services.messaging.test_indexing_end import (
     _handler,
@@ -88,6 +89,47 @@ class TestStages:
         outcomes = {s["stage"]: s["outcome"] for s in facts(events, "indexing.stage.completed")}
         assert outcomes == {"queued": "success", "embed": "success", "store": "failure"}
         assert SECRET not in repr(events)
+
+    @pytest.mark.parametrize(
+        ("errors", "expected"),
+        [
+            ([ApiCallError(SECRET, status_code=404)], "not_found"),
+            ([ConnectionError(SECRET)], "unavailable"),
+            ([RuntimeError(SECRET)], "internal"),
+            ([asyncio.CancelledError()], "cancelled"),
+            # The signed URL was refused, then the connector's own route failed: the second is why there is no file.
+            ([ApiCallError(SECRET, status_code=403), ApiCallError(SECRET, status_code=404)], "not_found"),
+            # A step cancelled because the one beside it failed does not hide that failure.
+            ([ConnectionError(SECRET), asyncio.CancelledError()], "unavailable"),
+            ([asyncio.CancelledError(), ConnectionError(SECRET)], "unavailable"),
+        ],
+        ids=["404", "outage", "bug", "cancelled", "fallback failed too", "cancelled after", "cancelled before"],
+    )
+    def test_a_failed_stage_says_why_by_class_only(self, errors: list[BaseException], expected: str) -> None:
+        with captured_events("indexing.stage.completed") as events:
+            timeline, token = self._timeline()
+            timeline.mark(timing.ADMITTED)
+            for error in errors:
+                with pytest.raises(type(error)), timing.stage("download"):
+                    raise error
+            timing.end_record(timeline, token, outcome="failed")
+
+        assert {s["stage"]: s["error_class"] for s in facts(events, "indexing.stage.completed")} == {
+            "queued": None, "fetch": expected,
+        }
+        assert SECRET not in repr(events)
+
+    def test_a_parse_that_did_not_return_has_the_class_of_the_records_own_failure(self) -> None:
+        with captured_events("indexing.stage.completed") as events:
+            timeline, token = self._timeline()
+            for mark in (timing.ADMITTED, timing.PARSE_REQUESTED, timing.PARSE_ADMITTED):
+                timeline.mark(mark)
+            timing.note(exc=TimeoutError())
+            timing.end_record(timeline, token, outcome="failed")
+
+        assert [(s["stage"], s["error_class"]) for s in facts(events, "indexing.stage.completed")] == [
+            ("queued", None), ("parse", "timeout"),
+        ]
 
     def test_a_record_that_never_got_a_slot_or_never_finished_parsing_says_so(self) -> None:
         with captured_events("indexing.stage.completed") as events:

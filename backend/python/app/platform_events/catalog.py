@@ -1769,7 +1769,7 @@ _event(
 )
 _event(
     "indexing.stage.completed",
-    "One delivery of a record spent time in a stage of indexing: queued (waiting for a slot), fetch, parse, extract, embed, store or other. duration_seconds: the time waited (queued), the parse's elapsed time, else the busy time of the stage's steps, which run concurrently; count: steps added up; outcome: success, or failure when a step raised (queued: the record was never admitted; parse: it did not return)",
+    "One delivery of a record spent time in a stage of indexing: queued (waiting for a slot), fetch, parse, extract, embed, store or other. duration_seconds: the time waited (queued), the parse's elapsed time, else the busy time of the stage's steps, which run concurrently; count: steps added up; outcome: success, or failure when a step raised (queued: the record was never admitted; parse: it did not return); error_class: why a failed stage failed, the last failure of its steps (queued, parse: the record's own failure), None also when a failed queued or parse stage has no recorded error. Never an error's text",
     "stage",
     "connector",
     "org_id",
@@ -1777,6 +1777,7 @@ _event(
     "duration_seconds",
     "count",
     "outcome",
+    "error_class",
 )
 _event(
     "retrieval.completed",
