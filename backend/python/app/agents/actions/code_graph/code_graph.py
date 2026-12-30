@@ -1428,7 +1428,8 @@ class CodeGraph:
         through: dict[str, Any] = {}
         bound: dict[str, Any] = {}   # through BINDS: the declaration a binding implements, not a base
         # An outage is not an absence: a base walk that failed or was cut leaves callers unseen.
-        partial = False
+        partial = False   # the walk to the bases itself
+        missed: set[str] = set()   # the relations whose caller walk failed or was cut
         try:
             up = await get_neighbour_impl(**common, file_path=path, qualified_name=qualified_name,
                                           direction="outbound", edge_types=["OVERRIDES", "BINDS"],
@@ -1451,7 +1452,8 @@ class CodeGraph:
                                                 direction="inbound", edge_types=["CALLS"], depth=1)
                 rows = [{"file_path": n.get("file_path"), "qualified_name": n.get("qualified_name"),
                          "line": n.get("line")} for n in walk.get("neighbors") or []]
-                partial = partial or bool(walk.get("error") or walk.get("truncated"))
+                if walk.get("error") or walk.get("truncated"):
+                    missed.add(relation)
                 if walk.get("error"):
                     self._log.warning("codegraph: walk from overridden method %s failed: %s",
                                       base_name, walk["error"])
@@ -1461,23 +1463,33 @@ class CodeGraph:
         except Exception:
             self._log.warning("codegraph: callers through overridden methods unavailable", exc_info=True)
             partial = True
-        if through or partial:
+        over_partial = partial or "OVERRIDES" in missed
+        if through or over_partial:
             result["through_overridden_methods"] = {
                 "note": ("This method overrides the ones below. Code that calls them -- `self.m()` "
                          "inside the base class, or on a value typed as the base -- runs this "
                          "method when the object is this subclass, so it is reached too."
                          + (" Not every overridden method's callers were read: get_neighbour inbound "
-                            "CALLS on a base lists them." if partial else "")),
+                            "CALLS on a base lists them." if over_partial else "")
+                         if through else
+                         "The methods this one may override, or their callers, could not all be read: get_neighbour "
+                         "outbound OVERRIDES, then inbound CALLS on each, lists them."),
                 "by_base": through,
-                **({"truncated": True} if partial else {}),
+                **({"truncated": True} if over_partial else {}),
             }
-        if bound:
+        if bound or "BINDS" in missed:
             result["through_bindings"] = {
                 "note": ("This function implements the declarations below in another language (an inferred jni or "
                          "pybind11 binding, not a proven call). Code that calls them runs this function, so it is "
-                         "reached too."),
+                         "reached too."
+                         + (" Not every declaration's callers were read: get_neighbour inbound CALLS on a "
+                            "declaration lists them." if partial or "BINDS" in missed else "")
+                         if bound else
+                         "This function implements declarations in another language (an inferred jni or pybind11 "
+                         "binding), but their callers could not be read: get_neighbour outbound BINDS, then inbound "
+                         "CALLS on each, lists them."),
                 "by_declaration": bound,
-                **({"truncated": True} if partial else {}),
+                **({"truncated": True} if partial or "BINDS" in missed else {}),
             }
         return result
 

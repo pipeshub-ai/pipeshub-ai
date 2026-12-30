@@ -129,3 +129,32 @@ async def test_a_base_reached_past_a_binding_is_named_as_a_binding(monkeypatch) 
     assert out["through_bindings"]["by_declaration"] == {
         "src/Api.java::method:Api.add": [{"file_path": "src/Client.java", "qualified_name": "method:Client.run",
                                           "line": 7}]}
+
+
+async def test_a_binding_whose_callers_cannot_be_read_is_said_as_a_binding_not_an_override(monkeypatch) -> None:
+    """CodeRabbit round 3: a BINDS declaration's failed caller walk named the impl an override of nothing."""
+    from app.agents.actions.code_graph.results import with_completeness
+
+    async def neighbours(**kwargs) -> dict:
+        if kwargs["edge_types"] == ["OVERRIDES", "BINDS"]:
+            return {"neighbors": [{"file_path": "src/Calc.java", "qualified_name": "method:Calc.add", "relation": "BINDS"}]}
+        return {"error": "walk failed"}
+
+    monkeypatch.setattr(cg, "get_neighbour_impl", neighbours)
+    tool = cg.CodeGraph({"org_id": ORG, "user_id": USER, "graph_provider": FakeGraphProvider(), "blob_store": object()})
+    out = with_completeness(await tool._with_dispatch({"neighbors": []}, CONN, "jni/calc.c", None,
+                                                      "function:Java_com_example_Calc_add", include_tests=False))
+    assert "through_overridden_methods" not in out
+    assert out["through_bindings"]["by_declaration"] == {} and out["through_bindings"]["truncated"] is True
+    assert "binding" in out["through_bindings"]["note"] and "below" not in out["through_bindings"]["note"]
+    assert out["complete"] is False and out["incomplete_because"] == ["through_bindings.truncated"]
+
+
+async def test_an_outage_before_any_base_is_found_claims_no_override(monkeypatch) -> None:
+    async def neighbours(**_kwargs) -> dict:
+        return {"error": "walk failed"}
+
+    monkeypatch.setattr(cg, "get_neighbour_impl", neighbours)
+    tool = cg.CodeGraph({"org_id": ORG, "user_id": USER, "graph_provider": FakeGraphProvider(), "blob_store": object()})
+    out = await tool._with_dispatch({"neighbors": []}, CONN, "src/dog.py", None, "method:Dog.speak", include_tests=False)
+    assert "overrides the ones below" not in out["through_overridden_methods"]["note"]
