@@ -7676,6 +7676,10 @@ components:
             wrong secret is `401 invalid_client`.
       required:
         - token
+      example:
+        token: "<token>"
+        client_id: "<your client ID>"
+        client_secret: "<your client secret>"
     OAuthIntrospectRequest:
       type: object
       description: |
@@ -7702,6 +7706,10 @@ components:
             (missing or wrong - `401 invalid_client`); a public client sends only `client_id`.
       required:
         - token
+      example:
+        token: "<token>"
+        client_id: "<your client ID>"
+        client_secret: "<your client secret>"
     OAuthIntrospectResponse:
       type: object
       description: |
@@ -107783,6 +107791,9 @@ paths:
                   items: { type: string, pattern: '^n:[A-Za-z0-9_-]{1,64}$' }
                 all: { type: boolean, enum: [true] }
                 conversationId: { type: string, pattern: '^[A-Za-z0-9_-]{1,128}$' }
+            example:
+              action: read
+              ids: ['n:abc123']
       responses:
         '200':
           description: What changed
@@ -107829,6 +107840,8 @@ paths:
                   maxItems: 100
                   items: { type: string, pattern: '^n:[A-Za-z0-9_-]{1,64}$' }
                 all: { type: boolean, enum: [true] }
+            example:
+              ids: ['n:abc123']
       responses:
         '200':
           description: What was deleted
