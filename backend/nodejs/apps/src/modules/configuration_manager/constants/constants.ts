@@ -275,7 +275,7 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     key: 'KNOWLEDGE_GRAPH_RECORD_QUERY',
     label: 'Exact Record Queries in the Knowledge Graph',
     description:
-      'Let agents filter, count, total and group records exactly (for example by status, priority, dates, amount, person or organisation) with one tool that reads every record the user may open, instead of counting search results. Needs Knowledge Graph Entity Tools; not available when the knowledge graph is stored in PostgreSQL.',
+      'Let agents filter, count, total and group records exactly (for example by status, priority, dates, amount, person or organisation) with one tool that reads every record the user may open, instead of counting search results. Needs Knowledge Graph Entity Tools.',
     defaultEnabled: true,
     advanced: true,
   },
