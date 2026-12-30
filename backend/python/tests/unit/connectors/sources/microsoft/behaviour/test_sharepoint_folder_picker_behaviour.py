@@ -500,12 +500,15 @@ class TestScope:
     async def test_the_forms_sites_replace_the_saved_ones_and_keep_the_other_filters(self, tenant: Tenant) -> None:
         big_tenant(tenant)
         connector = await connector_for(tenant)
-        set_filters(connector, site_ids=site_filter("in", site_id(3)))
+        excluded = tenant.sites[site_id(2)].drives[0]
+        library = connector._normalize_document_library_url(tenant.drives[excluded].web_url)
+        set_filters(connector, site_ids=site_filter("in", site_id(3)), drive_ids=site_filter("not_in", library))
         connector._request_filter_context_exclude_group_paths = [site_id(4)]
 
         options, _ = await scroll(connector)
 
-        assert dict(options) == tenant.reachable(sites=[s for s in tenant.discovered() if s != site_id(4)])
+        assert dict(options) == tenant.reachable(
+            sites=[s for s in tenant.discovered() if s != site_id(4)], skip_libraries={excluded})
 
     async def test_a_library_filter_leaves_its_folders_out(self, tenant: Tenant) -> None:
         big_tenant(tenant)
@@ -650,13 +653,14 @@ def options_request() -> MagicMock:
 
 
 async def route(connector: SharePointConnector, *, cursor: str | None = None, ids: list[str] | None = None,
-                search: str | None = None) -> tuple[int, Any, dict[str, str]]:
+                search: str | None = None, sites: list[str] | None = None, without: list[str] | None = None,
+                limit: int = 20) -> tuple[int, Any, dict[str, str]]:
     with patch.object(routes, "check_beta_connector_access", AsyncMock()), \
          patch.object(routes, "_get_connector_from_container", return_value=connector):
         try:
             body = await routes.get_filter_field_options(
-                CONNECTOR_ID, "folder_ids", options_request(), page=1, limit=20, search=search, cursor=cursor,
-                context_group_path=None, exclude_context_group_path=None, ids=ids, graph_provider=AsyncMock(),
+                CONNECTOR_ID, "folder_ids", options_request(), page=1, limit=limit, search=search, cursor=cursor,
+                context_group_path=sites, exclude_context_group_path=without, ids=ids, graph_provider=AsyncMock(),
             )
             return 200, body, {}
         except HTTPException as exc:
@@ -664,6 +668,32 @@ async def route(connector: SharePointConnector, *, cursor: str | None = None, id
 
 
 class TestRouteAnswers:
+    async def test_two_requests_at_once_each_list_the_sites_they_were_sent(self, tenant: Tenant) -> None:
+        """Both use the one connector: the second, sent while the first still reads, was answered with the first's sites."""
+        big_tenant(tenant)
+        connector = await connector_for(tenant)
+        first_reads, go_on = asyncio.Event(), asyncio.Event()
+        load = connector.config_service.get_config
+
+        async def slow_once(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            if not first_reads.is_set():
+                first_reads.set()
+                await go_on.wait()
+            return await load(*args, **kwargs)
+
+        with patch.object(connector.config_service, "get_config", slow_once):
+            first = asyncio.create_task(route(connector, sites=[site_id(4)], limit=100))
+            await first_reads.wait()
+            others = [await route(connector, without=[site_id(4)], limit=100), await route(connector, sites=[site_id(1)], limit=100)]
+            go_on.set()
+            answers = [await first, *others]
+
+        found = [{o["id"] for o in body["options"]} for _, body, _ in answers]
+        of_4 = set(tenant.reachable(sites=[site_id(4)]))
+        assert found[0] == of_4
+        assert found[1] and not found[1] & of_4, "without that site is not only that site"
+        assert found[2] == set(tenant.reachable(sites=[site_id(1)]))
+
     async def test_persistent_throttling_answers_429_with_retry_after(self, tenant: Tenant) -> None:
         big_tenant(tenant)
         connector = await connector_for(tenant)

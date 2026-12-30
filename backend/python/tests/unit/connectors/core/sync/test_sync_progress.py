@@ -314,7 +314,7 @@ async def test_a_long_read_between_two_writes_is_not_a_stall_while_the_source_an
     await call(200)  # outside a sync there is nothing to tell
 
 
-@pytest.mark.parametrize(("wait", "shown"), [("120", True), ("2", False), (None, False)])
+@pytest.mark.parametrize(("wait", "shown"), [("120", True), ("86400", True), ("2", False), (None, False)])
 async def test_a_microsoft_throttle_shows_as_a_pause_and_not_as_a_silent_read(wait: str | None, shown: bool) -> None:
     progress = _progress()
     token = set_current_sync_progress(progress)
@@ -326,6 +326,8 @@ async def test_a_microsoft_throttle_shows_as_a_pause_and_not_as_a_silent_read(wa
     finally:
         reset_current_sync_progress(token)
     assert (progress.throttled_until is not None) is shown
+    # The call asks again within five minutes, whatever Microsoft names: a day-long pause is not announced.
+    assert (progress.throttled_until or 0) <= get_epoch_timestamp_in_ms() + 300_000
 
 
 def test_an_expired_throttle_is_not_shown() -> None:

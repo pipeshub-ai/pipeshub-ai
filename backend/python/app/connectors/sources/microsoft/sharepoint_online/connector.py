@@ -982,6 +982,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         self._rights_read: set[str] = set()
         # In the library at hand, the people whose rights were not written because their account is closed.
         self._left_out: set[str] = set()
+        # The files this run counted as left out by a filter: an item can be named more than once.
+        self._counted_left_out: set[str] = set()
 
     @staticmethod
     def _build_credential(credential_cls: type, **kwargs: str) -> object:
@@ -2091,15 +2093,14 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     if filtered and getattr(item, 'deleted', None) is None and await self._left_out_by_folder_filter(
                         item, drive_id, places, found_outside, below
                     ):
-                        if external_id not in below.left_out and getattr(item, 'file', None) is not None:
-                            self.progress.note_filtered("folder")
+                        self._passed_over(item, drive_id, "folder")
                         below.left_out.add(external_id)
                         continue
                     below.left_out.discard(external_id)
                     if await self._left_out_by_created_by(item, drive_id):
-                        self.progress.note_filtered("created_by")
+                        self._passed_over(item, drive_id, "created_by")
                         continue
-                    record_update = await self._process_drive_item(item, site_id, drive_id, users, **dates)
+                    record_update = await self._process_drive_item(item, site_id, drive_id, users, **dates, in_full=listing_everything)
                     list_below = (
                         not listing_everything and not relist and record_update is not None
                         and await self._may_hold_unlisted_records(
@@ -2380,6 +2381,13 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         return not self._pass_drive_date_filters(item, filters) or not self._pass_extension_filter(item, filters) or (
             getattr(item, 'folder', None) is None and not is_root and ('.' not in name or name.endswith('.'))
         )
+
+    def _passed_over(self, item: DriveItem, drive_id: str, reason: str | None) -> None:
+        """A listed item that is not synced: nothing is read for it, and a file a filter (``reason``) left out is counted once."""
+        self._metadata_reader().skip(drive_id, item.id)
+        if reason and getattr(item, 'file', None) is not None and item.id not in self._counted_left_out:
+            self._counted_left_out.add(item.id)
+            self.progress.note_filtered(reason)
 
     # ---- the folder filter (folder_ids) ------------------------------------------------------------------------
 
@@ -2760,10 +2768,12 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                         if not self._folder_scope.is_everything and await self._left_out_by_folder_filter(
                             child, drive_id, places, found_outside, below
                         ):
+                            self._passed_over(child, drive_id, "folder")
                             below.left_out.add(external_id)
                             continue
                         below.left_out.discard(external_id)
                         if await self._left_out_by_created_by(child, drive_id):
+                            self._passed_over(child, drive_id, "created_by")
                             continue
                         record_update = await self._process_drive_item(child, site_id, drive_id, users, **dates)
                     except Gone:
@@ -3325,10 +3335,10 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 (outside if applied else unsure).add(record.id)
         return SyncFilterCheck(frozenset(outside), frozenset(unsure))
 
-    async def _process_drive_item(self, item: DriveItem, site_id: str, drive_id: str, users: List[AppUser], modified_after: Optional[str] = None, modified_before: Optional[str] = None, created_after: Optional[str] = None, created_before: Optional[str] = None, *, sync_filters: FilterCollection | None = None) -> Optional[RecordUpdate]:
+    async def _process_drive_item(self, item: DriveItem, site_id: str, drive_id: str, users: List[AppUser], modified_after: Optional[str] = None, modified_before: Optional[str] = None, created_after: Optional[str] = None, created_before: Optional[str] = None, *, sync_filters: FilterCollection | None = None, in_full: bool = False) -> Optional[RecordUpdate]:
         """What a delta item means for its record. Raises when it can't be told, so the run does not move
         past it; None when the item is out of scope and nothing is stored for it. ``sync_filters`` are the run's
-        own unless given.
+        own unless given. ``in_full``: the item's library is being listed whole, so its files' fields are read many at a time.
 
         An item that inherits stores no grants of its own: it reaches its folder's, and the library's and
         the site's through them, so a grant removed above it is gone for it too. Only an item with its own
@@ -3355,8 +3365,9 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             self.connector_id, external_record_id
         )
         if self._drive_item_out_of_scope(item, sync_filters):
-            if getattr(item, 'file', None) is not None:
-                self.progress.note_filtered("extension" if self._pass_drive_date_filters(item, sync_filters) else "date")
+            # A file with no extension is never synced, whatever the filters: it is not counted as left out by one.
+            self._passed_over(item, drive_id, "date" if not self._pass_drive_date_filters(item, sync_filters)
+                              else None if self._pass_extension_filter(item, sync_filters) else "extension")
             if existing_record:
                 # The item is still there but no longer in the sync's scope (a rename to an excluded
                 # extension, say): it leaves PipesHub like a deleted one.
@@ -3444,7 +3455,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         # Read again from the source only with the version readers see: the current item may be a draft.
         fields = held if hides_drafts and not (is_new or is_updated) else await self._metadata_reader().fields_for(
             drive_id, item_id, held, changed=file_record.is_file and (is_new or is_updated),
-            version=None if shown == CURRENT else shown, revision=getattr(item, 'e_tag', None),
+            version=None if shown == CURRENT else shown, revision=getattr(item, 'e_tag', None) if in_full else None,
         )
         # A restore stays a new write: the metadata update path would leave the item in the trash.
         if apply_source_metadata(file_record, existing_record, fields) and not restoring:
@@ -4826,6 +4837,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         remove what it did not see (full_sync_coverage).
         """
         self._metadata_reader().new_sync()
+        self._counted_left_out.clear()
         start_time = datetime.now()
         self.stats = {
             'sites_processed': 0,

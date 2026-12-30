@@ -383,7 +383,7 @@ function rowIds(raw: unknown): string[] {
 }
 
 /** More than this many parents do not fit in a request's address: the picker then goes by the saved ones. */
-const MAX_SCOPE_SITES = 50;
+const MAX_SCOPE_SITES = 20;
 
 /** Scope a repository picker based on the parent container currently selected. */
 function groupPathsForOptionsScope(

@@ -506,7 +506,8 @@ describe('FiltersSection — branch picker', () => {
 
   it.each([
     [2, true],
-    [51, false], // too many for a request's address: the saved sites are used
+    [20, true],
+    [21, false], // too many for a request's address: the saved sites are used
   ])('asks for the folders of the %i sites chosen in the form', async (count, sent) => {
     getFilterFieldOptions.mockResolvedValue(page([{ id: 'd1:f1', label: 'Contracts (Documents · Finance)' }]));
     const sites = Array.from({ length: count }, (_, n) => `contoso.sharepoint.com,${n},${n}`);

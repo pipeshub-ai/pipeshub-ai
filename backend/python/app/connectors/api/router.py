@@ -10030,14 +10030,6 @@ async def get_filter_field_options(
         exclude_paths = [
             p for p in (exclude_context_group_path or []) if p and str(p).strip()
         ]
-        if scope_paths:
-            setattr(connector, "_request_filter_context_group_paths", scope_paths)
-        if exclude_paths:
-            setattr(
-                connector,
-                "_request_filter_context_exclude_group_paths",
-                exclude_paths,
-            )
         wanted = list(dict.fromkeys(v for v in (ids or []) if v and v.strip()))
         if len(wanted) > MAX_FILTER_LABEL_IDS:
             raise HTTPException(
@@ -10048,6 +10040,10 @@ async def get_filter_field_options(
             if wanted:
                 response = await _filter_option_labels(connector, filter_key, wanted, limit)
             else:
+                # Set for every request, with none as well, and right before the call: the connector is shared, and
+                # another request's choice may still be on it. A connector that reads it before its first await gets its own.
+                setattr(connector, "_request_filter_context_group_paths", scope_paths)
+                setattr(connector, "_request_filter_context_exclude_group_paths", exclude_paths)
                 with waiting:
                     response = await connector.get_filter_options(
                         filter_key=filter_key,
@@ -10067,15 +10063,9 @@ async def get_filter_field_options(
             _log_mapped_failure(logger, "connector.filter_options_failed", e, mapped, connector_id=connector_id)
             raise mapped from e
         finally:
-            if scope_paths:
+            for name in ("_request_filter_context_group_paths", "_request_filter_context_exclude_group_paths"):
                 with contextlib.suppress(AttributeError):
-                    delattr(connector, "_request_filter_context_group_paths")
-            if exclude_paths:
-                with contextlib.suppress(AttributeError):
-                    delattr(
-                        connector,
-                        "_request_filter_context_exclude_group_paths",
-                    )
+                    delattr(connector, name)
 
         # Return response as dictionary for JSON serialization
         return response.to_dict()

@@ -331,6 +331,9 @@ class TestWhatAFilterRemovedComesBack:
         set_filters(synced)
 
         class NewLabel:
+            def skip(self, drive_id: str, item_id: str) -> None:
+                return None
+
             def new_sync(self) -> None:
                 return None
 

@@ -241,6 +241,9 @@ class TestFiles:
         asked: list[tuple[str, str | None]] = []
 
         class Reader:
+            def skip(self, drive_id: str, item_id: str) -> None:
+                return None
+
             def new_sync(self) -> None:
                 return None
 

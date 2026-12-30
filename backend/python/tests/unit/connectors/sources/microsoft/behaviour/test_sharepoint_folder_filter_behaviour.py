@@ -315,6 +315,65 @@ class TestProgress:
         left_out = [i for i in library.items.values() if "file" in i and i["id"] not in stored(db)]
         assert left_out and progress.filtered_by_reason == {"folder": len(left_out)}, "files only, no folder"
 
+    @pytest.mark.parametrize(("extensions", "counted"), [
+        ({}, {}),
+        ({"file_extensions": {"operator": "not_in", "type": "multiselect", "value": ["docx"]}}, {"extension": 1}),
+    ])
+    async def test_a_file_is_counted_once_and_one_with_no_extension_is_left_out_by_no_filter(
+        self, connector: SharePointConnector, library: Library, db: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: ANN401
+        extensions: dict[str, Any], counted: dict[str, int],
+    ) -> None:
+        progress = SyncProgress(connector_id=connector.connector_id, run_id="r1", full=False)
+        monkeypatch.setattr(type(connector), "progress", property(lambda _: progress))
+        set_filter(connector, **extensions)
+        await sync(connector)
+        # Microsoft may name an item on more than one page of the change list.
+        library.changes["d1"] = ([file("n1", "README", "k"), file("n2", "plan.docx", "k")], "next-1")
+        library.changes["next-1"] = ([file("n1", "README", "k"), file("n2", "plan.docx", "k")], "d2")
+
+        await sync(connector)
+
+        assert "n1" not in stored(db) and ("n2" in stored(db)) is not bool(counted)
+        assert progress.filtered_by_reason == counted
+
+
+class TestFieldReads:
+    async def test_the_reader_of_fields_is_told_what_a_full_listing_brings_and_what_it_leaves_out(
+        self, connector: SharePointConnector, library: Library,
+    ) -> None:
+        """It may read a library's fields many items at a time while the library is listed in full, by each item's eTag. A run
+        that reads only changes gives none: a few items are read alone, whatever the library's size."""
+        asked: dict[str, str | None] = {}
+        skipped: set[str] = set()
+
+        class Reader:
+            def new_sync(self) -> None:
+                asked.clear()
+                skipped.clear()
+
+            async def fields_for(
+                self, drive_id: str, item_id: str, held: Any,  # noqa: ANN401
+                *, changed: bool, version: str | None = None, revision: str | None = None,
+            ) -> Any:  # noqa: ANN401
+                asked[item_id] = revision
+                return held
+
+            def skip(self, drive_id: str, item_id: str) -> None:
+                skipped.add(item_id)
+
+        connector._item_metadata = Reader()
+        set_filter(connector, EXCLUDED)
+
+        await sync(connector)
+
+        assert {i: asked[i] for i in ("k", "k1", "t1")} == {i: library.items[i]["eTag"] for i in ("k", "k1", "t1")}
+        assert skipped == UNDER_EXCLUDED and not skipped & set(asked)
+
+        library.changes["d1"] = ([file("k1", "keep.pdf", "k", etag="e2")], "d2")
+        await sync(connector)
+
+        assert asked == {"k1": None}
+
 
 class TestPlacement:
     async def test_items_deep_in_an_excluded_folder_are_placed_with_one_read_per_folder_known_nowhere(
