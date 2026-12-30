@@ -3,6 +3,7 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, screen } from '@testing-library/react';
 import '@/lib/__tests__/test-i18n';
+import deDE from '@/lib/i18n/locales/de-DE.json';
 
 vi.mock('../../../api', () => ({ ConnectorsApi: {} }));
 
@@ -39,5 +40,13 @@ describe('SettingsTab: who can see synced pages', () => {
     renderInTheme(<SettingsTab instance={makeInstance({ scope: 'team' })} config={makeConfig()} />);
 
     expect(screen.queryByText('Who can see synced pages')).toBeNull();
+  });
+});
+
+describe('German access help', () => {
+  it('says Konnektor, like the rest of the German interface', () => {
+    const { help } = deDE.workspace.connectors.fields.notion.accessMode;
+    expect(help).toContain('dieser Konnektor');
+    expect(help).not.toContain('Connector');
   });
 });
