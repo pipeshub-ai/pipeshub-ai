@@ -105,7 +105,7 @@ describe('OAuthProviderController failures', function () {
       {} as never,
       {
         parseScopes: sinon.stub().returns([]),
-        resolveGrantedScopes: sinon.stub().returns({ granted: [], notGranted: [] }),
+        resolveGrantedScopes: sinon.stub().returns({ granted: ['kb:read'], notGranted: [] }),
       } as never,
       dcr as never,
       device as never,
@@ -523,7 +523,7 @@ describe('OAuthProviderController failures', function () {
     const QUERY = '?client_id=pha_client&redirect_uri=https%3A%2F%2Fclient.example%2Fcb&response_type=code&state=st1'
 
     it('redirects our failure as server_error with a fixed description, never our text', async () => {
-      dcr.resolveAuthorizeClient.resolves({ app: { orgId: ORG, allowedScopes: [], isConfidential: true } })
+      dcr.resolveAuthorizeClient.resolves({ app: { orgId: ORG, allowedScopes: ['kb:read'], isConfidential: true } })
       const getNames = sinon.stub().rejects(new Error(STORE_DOWN))
       setOrgRepository({ getNames } as never)
       const a = await call(`${await authorize()}${QUERY}`, 'GET')

@@ -13,10 +13,9 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
-import os
 import uuid
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -42,6 +41,7 @@ from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
+    connect_postgres,
 )
 
 if TYPE_CHECKING:
@@ -95,29 +95,12 @@ class _World:
         return (await service.revalidate(RevalidateRequest(source="code", nodeIds=ids, **body), policy=policy))["visible"]
 
 
-async def _connect_postgres() -> tuple[Any, Any, str]:
-    from app.core.db import DbConfig, KernelDB
-    from tests.integration.graph_db.postgres.pg_support import (
-        OrgBound,
-        StandInProvider,
-        new_org,
-    )
-
-    if not os.environ.get("PG_CORE_URL"):
-        pytest.skip("postgres not available (set PG_CORE_URL to require it)")
-    db = KernelDB(DbConfig.from_env("connectors"))
-    await db.start()
-    org = new_org()
-    return OrgBound(StandInProvider(logger, db), org), db, org
-
-
 @pytest.fixture(params=["neo4j", "arango", "postgres"])
 async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_World]:
     async with contextlib.AsyncExitStack() as cleanup:
         org_id = f"org-gv-{uuid.uuid4().hex[:10]}"
         if request.param == "postgres":
-            graph, db, org_id = await _connect_postgres()
-            cleanup.push_async_callback(db.close)
+            graph, _db, org_id = await cleanup.enter_async_context(connect_postgres(logger))
         else:
             try:
                 graph = await (connect_neo4j(logger, monkeypatch) if request.param == "neo4j"

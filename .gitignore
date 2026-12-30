@@ -144,6 +144,7 @@ deployment/docker-compose/.env.tmp.*
 deployment/docker-compose/.env.new.*
 deployment/docker-compose/backups/
 deployment/docker-compose/.env.restoring
+deployment/docker-compose/.env.before-rollback
 deployment/docker-compose/*.before-restore-*
 deployment/docker-compose/.backup.lock/
 deployment/docker-compose/.restore-incomplete

@@ -232,6 +232,8 @@ from app.agents.agent_loop.sandbox_bridge import (
     sandbox_network_enabled,
 )
 from app.agents.agent_loop.schedule_tool import register_schedule_tool
+from app.agents.agent_loop.skills.labelled_manager import RequestSkillManager
+from app.agents.agent_loop.skills.provenance import RequestSkillProvenance
 from app.agents.agent_loop.skills_wiring import (
     DOMAIN_SHARED_SKILL_TOOL_NAMES,
     build_skill_manager,
@@ -823,11 +825,14 @@ class PipesHubAgentFactory:
         skill_manager = None
         if skills_enabled() and await is_skills_enabled(context.config_service):
             _mark("f:sandbox")
-            skill_manager = await build_skill_manager(context, transport_registry)
+            skill_manager = await build_skill_manager(
+                context, transport_registry, provenance=RequestSkillProvenance(context.tool_state),
+            )
             if skill_manager is not None:
+                skill_manager = RequestSkillManager(skill_manager, context.tool_state, context.graph_provider)
                 register_skill_tools(
                     tool_registry, skill_manager, run_skill_files=context.skill_sandbox_files,
-                    code_execution=sandbox_manager is not None,
+                    code_execution=sandbox_manager is not None, writable=context.can_write_skills,
                 )
                 log_event(logger, "skills.enabled", level=logging.DEBUG, skills=catalog_size(skill_manager))
 

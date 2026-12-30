@@ -15,6 +15,7 @@
  * once, at its end, so there `mochaGlobalSetup` checks at each file's last top-level suite end instead.
  */
 import path from 'node:path';
+import { endsItsFile } from './file-end';
 
 const LEVELS = ['error', 'warn', 'info', 'debug'];
 const offenders: string[] = [];
@@ -64,10 +65,7 @@ export function mochaGlobalSetup(this: Mocha.Runner & { isParallelMode(): boolea
   });
   // Emitted after the suite's own `after` hooks, so a leak from a describe-level `after()` is caught too.
   this.on('suite end', (suite: Mocha.Suite) => {
-    const siblings = suite.parent?.root ? suite.parent.suites : undefined;
-    if (siblings && siblings[siblings.indexOf(suite) + 1]?.file !== suite.file) {
-      checkLevels(suite.file ?? 'a test file of this run');
-    }
+    if (endsItsFile(this, suite)) checkLevels(suite.file ?? 'a test file of this run');
   });
 }
 

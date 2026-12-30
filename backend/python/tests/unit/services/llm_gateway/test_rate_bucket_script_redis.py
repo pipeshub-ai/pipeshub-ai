@@ -26,7 +26,9 @@ from tests.support.spend_world import fleet, sim_clock  # noqa: F401 - fixtures
 
 @pytest.fixture
 def engine(fleet) -> RedisEngine:  # noqa: F811
-    return RedisEngine(fleet)
+    # These tests are about the script's replies, not the store deadline: a loaded runner can spend longer than the
+    # production STORE_CALL_TIMEOUT_S on one call (the first one also opens the connection), which failed CI.
+    return RedisEngine(fleet, timeout_s=30.0)
 
 
 @pytest.fixture

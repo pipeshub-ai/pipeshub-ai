@@ -53,13 +53,31 @@ concurrency:
   group: postgres-image-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, (contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name) || (github.event.action != 'labeled' && github.event.action != 'unlabeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')))) && 'heavy' || format('other-{0}', github.run_id)) || format('{0}-{1}-{2}', github.event_name, github.ref, github.run_id) }}
   cancel-in-progress: true
 
+env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
-  postgres-image:
+  rerun-gate:
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
+  postgres-image:
+    needs: rerun-gate
+    if: >-
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"postgres-image"')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -107,6 +125,15 @@ jobs:
             docker build --build-arg PG_MAJOR=$m -t "pmcompose/postgres:$m-pmc" deployment/docker-compose/postgres
           done
 
+      # The scan of release-scan.yml, which otherwise first sees this image while a release is being made
+      - name: No critical vulnerability that has a fix (the release's scan)
+        run: |
+          trivy="$(sed -nE 's/^ *TRIVY_IMAGE: *//p' .github/workflows/release-scan.yml)"
+          for m in 17 18; do
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$trivy" image --no-progress --exit-code 1 \
+              --severity CRITICAL --ignore-unfixed --scanners vuln "pmcompose/postgres:$m-pmc"
+          done
+
       - name: Data volume persists across down and up
         run: bash deployment/docker-compose/tests/postgres_persistence_test.sh
 
@@ -145,11 +172,13 @@ jobs:
 
   store-logins:
     name: The app's own MongoDB, ArangoDB and Neo4j logins (upgrade, fresh install, write fence)
+    needs: rerun-gate
     if: >-
-      github.event_name != 'pull_request' ||
-      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
-      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
-       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"store-logins"')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

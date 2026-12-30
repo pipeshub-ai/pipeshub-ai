@@ -225,6 +225,8 @@ class DriveWorld:
         # drives.get answers too, but without the restrictions object.
         self.restrictions_omitted = False
         self.hide_unreadable_parents = False
+        # A limited folder keeps the drive's members out of what it holds, except its Managers.
+        self.limited_folders_keep_members_out = False
         self.files: dict[str, FileState] = {}
         self.log: list[_Change] = []
         self.admin_email: Optional[str] = None
@@ -467,7 +469,12 @@ class DriveWorld:
         state = self.files.get(file_id)
         if state is None or state.deleted:
             return None
-        return self.drive_role(state.meta.get("driveId") or "", email)
+        role = self.drive_role(state.meta.get("driveId") or "", email)
+        if self.limited_folders_keep_members_out and role != "organizer" and any(
+            node.meta.get("inheritedPermissionsDisabled") for node in self._chain(file_id)
+        ):
+            return None
+        return role
 
     def can_open(self, file_id: str, email: str) -> bool:
         state = self.files.get(file_id)
@@ -547,7 +554,7 @@ class DriveWorld:
         state = self.files[file_id]
         if req.query.get("alt") == "media":
             return self._media(state.content, req)
-        names = [f.strip() for f in req.query["fields"].split(",")] if req.query.get("fields") else None
+        names = _mask(f"file({req.query['fields']})", "file") if req.query.get("fields") else None
         return _project(self._for_viewer(state, email), names)
 
     def _files_export(self, req: ApiRequest) -> object:
@@ -597,8 +604,8 @@ class DriveWorld:
         raise AssertionError(f"DriveWorld does not understand query term {atom!r}")
 
     def _listed_to(self, file_id: str, email: str) -> bool:
-        """Whether a listing shows the item to the caller at all, for a world that models more than membership."""
-        return True
+        """A listing shows the caller what they can open; a world that models more than membership may add to it."""
+        return self.can_open(file_id, email)
 
     def _files_list(self, req: ApiRequest) -> object:
         if invalid := _invalid_field_selection(req, "files"):

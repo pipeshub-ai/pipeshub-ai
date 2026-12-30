@@ -8,8 +8,8 @@ import { asOfItsOwner } from '../../../../src/libs/repositories/conversation/cha
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
-import { ownAnswerCheck, ownBroughtCheck, ownSourceCheck, senderHistoryCheck } from '../../../../src/modules/enterprise_search/utils/own-answers'
-import { OwnRunViews } from '../../../../src/modules/agent-harness/application/own-answers'
+import { liveSourcesFor, ownAnswerCheck, ownBroughtCheck, ownSourceCheck, senderHistoryCheck } from '../../../../src/modules/enterprise_search/utils/own-answers'
+import { OwnRunViews, RunningSources } from '../../../../src/modules/agent-harness/application/own-answers'
 import type { HarnessRun } from '../../../../src/modules/agent-harness/domain/execution'
 import { InMemoryExecutionStore } from '../../../../src/modules/agent-harness/adapters/in-memory-execution-store'
 import { RunAdmissionService } from '../../../../src/modules/agent-harness/application/run-admission-service'
@@ -35,6 +35,7 @@ import { configureHeldSources, historyForModel, messageActor, redactMessagesFor,
 import { parseSse, readJournal } from '../../../contracts/support/durable'
 import { recordCitation, withCitations } from '../../agent-harness/support/citations'
 import { testCipher } from '../../agent-harness/support/data-protection'
+import { answersWithoutLabels } from '../helpers/unlabelled-store'
 
 /**
  * The two checks the agent harness asks about a person's own answers: which earlier answers a new turn's model may be
@@ -92,6 +93,9 @@ describe("the harness's checks of a person's own answers", () => {
   /** Deleted, whether it is in the trash or gone: the access service says them apart from what is closed. */
   let trashed: string[]
   let accessStatus: number
+  /** Addresses a record they can open is stored at, and those no record is stored at. */
+  let pagesOpen: string[]
+  let pagesUnknown: string[]
   let backend: FakeAIBackend
   /** Called with the records of every access check, before it answers. */
   let onCheck: (recordIds: string[], agentKey?: string) => void
@@ -111,6 +115,8 @@ describe("the harness's checks of a person's own answers", () => {
     accessStatus = 200
     onCheck = () => undefined
     agentOpens = ['rec-agent']
+    pagesOpen = []
+    pagesUnknown = []
     accessCheckBreakers.reset()
     registerAppUpstreams(appConfig)
     backend = new FakeAIBackend()
@@ -126,8 +132,8 @@ describe("the harness's checks of a person's own answers", () => {
           ),
           deleted: (body.recordIds as string[]).filter((id) => trashed.includes(id)),
           published: (body.recordIds as string[]).filter((id) => published.includes(id)),
-          accessibleUrls: [],
-          unmatchedUrls: [],
+          accessibleUrls: pagesOpen,
+          unmatchedUrls: pagesUnknown,
         },
       }
     })
@@ -144,6 +150,7 @@ describe("the harness's checks of a person's own answers", () => {
       },
       listMessagesOfRuns: async (orgId: string, _sessions: string[], runIds: string[]) =>
         rows.filter((r) => orgId === ORG && runIds.includes(String(r.runId))),
+      listLabelledAnswers: answersWithoutLabels,
       listRedactedRecordIds: async (_orgId: string, ids: string[]) => ids.filter((id) => removed.includes(id)),
     } as never)
   })
@@ -1046,16 +1053,165 @@ describe("the harness's checks of a person's own answers", () => {
   })
 
   describe('which sources of an answer still being written are open to them', () => {
-    const openNow = async (over: Record<string, unknown> = {}) => [
-      ...(await ownSourceCheck(() => appConfig)({ orgId: ORG, userId: DANA, recordIds: ['rec-1', 'rec-2', 'rec-3'], ...over })),
-    ]
+    const openNow = async (over: Record<string, unknown> = {}) => {
+      const { open, denied } = await ownSourceCheck(() => appConfig)({ orgId: ORG, userId: DANA, recordIds: ['rec-1', 'rec-2', 'rec-3'], ...over })
+      return { open: [...open], denied: [...denied] }
+    }
 
-    it('those they can open and those published to them; none when it cannot be asked', async () => {
+    it('those they can open and those published to them; a check that fails says none is open and none is denied', async () => {
       readable = ['rec-1']
       published = ['rec-2']
-      expect(await openNow()).to.deep.equal(['rec-1', 'rec-2'])
+      expect(await openNow()).to.deep.equal({ open: ['rec-1', 'rec-2'], denied: ['rec-3'] })
       accessStatus = 503
-      expect(await openNow()).to.deep.equal([])
+      expect(await openNow()).to.deep.equal({ open: [], denied: [] })
+    })
+
+    it('a page given by its address: open while its record is, or when no record is stored there; closed it loses the answer', async () => {
+      const [mine, web] = ['https://x.example/mine', 'https://x.example/web']
+      const given = { recordIds: ['rec-1'], urls: [mine, web], complete: true }
+      const lost = async () => {
+        const live = liveSourcesFor(appConfig, viewerOf(DANA, ORG), CHAT)
+        live.watchGiven(given)
+        await live.confirm()
+        live.close()
+        return { lost: live.lost, held: live.held }
+      }
+      readable = ['rec-1']
+      pagesOpen = [mine]
+      pagesUnknown = [web]
+      expect(await lost()).to.deep.equal({ lost: false, held: false })
+      expect(backend.calls.at(-1)!.body).to.deep.include({ recordIds: ['rec-1'], webUrls: [mine, web] })
+      pagesOpen = []
+      expect(await lost()).to.deep.equal({ lost: true, held: false })
+      accessStatus = 503
+      expect(await lost()).to.deep.equal({ lost: false, held: true })
+    })
+
+    describe('asked again by the clock', () => {
+      const breaker = () => accessCheckBreakers.for(ORG)
+      const open = () => {
+        while (breaker().isClosed()) breaker().record(breaker().allow()!, 'timeout')
+      }
+
+      it('its failures never open the breaker, as those of a check of the stream itself do', async () => {
+        accessStatus = 503
+        for (let n = 0; n < 6; n += 1) await openNow({ again: true })
+        expect(breaker().isClosed()).to.equal(true)
+        for (let n = 0; n < 6; n += 1) await openNow()
+        expect(breaker().isClosed()).to.equal(false)
+      })
+
+      it('while the breaker is open and lets nothing through it is not made and says nothing', async () => {
+        readable = ['rec-1']
+        open()
+        const calls = backend.calls.length
+        expect(await openNow({ again: true })).to.deep.equal({ open: [], denied: [] })
+        expect(backend.calls.length).to.equal(calls)
+      })
+
+      it('one record closes the breaker again once it lets a check through', async () => {
+        readable = ['rec-1', 'rec-2', 'rec-3']
+        const now = Date.now()
+        const clock = sinon.useFakeTimers({ now, toFake: ['Date'] })
+        try {
+          open()
+          const calls = backend.calls.length
+          expect(await openNow({ again: true })).to.deep.equal({ open: [], denied: [] })
+          expect(backend.calls.length).to.equal(calls)
+          clock.setSystemTime(now + 15_000)
+          expect((await openNow({ again: true })).open).to.deep.equal(readable)
+          expect(backend.calls.slice(calls).map((c) => (c.body as { recordIds: string[] }).recordIds)).to.deep.equal([['rec-1'], readable])
+          expect(breaker().isClosed()).to.equal(true)
+        } finally {
+          clock.restore()
+        }
+      })
+    })
+
+    for (const [name, held] of [['an answer that is shown', false], ['an answer that is held', true], ['an open panel', false]] as const) {
+      it(`${name}, in an organization that reads nothing else: the service is well again, and a source closed since is seen`, async () => {
+        const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date', 'setInterval', 'clearInterval'] })
+        const live =
+          name === 'an open panel'
+            ? new RunningSources(
+                { runId: 'run-1', orgId: ORG, sessionId: CHAT, actorId: DANA, status: 'running' },
+                { readJournal: async () => [], check: () => undefined },
+                ownSourceCheck(() => appConfig),
+              ).live
+            : liveSourcesFor(appConfig, viewerOf(DANA, ORG), CHAT)
+        try {
+          const breaker = accessCheckBreakers.for(ORG)
+          const tick = async () => {
+            clock.tick(5000)
+            await new Promise((resolve) => setTimeout(resolve, 60))
+          }
+          readable = ['rec-1', 'rec-2']
+          live.watch(readable)
+          if (!held) await live.confirm()
+          while (breaker.isClosed()) breaker.record(breaker.allow()!, 'timeout')
+          if (held) await live.confirm()
+          expect(live.held).to.equal(held)
+          readable = ['rec-1']
+          for (let n = 0; n < 4; n += 1) await tick()
+          expect(live.lost).to.equal(true)
+          expect(breaker.isClosed()).to.equal(true)
+        } finally {
+          live.close()
+          clock.restore()
+        }
+      })
+    }
+
+    describe('a service that can not answer', () => {
+      const breaker = () => accessCheckBreakers.for(ORG)
+      beforeEach(() => {
+        accessStatus = 503
+      })
+
+      it('a list of thirty running requests is one failure for the organization, and hides them all', async () => {
+        const runs = Array.from({ length: 30 }, (_, n) => ({
+          runId: `run-${n}`, orgId: ORG, sessionId: CHAT, actorId: DANA, status: 'running', sourcesGiven: { recordIds: [`rec-${n}`], complete: true },
+        })) as unknown as HarnessRun[]
+        const views = new OwnRunViews({ get: async () => null }, () => ownAnswerCheck(() => appConfig), {
+          readJournal: async () => [],
+          check: () => ownSourceCheck(() => appConfig),
+        })
+        const record = sinon.spy(breaker(), 'record')
+        expect((await views.hiddenAmong(runs)).size).to.equal(30)
+        expect(record.callCount).to.equal(1)
+        expect(breaker().isClosed()).to.equal(true)
+        accessStatus = 200
+        readable = runs.map((_, n) => `rec-${n}`).slice(1)
+        expect([...(await views.hiddenAmong(runs))]).to.deep.equal(['run-0'])
+      })
+
+      it('one answer is one failure, however many results it gets, until a check answers again', async () => {
+        const live = liveSourcesFor(appConfig, viewerOf(DANA, ORG), CHAT)
+        const record = sinon.spy(breaker(), 'record')
+        const result = async (id: string) => {
+          live.watch([id])
+          live.brought()
+          await live.ready()
+        }
+        try {
+          for (let n = 0; n < 8; n += 1) await result(`rec-${n}`)
+          expect(record.callCount).to.equal(1)
+          expect(breaker().isClosed()).to.equal(true)
+          accessStatus = 200
+          readable = Array.from({ length: 12 }, (_, n) => `rec-${n}`)
+          await live.refresh([], { afresh: true })
+          accessStatus = 503
+          await result('rec-9')
+          await result('rec-10')
+          expect(record.callCount).to.equal(2)
+          accessStatus = 200
+          readable = ['rec-0']
+          await live.refresh([], { afresh: true })
+          expect(live.lost, 'a loss is seen by a check that does not count').to.equal(true)
+        } finally {
+          live.close()
+        }
+      })
     })
 
     it('what they brought to the chat is told from what others did, in their own org only', async () => {
@@ -1123,6 +1279,15 @@ describe("the harness's checks of a person's own answers", () => {
         answer(4, 'The launch is on 3 May.', { citations: [cite('rec-2')], sourcesRead: { recordIds: ['rec-2'], complete: true }, sourcesGiven: NONE }),
       ]
       expect(await shown(['run-2', 'run-4'])).to.deep.equal(['run-4'])
+    })
+
+    it('says which are hidden only because the check gave no answer', async () => {
+      rows = [ask(1, 'budget?'), answer(2, FACT, { citations: [cite('rec-1')] })]
+      expect([...((await verdicts(['run-2'])).unconfirmed ?? [])]).to.deep.equal([])
+      accessStatus = 503
+      const checked = await verdicts(['run-2'])
+      expect([...checked.shown]).to.deep.equal([])
+      expect([...(checked.unconfirmed ?? [])]).to.deep.equal(['run-2'])
     })
 
     it('not one that names no source once a record its run read is lost, nor what repeats it; both show while it is open', async () => {
@@ -1253,6 +1418,7 @@ describe("the harness's checks of a person's own answers", () => {
         listMessages: async (id: string, q: { maxSeq?: number }) =>
           rows.filter((r) => r.sessionId === id && r.seq <= (q.maxSeq ?? Infinity)).map((dto) => ({ dto: structuredClone(dto) })),
         listMessagesOfRuns: async (_orgId: string, _sessions: string[], runIds: string[]) => rows.filter((r) => runIds.includes(String(r.runId))),
+        listLabelledAnswers: answersWithoutLabels,
         listRedactedRecordIds: async () => [],
       } as never)
       const answers = [

@@ -78,7 +78,7 @@ def _bare(cls: type, **attrs: Any) -> Any:  # noqa: ANN401
 
 
 def _github(fail: AsyncMock) -> GitHubTeamsConnector:
-    connector = _bare(GitHubTeamsConnector, data_source=MagicMock(), runtime=MagicMock(
+    connector = _bare(GitHubTeamsConnector, connector_id="github-1", data_source=MagicMock(), runtime=MagicMock(
         refresh_token_if_needed=AsyncMock(), ds_call=fail))
     connector.filters = GitHubFilters(connector)
     return connector

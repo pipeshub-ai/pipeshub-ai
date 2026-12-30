@@ -11,9 +11,10 @@ permissions:
 
 jobs:
   run-tests:
-    # A called workflow gets no more than its caller grants: unit-test.yml's changes job reads pull requests,
-    # and without this grant GitHub refuses to start the run.
+    # A called workflow gets no more than its caller grants: unit-test.yml's changes job reads pull requests
+    # and its rerun-gate job reads runs, and without these grants GitHub refuses to start the run.
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     uses: ./.github/workflows/unit-test.yml

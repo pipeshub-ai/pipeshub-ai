@@ -270,6 +270,14 @@ ALLOWED: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
         WRITES,
         ("{**artifact_doc, 'contentHash': content_hash, 'sizeInBytes': len(content), 'mimeType': ...",),
     ),
+    ('services/messaging/kafka/handlers/record.py', 'RecordEventHandler.on_message_abandoned'): (
+        PIPELINE,
+        ("{**record, '_key': record_id}",),
+    ),
+    ('services/messaging/kafka/handlers/record.py', 'RecordEventHandler.on_recovery_exhausted'): (
+        PIPELINE,
+        ("{**record, '_key': record_id}",),
+    ),
     ('services/messaging/kafka/handlers/record.py', 'RecordEventHandler.process_event'): (
         PIPELINE,
         ('dict(record)', "{**record, '_key': record_id}"),

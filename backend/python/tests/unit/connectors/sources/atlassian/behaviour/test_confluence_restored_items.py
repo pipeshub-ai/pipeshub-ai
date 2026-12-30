@@ -109,6 +109,7 @@ class _Cloud(_Space):
         stub.on("GET", f"{cloud.V2}/spaces/77/pages", lambda _r: json_response(cloud.in_space(*self.shown)))
         stub.on("GET", f"{cloud.V2}/spaces/77/blogposts", cloud.in_space())
         stub.on("GET", f"{cloud.V1}/audit", {"results": [], "size": 0})
+        cloud.serve_bodies(stub)
 
     def page(self, page_id: str) -> dict[str, Any]:
         return cloud.v1_page(page_id, attachments=[cloud.SPEC] if page_id == "11" else None)

@@ -4,14 +4,25 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
+from unittest.mock import AsyncMock
 
 import anyio
 import pytest
 
 from app.connectors.services import connector_delete_request
-from app.connectors.services.connector_delete_request import request_connector_delete
-from app.connectors.services.storage_release import list_pending_storage_releases
+from app.connectors.services.connector_delete_request import (
+    ConnectorBusyError,
+    ConnectorLeftMarkedError,
+    request_connector_delete,
+)
+from app.connectors.services.storage_release import (
+    StorageReleaseIntentError,
+    delete_was_unconfirmed,
+    list_pending_storage_releases,
+)
 from app.services.graph_db.conditions import Cond, holds
+from app.utils.store_deadline import store_timeout
+from harness_core.testing.virtual_time import on_virtual_time
 from tests.support.in_memory_config import InMemoryConfigService
 
 log = logging.getLogger("test")
@@ -233,22 +244,36 @@ async def test_a_request_that_is_cancelled_once_the_recheck_passed_stays_confirm
     assert len(await list_pending_storage_releases(settings)) == 1
 
 
-async def test_a_recheck_that_failed_with_a_store_that_never_answers_again_is_not_told_as_refused(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The mark stays, and the storage-release loop deletes what is marked: "it failed" would be untrue."""
+@pytest.mark.parametrize("ended_by", ["a refusal", "a cancel"])
+async def test_a_refused_delete_whose_mark_stays_records_and_sends_nothing(ended_by: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The storage-release loop clears a mark whose request said that it was not confirmed yet."""
     monkeypatch.setattr(connector_delete_request, "_CLEAR_RETRY_SECONDS", (0, 0))
-    graph, producer, tries = _Graph("IDLE"), _Producer(), []
+    graph, producer, settings, tries = _Graph("IDLE"), _Producer(), InMemoryConfigService(), []
 
-    async def away(*_: object) -> bool:
+    async def away(*_: object, **__: object) -> bool:
         tries.append(1)
         raise ConnectionError("the store is away")
 
+    async def cancelled() -> None:
+        raise asyncio.CancelledError
+
     monkeypatch.setattr(graph, "update_node_fields_if_match", away)
-    assert await _request(graph, producer, "IDLE", recheck=away) is None
+    refused = ended_by == "a refusal"
+    with pytest.raises(ConnectorLeftMarkedError if refused else asyncio.CancelledError) as ended:
+        await _request(graph, producer, "IDLE", settings, _refuse if refused else cancelled)
+    assert isinstance(ended.value.__cause__, ValueError) is refused
     assert graph.node is not None and graph.node["status"] == "DELETING"
-    assert len(tries) == 1 + 3
-    assert producer.sent == ["rss.delete"]
+    assert len(tries) == 3 and producer.sent == []
+    assert await list_pending_storage_releases(settings) == []
+    assert await delete_was_unconfirmed(settings, "o1", "c1")
+
+
+async def test_a_delete_that_cannot_be_noted_as_unconfirmed_marks_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    graph, settings = _Graph("IDLE"), InMemoryConfigService()
+    monkeypatch.setattr(settings, "set_config", AsyncMock(return_value=False))
+    with pytest.raises(StorageReleaseIntentError):
+        await _request(graph, _Producer(), "IDLE", settings, _refuse)
+    assert graph.marks == 0
 
 
 async def test_a_request_that_is_cancelled_while_the_delete_event_goes_out_keeps_the_mark(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -307,3 +332,117 @@ async def test_the_mark_is_cleared_when_the_requests_task_group_is_cancelled_whi
     # The group has ended, so nothing of the request runs any more: the clean-up was awaited, not left behind.
     assert graph.node is not None and graph.node["status"] is None
     assert not went_on
+
+
+class _TimedOutError(Exception):
+    """What a store's client raises once the server ended the statement at its limit and rolled it back."""
+
+    log_error_class = "timeout"
+
+
+@pytest.mark.parametrize("held_for", ["the mark", "the clearing of the mark"])
+async def test_a_connector_held_by_another_write_keeps_nobody_waiting(held_for: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(connector_delete_request, "REQUEST_WAIT_SECONDS", 0.2)
+    graph, producer, settings = _Graph("IDLE"), _Producer(), InMemoryConfigService()
+    limits: list[float | None] = []
+
+    async def held(*_: object) -> None:
+        limits.append(store_timeout(None))
+        await asyncio.sleep(limits[-1] or 0)
+        raise _TimedOutError
+
+    recheck = None
+    if held_for == "the mark":
+        graph.update_nodes_if = held  # type: ignore[method-assign]
+    else:
+        graph.update_node_fields_if_match = held  # type: ignore[method-assign]
+        monkeypatch.setattr(connector_delete_request, "_CLEAR_RETRY_SECONDS", (0, 0))
+
+        async def recheck() -> None:
+            raise RuntimeError("an agent uses it now")
+
+    asked = _request(graph, producer, "IDLE", settings, recheck)
+    if held_for == "the mark":
+        with pytest.raises(ConnectorBusyError):
+            await asked
+        assert len(limits) == 1  # it does not wait for the same lock again to clear a mark that was rolled back
+        assert graph.node == {"_key": "c1", "type": "RSS", "status": "IDLE"}
+        assert producer.sent == [] and await list_pending_storage_releases(settings) == []
+    else:
+        with pytest.raises(ConnectorLeftMarkedError):
+            await asked
+        assert producer.sent == []
+    assert all(limit is not None and limit <= 0.2 for limit in limits)
+    assert store_timeout(None) is None
+
+
+@pytest.mark.parametrize("failure", [TimeoutError, _TimedOutError], ids=["this side gave up", "a second try met a lock"])
+async def test_a_mark_that_was_written_unanswered_is_cleared(failure: type[Exception]) -> None:
+    graph = _Graph("IDLE")
+    write = graph.update_nodes_if
+
+    async def written_unanswered(*args: Any) -> None:  # noqa: ANN401
+        await write(*args)
+        raise failure
+
+    graph.update_nodes_if = written_unanswered  # type: ignore[method-assign]
+    with pytest.raises(ConnectorBusyError):
+        await _request(graph, _Producer(), "IDLE")
+    assert graph.node is not None and graph.node["status"] is None
+
+
+@on_virtual_time
+async def test_a_graph_that_never_answers_ends_the_wait() -> None:
+    graph = _Graph("IDLE")
+
+    async def silent(*_: object) -> None:
+        await asyncio.Event().wait()
+
+    clear, graph.update_node_fields_if_match = graph.update_node_fields_if_match, silent  # type: ignore[method-assign]
+    unmarked = await asyncio.wait_for(connector_delete_request._unmark(graph, "c1", 1, logging.getLogger("t")), 60)
+    assert unmarked is None
+    graph.update_node_fields_if_match = clear  # type: ignore[method-assign]
+    graph.update_nodes_if = silent  # type: ignore[method-assign]
+    with pytest.raises(ConnectorBusyError):
+        await asyncio.wait_for(_request(graph, _Producer(), "IDLE"), 60)
+    assert graph.node == {"_key": "c1", "type": "RSS", "status": "IDLE"}
+
+
+async def test_a_request_cancelled_while_it_reads_whether_it_marked_still_clears_the_mark() -> None:
+    graph, reading = _Graph("IDLE"), asyncio.Event()
+    write, read = graph.update_nodes_if, graph.get_document
+
+    async def written_unanswered(*args: Any) -> None:  # noqa: ANN401
+        await write(*args)
+        raise _TimedOutError
+
+    async def slow_read(*args: Any, **kwargs: Any) -> dict | None:  # noqa: ANN401
+        reading.set()
+        for _ in range(20):
+            await asyncio.sleep(0)
+        return await read(*args, **kwargs)
+
+    graph.update_nodes_if, graph.get_document = written_unanswered, slow_read  # type: ignore[method-assign]
+    async with anyio.create_task_group() as group:
+        group.start_soon(_request, graph, _Producer(), "IDLE")
+        await reading.wait()
+        group.cancel_scope.cancel()
+    assert graph.node is not None and graph.node["status"] is None
+
+
+@pytest.mark.parametrize("rechecks", [True, False])
+async def test_a_mark_nobody_can_tell_of_is_not_a_delete_before_the_recheck(rechecks: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(connector_delete_request, "_CLEAR_RETRY_SECONDS", (0,))
+    graph, producer, settings = _Graph("IDLE"), _Producer(), InMemoryConfigService()
+
+    async def away(*_: object, **__: object) -> None:
+        raise ConnectionError("the store is away")
+
+    graph.update_nodes_if = graph.update_node_fields_if_match = away  # type: ignore[method-assign]
+    if rechecks:
+        with pytest.raises(ConnectorLeftMarkedError):
+            await _request(graph, producer, "IDLE", settings, _refuse)
+        assert producer.sent == []
+    else:
+        assert await _request(graph, producer, "IDLE", settings) is None
+        assert producer.sent == ["rss.delete"]

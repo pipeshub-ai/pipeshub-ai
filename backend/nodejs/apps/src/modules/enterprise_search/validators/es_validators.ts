@@ -2139,6 +2139,25 @@ export const finishRecordsSchema = z.object({
     .strict(),
 });
 
+/** `/internal/records/withdraw`: the redaction requests to take back, each as `/internal/records/redacted` answered it. */
+export const withdrawRecordsSchema = z.object({
+  body: z
+    .object({
+      requests: z
+        .array(
+          z
+            .object({
+              recordId: z.string().min(1).max(128),
+              request: z.string().min(1).max(64).nullable(),
+            })
+            .strict(),
+        )
+        .min(1)
+        .max(REDACT_RECORDS_MAX),
+    })
+    .strict(),
+});
+
 /** Citations read in one page of the deleted-record sweep. */
 export const CITED_RECORDS_MAX = 5000;
 
@@ -2158,12 +2177,16 @@ export const citedRecordsSchema = z.object({
 /** Requested records read in one page of the deleted-record sweep's pass over the unfinished redactions. */
 export const UNFINISHED_RECORDS_MAX = 1000;
 
-/** `/internal/records/unfinished`: a page of the records whose redaction is unfinished, after `after` (a record id). */
+/**
+ * `/internal/records/unfinished`: a page of the records whose redaction is unfinished, after `after` (a record id);
+ * with `finished`, of those whose redaction is finished.
+ */
 export const unfinishedRecordsSchema = z.object({
   body: z
     .object({
       after: z.string().min(1).max(128).nullable().optional(),
       limit: z.number().int().min(1).max(UNFINISHED_RECORDS_MAX).optional(),
+      finished: z.boolean().optional(),
     })
     .strict(),
 });

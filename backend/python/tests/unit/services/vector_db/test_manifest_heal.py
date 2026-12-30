@@ -419,6 +419,26 @@ class TestHeal:
         assert await _heal(registry) == ["records"]
         assert await _stored_model(registry) == M3
 
+    @pytest.mark.parametrize(
+        ("key", "value"),
+        [
+            ("acme", {"name": "globex"}),  # another collection's entry under this name
+            ("memory", {"name": "memory"}),  # a records entry under the memory collection's own name
+            ("memory", {"name": "memory", "collection_type": "a_later_type"}),
+        ],
+    )
+    @pytest.mark.parametrize("model", [None, LARGE])
+    async def test_an_entry_that_is_not_of_its_name_is_neither_healed_nor_dropped(self, key, value, model) -> None:
+        registry = await _registry([_point(i, M3) for i in range(100)])
+        config = registry.manifest_store.config_service
+        stored = asdict(ManagedCollection("records", "records", DIM, "single", model)) | value
+        path = f"/services/vectordb/collection_manifest/{key}"
+        await config.set_config(path, stored)
+
+        assert await _heal(registry) == ["records"]
+
+        assert await config.get_config(path, use_cache=False) == stored
+
     async def test_a_label_another_replica_restored_first_counts_as_healed(self, caplog) -> None:
         registry = await _registry([_point(i, M3) for i in range(100)])
         store = registry.manifest_store
@@ -763,7 +783,8 @@ class TestCommandEntry:
         monkeypatch.setattr("app.utils.llm.build_embeddings", built)
         configured = await manifest_repair.configured_embedder(config)
         assert (configured.model, configured.provider, configured.multimodal) == (expected, "openAICompatible", True)
-        assert built.await_args.args[1] is entry  # the default entry, as indexing and search pick it
+        # The default entry, as indexing and search pick it; a build may add fields of its own to it.
+        assert built.await_args.args[1]["configuration"] is entry["configuration"]
 
     async def test_with_no_saved_entry_it_is_the_built_in_model(self, monkeypatch) -> None:
         from app.services.vector_db import manifest_repair
@@ -775,6 +796,27 @@ class TestCommandEntry:
         configured = await manifest_repair.configured_embedder(config)
         assert (configured.model, configured.provider, configured.multimodal) == (M3, None, False)
         assert built.await_args.args[1] is None
+
+    async def test_the_embedder_is_the_one_start_up_reads_with_no_org_bound(self, monkeypatch) -> None:
+        # A build may keep the AI models per org, and refuse to read them with none bound, as the heal and the command run.
+        from app import edition_services
+        from app.services.vector_db import manifest_repair
+
+        entry = {"provider": "openAICompatible", "isDefault": True, "configuration": {"model": M3}}
+        monkeypatch.setattr(edition_services, "startup_embedding_configs", AsyncMock(return_value=[entry]))
+        built = AsyncMock(return_value=type("Client", (), {"model_name": M3})())
+        monkeypatch.setattr("app.utils.llm.build_embeddings", built)
+        config = MagicMock()
+        config.get_config = AsyncMock(side_effect=AssertionError("the org's own document is not read"))
+        assert (await manifest_repair.configured_embedder(config)).model == M3
+        assert built.await_args.args[1] is entry
+
+    async def test_settings_that_cannot_be_read_are_not_taken_for_none_saved(self, monkeypatch) -> None:
+        from app.services.vector_db import manifest_repair
+
+        monkeypatch.setattr("app.utils.llm.build_embeddings", AsyncMock(side_effect=AssertionError("nothing is built")))
+        with pytest.raises(RuntimeError, match="KV store unreachable"):
+            await manifest_repair.configured_embedder(_make_config_service(down=True))
 
 
 class TestRepairCommand:

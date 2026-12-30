@@ -296,6 +296,8 @@ export const buildUserQueryMessage = (
 ): Omit<IMessage, 'citations'> => ({
   messageType: 'user_query',
   content: storedQuestion(query, command),
+  // The row keeps the typed words alone: that there were others is kept beside them.
+  ...(carriesThreadText(query) ? { carriedThread: true as const } : {}),
   contentFormat: 'MARKDOWN',
   ...(appliedFilters ? { appliedFilters } : {}),
   modelInfo:
@@ -1058,7 +1060,7 @@ export const withViewerSources = async <C extends { messages?: unknown }>(
 
 /**
  * A conversation on its way to `viewer` in a turn's frame or a JSON answer, as a fetch shows it: each answer judged
- * for them (`redactConversationFor`), then the sources other people's messages name.
+ * for them (`redactConversationFor`), then the sources other people's messages name, and the title as it is shown.
  */
 export const conversationForViewer = async <C extends { messages?: unknown }>(
   appConfig: AppConfig,
@@ -1098,12 +1100,19 @@ export const conversationForViewer = async <C extends { messages?: unknown }>(
       ? (conversation.messages as object[])
       : undefined,
   );
-  return Array.isArray(sourced.messages)
-    ? {
-        ...sourced,
-        messages: viewWriters(sourced.messages as object[], viewer.userId),
-      }
-    : sourced;
+  return {
+    ...sourced,
+    ...('title' in sourced && {
+      title: conversationExtensions().views.displayTitle(
+        sourced.title as string | undefined,
+        conversation,
+        viewer.userId,
+      ),
+    }),
+    ...(Array.isArray(sourced.messages) && {
+      messages: viewWriters(sourced.messages as object[], viewer.userId),
+    }),
+  };
 };
 
 /** Who a turn's response frames are for: the run's requester, else the owner of a single-user chat. */
@@ -2206,6 +2215,23 @@ export const viewerAccess = (
   };
 };
 
+/** `view`, a session's fields for `userId`, with the title that person is shown for `conversation`. */
+export const withDisplayTitle = <T extends object>(
+  view: T,
+  conversation: object,
+  userId: string,
+): T =>
+  'title' in view
+    ? {
+        ...view,
+        title: conversationExtensions().views.displayTitle(
+          view.title as string | undefined,
+          conversation,
+          userId,
+        ),
+      }
+    : view;
+
 /** With `access` the role comes from the guard's policy, so a write recipient or team member is not reported as `read`. */
 export const addComputedFields = <
   T extends {
@@ -2227,14 +2253,7 @@ export const addComputedFields = <
     userId,
   );
   return {
-    ...cleaned,
-    ...('title' in cleaned && {
-      title: conversationExtensions().views.displayTitle(
-        cleaned.title as string | undefined,
-        conversation,
-        userId,
-      ),
-    }),
+    ...withDisplayTitle(cleaned, conversation, userId),
     ...viewerAccess(conversation, userId),
     ...(access && { accessLevel: access.accessLevel, access }),
   };
@@ -3346,7 +3365,9 @@ export const addErrorToConversation = (
 };
 
 /** How often an open AI stream refreshes its run's activity, well inside the window after which a run counts as crashed. */
-export const RUN_HEARTBEAT_MS = 60 * 1000;
+const RUN_HEARTBEAT_MS = 15 * 1000;
+/** How long a heartbeat may stay unanswered before the next one is sent beside it: a hung write must not silence a live run. */
+const RUN_HEARTBEAT_WAIT_MS = 60 * 1000;
 
 import type { RunReservation } from '../../../libs/repositories/conversation';
 import {
@@ -3395,7 +3416,7 @@ export const releaseRun = async (
  * the reservation's `runId` where there is one so a superseded run's beats
  * cannot touch the thread. Does nothing for a run that holds a lease: the
  * lease has its own heartbeat, and a second one would rewrite the session
- * document every minute for nothing.
+ * document for nothing.
  */
 export const keepRunAlive = (
   stream: { once(event: 'close', listener: () => void): unknown },
@@ -3421,7 +3442,16 @@ const startHeartbeat = (
   lease?: LeaseHandle,
 ): (() => void) => {
   if (lease) return () => undefined;
+  let unansweredSince: number | undefined;
   const timer = setInterval(() => {
+    const now = Date.now();
+    // A slow store gets no pile of heartbeats.
+    if (
+      unansweredSince !== undefined &&
+      now - unansweredSince < RUN_HEARTBEAT_WAIT_MS
+    )
+      return;
+    unansweredSince = now;
     void (async () => {
       try {
         await getConversationRepository().touchRun(String(sessionId), runId);
@@ -3430,6 +3460,9 @@ const startHeartbeat = (
           sessionId: String(sessionId),
           error: error instanceof Error ? error.message : String(error),
         });
+      } finally {
+        // One that took over a minute leaves the wait of the one sent after it.
+        if (unansweredSince === now) unansweredSince = undefined;
       }
     })();
   }, RUN_HEARTBEAT_MS);

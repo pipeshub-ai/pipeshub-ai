@@ -101,3 +101,14 @@ def parse_json(values: dict) -> str:
     import json
 
     return json.dumps(values, sort_keys=True)
+
+
+def test_a_custom_source_writes_them_already_and_no_other_connector_does() -> None:
+    """The one exception to the switch: the previous release refuses a custom source's record with or without the
+    field (its schema does not know the connector), so writing it adds no way for a rollback to fail."""
+    record = Record.from_arango_base_record(_base_doc(connectorName="CUSTOM SOURCE"))
+    record.source_attributes = VALUES
+    assert entities.SOURCE_ATTRIBUTES_WRITE is False
+    assert parse_source_attributes(record.to_arango_base_record()["sourceAttributes"]) == VALUES
+    record.source_attributes = {}
+    assert record.to_arango_base_record()["sourceAttributes"] is None

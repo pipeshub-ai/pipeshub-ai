@@ -139,9 +139,13 @@ def oracle(r: dict) -> dict:
         # The first turn's Deny holds for the conversation: Node declines the regenerated turn's call itself
         # (ADR-GRANT-01 D9), so nothing is written in either turn.
         outcome, effects = "denied:interaction_denied", 0
+    elif r["decision"] == "expire":
+        # A chat run goes on without the call once its approval expires (ADR-RUN-06 D6, APPROVAL-DEADLINE). A firing
+        # keeps its schedule's deadline while it waits (AP-1), so it ends there.
+        outcome, effects = f"expired:{'answered' if r['trigger'] == 'interactive' else 'approval_expired'}", 0
     else:
         outcome, effects = {"allow_once": ("approved:written", 1), "allow_conversation": ("approved:written+grant", 1),
-                            "deny": ("denied:user", 0), "expire": ("expired:approval_expired", 0)}[r["decision"]]
+                            "deny": ("denied:user", 0)}[r["decision"]]
     # CTL-6: an engine agent's turn runs on the loop, which may hand off to its engine through code_task.
     executor = "legacy" if route != "durable" else (f"loop+code_task:{r['engine']}" if r["engine"] != "none" else "loop")
     return {"route": route, "reason": reason, "executor": executor, "card": prompt_expected(r), "outcome": outcome,

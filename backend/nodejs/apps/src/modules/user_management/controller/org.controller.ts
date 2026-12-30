@@ -166,7 +166,10 @@ export class OrgController {
     protected inbox: InboxEraser | null = null,
     @inject(ORG_QUERY_SERVICE_ERASER)
     @optional()
-    protected queryService: OrgQueryServiceEraser | null = null,
+    protected queryService: Pick<
+      OrgQueryServiceEraser,
+      'eraseOrg'
+    > | null = null,
     @inject(PRINCIPAL_DELETION)
     @optional()
     protected principalDeletion: Pick<

@@ -8,6 +8,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { expect } from 'chai';
+import axios from 'axios';
+import sinon from 'sinon';
 import type { Request, Response } from 'express';
 import { COMMAND_LOCAL, commandExpandedEvent, type RunCommand, workerCommand } from '../../../src/modules/agent-harness/domain/commands';
 import { rootRunDocument, type AdmitRunCommand } from '../../../src/modules/agent-harness/domain/admission';
@@ -22,6 +24,7 @@ import { chatTurnInput } from '../../../src/modules/agent-harness/transport/chat
 import {
   argsText,
   expandChatCommand,
+  expandViaSkillsService,
   parseTypedCommand,
   type Expansion,
 } from '../../../src/modules/enterprise_search/utils/chat-command';
@@ -168,6 +171,18 @@ describe('SLASH1: commands on the chat routes', () => {
         code: 'command_argument_missing',
         names: ['incident'],
       });
+    });
+
+    it('a command an agent saved is refused with the status and code the API text names', async () => {
+      const detail = { code: 'command_saved_by_agent', message: 'Type this as a message instead.', names: [] };
+      const post = sinon.stub(axios, 'post').resolves({ status: 422, data: { detail } });
+      try {
+        const answer = await expandViaSkillsService({ aiBackend: 'http://ai' })({ headers: {} } as unknown as Request, 'triage', '');
+        const out = await run({ query: '/triage' }, answer);
+        expect(out.error).to.include({ statusCode: 400, code: 'HTTP_COMMAND_SAVED_BY_AGENT', message: detail.message });
+      } finally {
+        post.restore();
+      }
     });
 
     it('half an emoji in the arguments reaches the expansion as the replacement character', async () => {

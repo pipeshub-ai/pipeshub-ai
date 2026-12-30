@@ -69,7 +69,7 @@ catches a stack where Microsoft's names do not lead to the simulator.
 ## In CI
 
 `.github/workflows/integration-tests.yml` runs the suite on shard `connectors-3` (and on a dispatch of
-`sharepoint_sim`). The SharePoint simulator has its own pin, `CONNSIM_SHAREPOINT_REF` (connectors-simulator's
+`sharepoint_sim`). The SharePoint simulator shares its pin with the Zendesk and Azure ones, `CONNSIM_SUITES_REF` (connectors-simulator's
 main), and image, `SHAREPOINT_SIM_IMAGE`: the other simulators' `CONNSIM_REF` is still a branch that is not on
 that main. The "Use the SharePoint
 simulator" step builds that image, makes the TLS material, loads `sharepoint_sim.env`, and sets

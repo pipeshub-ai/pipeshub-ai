@@ -3,9 +3,11 @@ be read or stored answers as unknown, never as absent."""
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -28,7 +30,9 @@ from app.modules.attributes.definition import (
 from app.modules.attributes.values_pass import chunk_is_current
 from app.services.graph_db import attr_rev
 from app.sources.client.graphql.response import GraphQLResponse
+from tests.support.deferred_cancels import cancel_and_wait, deferred_cancels
 from tests.support.in_memory_config import InMemoryConfigService
+from tests.support.log_capture import failure_line
 from tests.unit.connectors.sources.linear.test_linear_connector_behaviour import (
     CONNECTOR_ID,
     NOW,
@@ -158,6 +162,7 @@ async def _sync(connector: Any, *, teams: tuple[str, ...] = ("team-1",)) -> list
     """The label and issue steps of a run."""
     connector._label_groups_reread, connector._label_values_missing = False, False
     connector._teams_listed_whole, connector._listing_run, connector._read_everything = set(), None, True
+    await connector._read_label_scope_generation()
     await connector._load_label_groups(sorted(teams))
     _, failed = await connector._sync_issues_for_teams([(_team_rg(t), []) for t in teams])
     await connector._record_label_group_coverage(set(teams))
@@ -184,6 +189,13 @@ def _coverage_down(connector: Any) -> Callable[[], None]:  # noqa: ANN401
 
     config.compare_and_set_config = refuse
     return lambda: setattr(config, "compare_and_set_config", save)
+
+
+def _unconfirmed(stored: dict[str, AttributeDefinition], before: dict[str, AttributeDefinition]) -> bool:
+    """The groups stored before, each kept with its options and chunk, every one restricted."""
+    return (bool(before) and {k: (d.enum_values, d.values_chunk, d.status) for k, d in stored.items()}
+            == {k: (d.enum_values, d.values_chunk, d.status) for k, d in before.items()}
+            and all(d.visibility is Visibility.RESTRICTED and d.fails_closed for d in stored.values()))
 
 
 async def _checkpoint(connector: Any) -> int | None:  # noqa: ANN401
@@ -261,14 +273,14 @@ async def test_labels_that_cannot_be_read_leave_values_unknown_until_a_later_syn
 
 
 @pytest.mark.usefixtures("claims_on")
-async def test_an_outage_keeps_the_catalog_and_the_coverage() -> None:
+async def test_an_outage_keeps_the_catalog_and_the_coverage_with_every_group_restricted() -> None:
     linear = _Linear(_workspace(), a=["s1"])
     connector, _ = _world(linear)
     await _sync(connector)
     definitions, coverage = await _definitions(connector), await _coverage(connector)
     linear.failing = True
     await _sync(connector)
-    assert await _definitions(connector) == definitions and await _coverage(connector) == coverage
+    assert _unconfirmed(await _definitions(connector), definitions) and await _coverage(connector) == coverage
 
 
 @pytest.mark.usefixtures("claims_on")
@@ -919,3 +931,204 @@ async def test_a_reindex_linear_refuses_stores_what_it_has_and_reports_the_refus
         await connector.reindex_records([_ticket(i, source_updated_at=1) for i in "abc"])
     assert [r.external_record_id for r, _ in processor.on_new_records.await_args.args[0]] == ["a"]
     processor.reindex_existing_records.assert_not_awaited()
+
+
+# ---------------------------------------------------------------- visibility a run could not confirm
+
+# Linear may move a group to one team or delete it since the last read, and that change moves no issue: a run that did
+# not register the groups must not keep serving the values issues already hold under the visibility stored before.
+
+@pytest.mark.parametrize("failure", ["refused", "auth", "store_down"])
+async def test_a_label_read_that_fails_serves_no_group_under_its_old_visibility(failure: str) -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, _ = _world(linear)
+    await _sync(connector)
+    before = await _definitions(connector)
+    assert any(d.visibility is Visibility.RECORD for d in before.values())
+    if failure == "refused":
+        linear.failing = True
+    elif failure == "auth":
+        linear.label_error = LinearAuthError("no")
+    else:
+        kit = connector._label_group_kit()
+        connector._label_group_kit = MagicMock(return_value=MagicMock(
+            definitions=kit.definitions, register=AsyncMock(side_effect=ConnectionError("store down")),
+            scope_generation=kit.scope_generation, restrict_stored=kit.restrict_stored))
+    await _sync(connector)
+    assert connector._group_of_label is None
+    assert _unconfirmed(await _definitions(connector), before)
+
+
+async def test_the_next_label_read_gives_each_group_its_visibility_again() -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, _ = _world(linear)
+    await _sync(connector)
+    stored = await _definitions(connector)
+    before = {k: d.visibility for k, d in stored.items()}
+    linear.failing = True
+    await _sync(connector)
+    assert _unconfirmed(await _definitions(connector), stored)
+    linear.failing = False
+    await _sync(connector)
+    assert {k: d.visibility for k, d in (await _definitions(connector)).items()} == before
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_re_read_that_fails_keeps_what_this_run_registered() -> None:
+    # The first read of the run confirmed every group's visibility; closing them all would hide them for the rest of it.
+    linear = _Linear(_workspace(), a=["s3"])
+    connector, _ = _world(linear)
+    await connector._load_label_groups(["team-1"])
+    await connector._read_label_scope_generation()  # a restriction would land: only the re-read rule stops it
+    before = await _definitions(connector)
+    linear.labels = [*_workspace(), _label("s3", "S3", parent="g-sev")]
+    linear.failing = True
+    connector._label_groups_reread = False
+    await connector._sync_issues_for_teams([(_team_rg(), [])])
+    assert linear.label_reads == 2
+    assert await _definitions(connector) == before
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_group_deleted_while_the_groups_cannot_be_closed_is_restricted(monkeypatch: pytest.MonkeyPatch) -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, _ = _world(linear)
+    await _sync(connector)
+    assert (await _definitions(connector))[AREA].visibility is Visibility.RECORD
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", False)
+    _coverage_down(connector)
+    linear.labels = [x for x in _workspace() if x["id"] not in ("g-area", "web")]
+    await _sync(connector)
+    assert (await _definitions(connector))[AREA].visibility is Visibility.RESTRICTED
+
+
+def _stops_before_the_labels(connector: Any, error: Exception) -> None:  # noqa: ANN401
+    connector.data_source = MagicMock()
+    connector.drop_authenticator_link_if_listed = AsyncMock(side_effect=error)
+    connector.notify = AsyncMock()
+
+
+async def test_a_run_that_stops_before_the_labels_restricts_every_stored_group() -> None:
+    connector, _ = _world(_Linear(_workspace(), a=["s1"]))
+    await _sync(connector)
+    before = await _definitions(connector)
+    _stops_before_the_labels(connector, RuntimeError("users down"))
+    with pytest.raises(RuntimeError, match="users down"):
+        await connector.run_sync()
+    assert _unconfirmed(await _definitions(connector), before)
+
+
+async def test_a_restrict_that_fails_is_logged_and_the_run_keeps_its_own_error(caplog: pytest.LogCaptureFixture) -> None:
+    connector, _ = _world(_Linear(_workspace(), a=["s1"]))
+    connector.logger = logging.getLogger("test.linear.restrict")
+    _stops_before_the_labels(connector, RuntimeError("users down"))
+    connector._label_group_kit = MagicMock(return_value=MagicMock(
+        scope_generation=AsyncMock(return_value=""), restrict_stored=AsyncMock(side_effect=ConnectionError("store down"))))
+    with caplog.at_level(logging.DEBUG, logger="test.linear.restrict"), pytest.raises(RuntimeError, match="users down"):
+        await connector.run_sync()
+    failure_line(caplog.records, "linear.label_groups.restrict_failed", "unavailable", logging.WARNING, "store down")
+
+
+# A stop cancels the run: CancelledError passes every ``except Exception``, so only run_sync's finally can restrict.
+
+@pytest.mark.parametrize("at", ["labels", "register"])
+async def test_a_run_cancelled_inside_the_label_pass_restricts_every_stored_group(at: str) -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, _ = _world(linear)
+    await _sync(connector)
+    before = await _definitions(connector)
+    if at == "labels":
+        linear.label_error = asyncio.CancelledError()  # type: ignore[assignment]
+    else:
+        kit = connector._label_group_kit()
+        connector._label_group_kit = MagicMock(return_value=MagicMock(
+            definitions=kit.definitions, register=AsyncMock(side_effect=asyncio.CancelledError()),
+            scope_generation=kit.scope_generation, restrict_stored=kit.restrict_stored))
+
+    async def cancelled_inside_the_pass() -> None:
+        await connector._load_label_groups(["team-1"])
+
+    _stops_before_the_labels(connector, RuntimeError("unused"))
+    connector.drop_authenticator_link_if_listed = cancelled_inside_the_pass
+    with pytest.raises(asyncio.CancelledError):
+        await connector.run_sync()
+    assert _unconfirmed(await _definitions(connector), before)
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_re_read_cancelled_keeps_what_this_run_registered() -> None:
+    linear = _Linear(_workspace(), a=["s3"])
+    connector, _ = _world(linear)
+    await connector._load_label_groups(["team-1"])
+    before = await _definitions(connector)
+
+    async def cancelled_in_a_re_read() -> None:
+        await connector._load_label_groups(["team-1"])
+        linear.label_error = asyncio.CancelledError()  # type: ignore[assignment]
+        connector._label_groups_reread = True
+        await connector._load_label_groups(["team-1"])
+
+    _stops_before_the_labels(connector, RuntimeError("unused"))
+    connector.drop_authenticator_link_if_listed = cancelled_in_a_re_read
+    with pytest.raises(asyncio.CancelledError):
+        await connector.run_sync()
+    assert await _definitions(connector) == before
+
+
+async def test_repeated_cancels_during_the_finally_restrict_wait_for_it() -> None:
+    connector, _ = _world(_Linear(_workspace(), a=["s1"]))
+    await _sync(connector)
+    before = await _definitions(connector)
+    kit = connector._label_group_kit()
+    entered, release, restricted = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def gated(*args: object, **kwargs: object) -> int:
+        entered.set()
+        await release.wait()
+        opened = await kit.restrict_stored(*args, **kwargs)
+        restricted.set()
+        return opened
+
+    connector._label_group_kit = MagicMock(return_value=MagicMock(scope_generation=kit.scope_generation,
+                                                                  restrict_stored=gated))
+    _stops_before_the_labels(connector, asyncio.CancelledError())
+    run = asyncio.ensure_future(connector.run_sync())
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    with deferred_cancels() as deferred:
+        for _ in range(3):
+            await cancel_and_wait(run, deferred)
+    # The runner releases the lease once run_sync ends: until the restriction ended, the run must not have.
+    assert not run.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(run, timeout=5)
+    assert restricted.is_set()
+    assert _unconfirmed(await _definitions(connector), before)
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_narrowing_save_whose_collect_fails_is_still_the_runs_own_to_restrict() -> None:
+    # Severity is made team-only and Area deleted: the narrowing save closes Severity alone, and its collect fails
+    # after the swap. The restriction must be made over that generation, or Area stays open.
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, _ = _world(linear)
+    await _sync(connector)
+    assert (await _definitions(connector))[AREA].visibility is Visibility.RECORD
+    linear.labels = [*(x for x in _workspace() if x["id"] not in ("g-area", "web")),
+                     _label("s9", "Secret", parent="g-sev", team="team-1")]
+    real = GenerationalCatalogStore.collect
+    failed = False
+
+    async def fails_once(store: GenerationalCatalogStore, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        nonlocal failed
+        if not failed:
+            failed = True
+            raise ConnectionError("collect down")
+        return await real(store, *args, **kwargs)
+
+    with patch.object(GenerationalCatalogStore, "collect", fails_once):
+        await _sync(connector)
+    assert failed
+    stored = await _definitions(connector)
+    assert stored[SEVERITY].visibility is Visibility.RESTRICTED
+    assert stored[AREA].visibility is Visibility.RESTRICTED

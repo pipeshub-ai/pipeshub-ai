@@ -65,6 +65,7 @@ if TYPE_CHECKING:
     from app.utils.image_admission import ImageAdmission
 
 __all__ = [
+    "PREFETCHED_CONTEXT",
     "PrefetchResult",
     "filter_notice_constraint",
     "prefetch_retrieval",
@@ -454,6 +455,10 @@ def _room_for_records(
         more_passages_list(omitted, records, focused_reads=focused_reads)
     )
     return max(search_max_chars() - len(suffix), 0)
+
+
+# How the goal's note with an upfront search's passages starts; their records are in the tool state.
+PREFETCHED_CONTEXT = "Relevant internal knowledge base context retrieved for this query "
 
 
 def filter_notice_constraint(notice: str) -> str:

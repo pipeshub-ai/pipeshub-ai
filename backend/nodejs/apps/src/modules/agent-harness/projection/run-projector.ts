@@ -571,9 +571,9 @@ export class RunProjector {
 
   private forAudience(frame: AguiFrame): AguiFrame | null {
     const audience = this.context.audience;
-    if (audience === 'owner')
-      return this.context.owner?.()?.frame(frame) ?? frame;
-    const shown = frameFor(audience, frame, {
+    const own = this.context.owner?.()?.frame(frame) ?? frame;
+    if (audience === 'owner') return own;
+    const shown = frameFor(audience, own, {
       checkedCitations: () =>
         this.context.citations?.() ?? CitationAccess.denyRecords(),
       checkedArtifacts: () =>

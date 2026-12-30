@@ -56,7 +56,12 @@ from harness_core.budget.errors import BudgetRefused, BudgetUnavailable
 from harness_core.budget.run_budget import RunBudget, budget_scope
 from harness_core.context.compiler import compacted_history, compile_context
 from harness_core.context.labels import labels_json, range_labels
-from harness_core.context.ladder import Reduction, forced_compaction, plan_reduction
+from harness_core.context.ladder import (
+    Reduction,
+    forced_compaction,
+    plan_reduction,
+    sized_from,
+)
 from harness_core.context.notes import (
     INVALID_NOTE,
     NOTES_SLOT,
@@ -372,6 +377,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 
     from harness_core.clock import Clock
+    from harness_core.context.ladder import Measurement
     from harness_core.context.ports import CompactionSummary
     from harness_core.context.types import CompiledContext, ResolvedNote
     from harness_core.contracts.generated.enums import ToolErrorCode
@@ -415,6 +421,7 @@ if TYPE_CHECKING:
         PreRunGate,
         PreRunStep,
         RenderedInput,
+        RequestObserver,
         ResponseReview,
         RunEndingOutcome,
         RunPresenter,
@@ -722,6 +729,8 @@ class DurableKernel:
     mcp_pins: Callable[[], Mapping[str, Mapping[str, str]]] | None = None
     presenter: RunPresenter | None = None
     shaper: TurnShaper | None = None
+    # Sees each request as it is sent, on either path (memory's echo filter reads what the request holds).
+    request_observer: RequestObserver | None = None
     review: ResponseReview | None = None
     # What the run's verify gate (G-05) may look at; ``None``: every check that needs a port fails closed.
     verify: VerifyPorts | None = None
@@ -930,6 +939,8 @@ class _ClaimedRun:
         self._model_attempt = 0
         # The answer text streamed by the model call in flight: what a Stop keeps (UX3).
         self._streamed: list[str] = []
+        # The answer of a Complete Node refused: a stop that landed after the last check keeps it (SL-05).
+        self._refused_answer: str | None = None
         # The per-result cap the last compiled request was cut to (P4.9: what a too-large refusal halves).
         self._result_cap: int | None = None
         # The tokens of the message whose calls are running.
@@ -2120,11 +2131,12 @@ class _ClaimedRun:
             return bands
         return replace(bands, result_footers={**bands.result_footers, **journaled})
 
-    async def _shaped_history(self) -> tuple[list[Message], int | None]:
-        """The transcript the shaper starts from; with a journaled compaction (``/compact``), the history it left."""
+    async def _shaped_history(self, *, resolve: bool = True) -> tuple[list[Message], int | None]:
+        """The transcript the shaper starts from; with a journaled compaction (``/compact``), the history it left.
+        ``resolve`` off: notes as their references, with no call to the resolver."""
         if not self.session.compactions:
-            return await self.renderer.render_for(self.session, self.claim.run_id)
-        items, compactions, _ = await journal_context(self.renderer, self.session, self.claim.run_id)
+            return await self.renderer.render_for(self.session, self.claim.run_id, resolve=resolve)
+        items, compactions, _ = await journal_context(self.renderer, self.session, self.claim.run_id, resolve=resolve)
         return compacted_history(items, compactions)
 
     async def _user_compact(self, ctx: ContextCompiler | None) -> None:
@@ -2169,10 +2181,13 @@ class _ClaimedRun:
         outcome = "unsupported" if ctx is None else "nothing_to_compact" if reduction is None else "failed"
         _ = await self._commit("context", recorded(CompactReport(outcome, before, before)))
 
-    async def _reduce(self, ctx: ContextCompiler, *, compact_only: bool = False) -> None:
-        """One rung of the ladder when the provider's last count asks for it, journaled
-        before the request that uses it (REPORT 6.3); ``compact_only``: never the clearing rung."""
-        items, compactions, cleared = await journal_context(self.renderer, self.session, self.claim.run_id)
+    async def _planned_reduction(
+        self, ctx: ContextCompiler, *, compact_only: bool = False, resolve: bool = True
+    ) -> tuple[Reduction | None, JournalContext, Measurement | None]:
+        """The rung of the ladder the provider's last count asks for, with the journal it was planned from;
+        ``compact_only``: never the clearing rung. ``resolve`` off: notes as their references."""
+        rendered = await journal_context(self.renderer, self.session, self.claim.run_id, resolve=resolve)
+        items, compactions, cleared = rendered
         measurement = latest_measurement(self.session)
         reduction = plan_reduction(
             items,
@@ -2182,6 +2197,14 @@ class _ClaimedRun:
             cleared=cleared,
             reduced_at_seq=self.session.reduced_at_seq,
             policy=replace(ctx.policy, clear_above=ctx.policy.compact_above) if compact_only else ctx.policy,
+        )
+        return reduction, rendered, measurement
+
+    async def _reduce(self, ctx: ContextCompiler, *, compact_only: bool = False) -> None:
+        """One rung of the ladder when the provider's last count asks for it, journaled
+        before the request that uses it (REPORT 6.3); ``compact_only``: never the clearing rung."""
+        reduction, (items, compactions, cleared), measurement = await self._planned_reduction(
+            ctx, compact_only=compact_only
         )
         if reduction is None or measurement is None:
             return
@@ -2413,9 +2436,10 @@ class _ClaimedRun:
     async def _run_pre_run(self, missing: list[PreRunStep]) -> None:
         slots: dict[str, JsonValue] = {}
         noted = [ref for entry in self.session.entries if entry.note is not None for ref in entry.note.refs]
+        held = await self._held_history() if any(isinstance(s, NoteAwarePreRunStep) for s in missing) else None
         for step in missing:
             slots[PRE_RUN_SLOT_PREFIX + step.key] = await (
-                step.run_after_notes(self.claim.input_text, noted)
+                step.run_after_notes(self.claim.input_text, noted, held)
                 if isinstance(step, NoteAwarePreRunStep)
                 else step.run(self.claim.input_text)
             )
@@ -2425,7 +2449,55 @@ class _ClaimedRun:
         self.log.info("run.pre_run", steps=sorted(step.key for step in missing))
         await afailpoint("worker.prerun.after_commit")
 
+    async def _held_history(self) -> list[Message] | None:
+        """The history this run's first request starts from, for a note-aware step to leave out what it already holds;
+        None when it is not known (the step then leaves out no history; the run's own input is still held). Notes stay
+        unresolved: their passages are the steps' ``noted_refs``, and resolving them here would cost a call to the
+        resolver before every run."""
+        # shortcut: the first request's planned auto-compaction is applied here, but a summary that fails or is refused
+        # keeps those turns (one run serves them again: serve when unsure), and neither the forced compaction after a
+        # too-large refusal nor a reduction before a later request of this run is (the slot is journaled once;
+        # `recall_memories` reads each request). Plan them here too if measurement shows they matter.
+        # shortcut: in-request shaping after this can summarise or evict a turn counted as held; `recall_memories` gives
+        # it back; move the packet's filter to the first request if measurement shows it.
+        if self.claim.compact is not None and USER_COMPACT_SLOT not in self.run.slots:
+            # The person's /compact runs after pre-run and before the first request: what this history holds is not
+            # what that request will, so no history is counted as held.
+            return None
+        try:
+            # The reducer the first request runs before it is sent: the compiler's full ladder, else the shaped
+            # loop's auto-compaction (`_compiled_call`, `_shaped_sample`). No model call: only the plan.
+            ctx = self._reducer()
+            if ctx is not None:
+                reduction, (items, compactions, _), _ = await self._planned_reduction(
+                    ctx, compact_only=self.k.context is None, resolve=False
+                )
+                if reduction is not None and reduction.kind == "compact":
+                    # shortcut: a shown note's size is its resolved text, which the journal does not hold, so where one
+                    # sits in the tail the ladder sizes, the span the first request journals is unknown here: no history
+                    # filter, the run's own input is still held (one run may be given a turn it holds; `recall_memories`
+                    # reads each request).
+                    # Under the compiler with a packet this is the usual case; upgrade when a later PR journals the
+                    # note's size, which both plans then read.
+                    sized = sized_from(items, policy=ctx.policy, window_tokens=ctx.window_tokens)
+                    notes = 0 if sized is None else sum(1 for i in items if i.note is not None and i.first_seq >= sized)
+                    if notes:
+                        self.log.info("run.pre_run_history_unresolved", notes=notes)
+                        return None
+                    # The turns the span covers leave the request; the empty summary adds nothing `Held` counts.
+                    return compacted_history(items, (*compactions, Compaction(reduction.span, "")))[0]
+            messages, _ = await self._shaped_history(resolve=False)
+        except Exception as exc:
+            self.log.warning("run.pre_run_history_unavailable", errorType=type(exc).__name__)
+            return None
+        return messages
+
     async def _sample(self, call: ModelCall) -> SampledTurn:
+        if self.k.request_observer is not None:
+            try:
+                self.k.request_observer(call)
+            except Exception as exc:  # an observer's fault never fails the run
+                self.log.warning("model.request_observer_failed", errorType=type(exc).__name__)
         if self._policy is not None:
             return await self._sample_routed(call, self._policy)
         waited = 0
@@ -3697,7 +3769,9 @@ class _ClaimedRun:
                     return False
             await self._after_committed(landed=False)
             raise
-        except BaseException:
+        except BaseException as exc:
+            if isinstance(exc, CommitRejected):
+                self._refused_answer = answer
             await self._after_committed(landed=False)
             raise
         await self._after_committed(landed=True)
@@ -4805,7 +4879,8 @@ class _ClaimedRun:
             await self._sync()
             if self.run.cancel_requested:
                 self.log.info("run.cancel", reason="cancel_requested", during="commit")
-                return await self._terminate(Cancelled(), "cancelled", "stopped")
+                # The answer a refused Complete carried is the stopped reply's, as a mid-call stop keeps its text.
+                return await self._terminate(Cancelled(), "cancelled", "stopped", answer=self._refused_answer)
         return None
 
     async def _fail_safely(self, error_type: str, message: str) -> Disposition:

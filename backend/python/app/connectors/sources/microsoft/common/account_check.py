@@ -244,7 +244,7 @@ async def _save(sync_point: SyncPoint, log: Logger, before: dict, after: dict) -
     if all((before.get(k) or empty.get(k, "")) == (v or empty.get(k, "")) for k, v in after.items()):
         return True
     try:
-        await sync_point.update_sync_point(ACCOUNT_CHECK_KEY, after)
+        await sync_point.update_sync_point(ACCOUNT_CHECK_KEY, {**after, "keepOnFullSync": True})
     except Exception as e:
         log.warning(f"Could not save the unconfirmed-account count: {e}")
         return False
@@ -367,7 +367,7 @@ class GroupMemberGrace:
         if state == self.saved:
             return True
         try:
-            await self.sync_point.update_sync_point(GROUP_CHECK_KEY, state)
+            await self.sync_point.update_sync_point(GROUP_CHECK_KEY, {**state, "keepOnFullSync": True})
         except Exception as e:
             self.connector.logger.warning(f"Could not save the unread-group-member count: {e}")
             return False

@@ -35,6 +35,7 @@ def _connector(mixin: type, *, gated: bool) -> object:
     connector._load_limited_pending = AsyncMock(return_value={})
     connector._save_limited_pending = AsyncMock()
     connector._upgrade_drives = set()
+    connector._checks_to_list = {}
     connector.drive_data_source = MagicMock()
     connector.drive_delta_sync_point = MagicMock()
     return connector

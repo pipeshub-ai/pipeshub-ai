@@ -4,6 +4,7 @@
  * replaces this one file. Also the list context its list guard sets, for handler tests that call a list route directly, and
  * how a chat is shared with a person on PostgreSQL, for suites that write the row themselves.
  */
+import type { PgStack } from '../stores/pg-store-harness';
 import type { ConversationRequestContext } from '../../src/modules/enterprise_search/services/conversation/http/conversation-context';
 import { getOrgEraseRepository, setOrgEraseRepository, type OrgEraseRepository } from '../../src/libs/repositories/org-erase';
 import { newObjectId } from '../../src/libs/repositories/ids';
@@ -38,3 +39,10 @@ export const shareRowPut = (orgId: string, sessionId: string, userId: string, le
   [orgId, sessionId, userId, level, newObjectId()],
 ];
 export const SHARE_ROW_TABLE = 'conversation.chat_session_members';
+
+/** Where this build keeps repositories of its own, each choosing its store as those under src/libs/repositories do. */
+export const EDITION_REPOSITORY_ROOTS: string[] = [];
+
+/** Gives the person every right this build has besides the role, so that a refusal comes from the role. There are none here. */
+export const editionGiveEveryRight: (stack: PgStack | undefined, orgId: string, userId: string) => Promise<void> =
+  async () => undefined;

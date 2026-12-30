@@ -113,7 +113,7 @@ from app.services.vector_db.sparse_embeddings import (
     get_default_sparse_embedder,
 )
 from app.services.vector_db.storage_layout import new_collection_config
-from app.utils.aimodels import INDEXING_SDK_RETRIES, embedding_config_hash
+from app.utils.aimodels import INDEXING_SDK_RETRIES, embedding_client_key
 from app.utils.embedding_model_name import same_embedding_model
 from app.utils.embedding_server_client import EmbeddingServerEmbeddings
 from app.utils.error_class import error_text, log_failure
@@ -400,7 +400,7 @@ class EntityVectorStore:
         # made under until every index exists. Recorded before the collection exists, so every create for it, from
         # whichever ensure (the creator's, a bare one that started first, an init retry), carries it.
         self._pending_placement: dict[str, tuple[int, dict[str, Any]]] = {}
-        # ``embedding_config_hash`` of the config the model was built from.
+        # ``embedding_client_key`` of the config the model was built from.
         self._config_hash: str | None = None
         self._config_read_at: float | None = None
         self._query_vector_cache: OrderedDict[str, tuple[list[float], Any]] = OrderedDict()
@@ -520,7 +520,7 @@ class EntityVectorStore:
         self._ready_collections.clear()
 
     async def _read_embedding_config(self) -> tuple[str, list[dict[str, Any]] | None] | None:
-        """The configured embedding models and their ``embedding_config_hash``,
+        """The configured embedding models and their ``embedding_client_key``,
         or None when the config cannot be read."""
         now = time.monotonic()
         fresh = self._config_read_at is None or now - self._config_read_at >= _CONFIG_RECHECK_SECONDS
@@ -531,7 +531,7 @@ class EntityVectorStore:
         except Exception as exc:
             self.logger.warning("Could not read the embedding model config: %s", error_text(exc))
             return None
-        return embedding_config_hash(embedding_configs), embedding_configs
+        return embedding_client_key(embedding_configs), embedding_configs
 
     async def _load_embedding_configs(self, *, use_cache: bool) -> list[dict[str, Any]] | None:
         """The configured embedding models; raises when they cannot be read.
@@ -1172,7 +1172,7 @@ class EntityVectorStore:
         )
 
     async def embedding_config_version(self) -> str | None:
-        """``embedding_config_hash`` of the configured models, None when the
+        """``embedding_client_key`` of the configured models, None when the
         config cannot be read. A cache read; initialises nothing."""
         read = await self._read_embedding_config()
         return read[0] if read else None
@@ -1671,9 +1671,9 @@ class EntityVectorStore:
             )
 
     async def _stored_config_hash(self) -> str:
-        """``embedding_config_hash`` of the config in the key-value store, not
+        """``embedding_client_key`` of the config in the key-value store, not
         this process's cache. Raises when it cannot be read."""
-        return embedding_config_hash(await self._load_embedding_configs(use_cache=False))
+        return embedding_client_key(await self._load_embedding_configs(use_cache=False))
 
     def _report(self, outcome: EntityWriteOutcome, failed_keys: list[str]) -> None:
         for name in ("written", "membership_only", "unchanged", "skipped", "failed"):
@@ -2574,9 +2574,12 @@ class EntityVectorStore:
         await self._ensure_initialized()
         query_vec, _ = await self._query_vectors(query)
         query_norm = math.sqrt(math.sumprod(query_vec, query_vec)) or 1.0
+        # The bundled server has it (asked by name: the model may be wrapped). ``_embed`` would queue behind every indexing batch
+        # there, and its thread waits on after the caller gave up: a few searches would hold every worker thread of the process.
+        embed_now = getattr(self._dense_embeddings, "aembed_documents_now", None) or self._embed
         return [
             math.sumprod(query_vec, vec) / (query_norm * (math.sqrt(math.sumprod(vec, vec)) or 1.0))
-            for vec in await self._embed(texts)
+            for vec in await embed_now(texts)
         ]
 
     async def _search_failed(self, collection: str) -> None:

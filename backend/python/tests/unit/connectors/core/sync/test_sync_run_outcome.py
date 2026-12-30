@@ -122,6 +122,38 @@ async def test_a_full_sync_that_read_only_part_of_the_source_is_recorded_as_part
     "coverage, outcome",
     [
         (FullSyncCoverage(), "succeeded"),
+        (FullSyncCoverage(read_failed=False), "succeeded"),
+        (FullSyncCoverage(read_failed=True), "partial"),
+    ],
+)
+async def test_a_full_sync_that_kept_what_it_could_not_read_removes_the_rest_and_is_not_a_good_run(
+    coverage: FullSyncCoverage, outcome: str
+) -> None:
+    """The connector noted what is stored of the unread part as kept, so nothing is missing for the removal."""
+    connector = _connector(None)
+    connector.data_entities_processor = DataSourceEntitiesProcessor(_LOG, MagicMock(), MagicMock())
+    connector.full_sync_coverage = lambda: coverage
+
+    async def writes_one_record() -> None:
+        connector.data_entities_processor._note_full_sync_seen("c1", "records", "r1")
+
+    connector.run_sync = writes_one_record
+    gp = _graph_provider()
+    gp.unlink_nodes_missed_by_full_sync = AsyncMock(return_value=(0, True))
+
+    await run_sync_task(connector, "c1", gp, _LOG, start_status=AppStatus.FULL_SYNCING.value)
+
+    idle = _idle_write(gp)
+    assert idle[Keys.LAST_SYNC_OUTCOME] == outcome
+    gp.unlink_nodes_missed_by_full_sync.assert_awaited_once()
+    # No full sync is owed for it: the next sync, quick or full, reads the part again.
+    assert Keys.PENDING_FULL_SYNC not in idle
+
+
+@pytest.mark.parametrize(
+    "coverage, outcome",
+    [
+        (FullSyncCoverage(), "succeeded"),
         (FullSyncCoverage(complete=False), "partial"),
         (FullSyncCoverage(lists_everything=False), "succeeded"),
         # It read a list of changes, not everything: nothing failed.

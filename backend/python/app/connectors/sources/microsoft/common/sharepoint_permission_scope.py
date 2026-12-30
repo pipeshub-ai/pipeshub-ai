@@ -32,7 +32,9 @@ SHAREPOINT_REST_HEADERS = {
 SHAREPOINT_REST_RETRY_STATUSES = (HTTPStatus.TOO_MANY_REQUESTS, HTTPStatus.SERVICE_UNAVAILABLE)
 SHAREPOINT_REST_MAX_ATTEMPTS = 3
 SHAREPOINT_REST_MAX_RETRY_AFTER_S = 30
-SHAREPOINT_ITEMS_PAGE_SIZE = 5000
+# SharePoint works out each item's flag as it answers, about 3 ms an item on a small site: 5,000 a page came close to the
+# 30 s a request may take, and a library whose list cannot be read gets nothing new stored.
+SHAREPOINT_ITEMS_PAGE_SIZE = 1000
 HTTPS_PORT = 443
 # A token is renewed this long before it expires, so a page read never starts with one about to lapse.
 TOKEN_RENEWAL_MARGIN_S = 300
@@ -54,14 +56,21 @@ class SharePointAccessError(SharePointRestError):
     """
 
 
+class Gone(Exception):
+    """A listing named it, and it is no longer there (deleted, or moved to another library)."""
+
+    log_error_class = "not_found"
+
+
 @dataclass
 class ListPermissionScope:
     """Which parts of a SharePoint list carry their own permissions."""
     web_url: str
     list_url: str
     has_unique_role_assignments: bool
-    # Lower-cased list item UniqueId -> list item Id, for items with unique role assignments.
-    unique_items: dict[str, int]
+    # Lower-cased list item UniqueId -> list item Id, for items with unique role assignments; in a page library also
+    # for an item below a folder with them, with the folder's Id. None: not read yet, which is not "there are none".
+    unique_items: dict[str, int] | None
     # Lower-cased UniqueIds the read saw inheriting. An item in neither was not seen,
     # which is not the same as inheriting.
     inheriting_items: set[str] = field(default_factory=set[str])
@@ -251,7 +260,7 @@ class ListUniquePermissions:
     """Answers whether items of one list carry their own permissions, for one sync run.
 
     A handful of changed items are looked up one by one; once that would cost more
-    than reading the whole list (one page per 5000 items), the list is read once and
+    than reading the whole list (one page per 1000 items), the list is read once and
     every later answer comes from it.
     """
 

@@ -120,9 +120,15 @@ async def drained(graph: IGraphDBProvider, world: World) -> None:
     assert await graph.count_nodes_by_filters(RECORDS, {"orgId": world.org, "recordGroupId": world.repo}, waiting) == 1
 
 
+async def still_indexing(graph: IGraphDBProvider, world: World) -> None:
+    """The drain check every code-graph answer makes: the repository has a file waiting, its neighbour (every record finished) none."""
+    assert await edge_build_trigger.group_has_unfinished_records(graph, world.org, world.repo) is True
+    assert await edge_build_trigger.group_has_unfinished_records(graph, world.org, world.next_repo) is False
+
+
 READS: dict[str, Callable[[IGraphDBProvider, World], Awaitable[None]]] = {
     "code files": code_files, "file paths": file_paths, "symbol count": symbol_count, "symbols": symbols, "changed records": changed_records,
-    "records waiting": drained,
+    "records waiting": drained, "still indexing": still_indexing,
 }
 
 
@@ -131,3 +137,4 @@ async def nothing_of_a_repository_that_has_none(graph: IGraphDBProvider, world: 
     assert await graph.get_code_file_ids(world.org, none) == []
     assert await graph.count_nodes_by_filters(BLOCKS, {"orgId": world.org, "recordGroupId": none}) == 0
     assert await edge_build_trigger.records_updated_since(graph, world.org, none, SINCE) == set()
+    assert await edge_build_trigger.group_has_unfinished_records(graph, world.org, none) is False

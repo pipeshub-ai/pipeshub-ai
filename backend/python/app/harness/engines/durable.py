@@ -136,6 +136,7 @@ from app.harness.run_policy.resolved import bind_run_tuning
 from app.harness.run_usage import NO_RUN_USAGE_SCOPE, RunUsageScope, run_usage
 from app.harness.schedules import SCHEDULE_CREATE_TOOL, schedule_asks, schedule_reader
 from app.harness.site_uploads import SiteUploads
+from app.harness.skills.bundles import engine_skill_md
 from app.harness.skills.pinned_labels import (
     MountedSkills,
     mounted_skills,
@@ -906,7 +907,7 @@ class PipesHubEngineAssembler:
             ),
             strategies=SyncStrategies(),
             skill_bundles=self._skills(objects, workspaces, claim),
-            skill_materializer=TarSkillMaterializer(objects=objects, workspaces=workspaces),
+            skill_materializer=self._skill_materializer(objects, workspaces),
             checkpoints=ObjectStoreEngineCheckpoints(objects),
             snapshots=ObjectStoreSandboxSnapshots(objects),
             sink=attempt.sink,
@@ -1229,6 +1230,10 @@ class PipesHubEngineAssembler:
             references=shelf,
             reachability=reachability,
         )
+
+    @staticmethod
+    def _skill_materializer(objects: BinaryObjectStore, workspaces: NodeWorkspaceStore) -> TarSkillMaterializer:
+        return TarSkillMaterializer(objects=objects, workspaces=workspaces, entry_copy=engine_skill_md)
 
     def _skills(self, objects: BinaryObjectStore, workspaces: NodeWorkspaceStore, claim: NodeClaim) -> SkillBundleBuilder:
         factory = self._engines.skill_bundles_for

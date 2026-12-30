@@ -294,7 +294,8 @@ function etcdRefused(
 export const etcdNotCopied = (env: NodeJS.ProcessEnv): StoreRecordRefused =>
   etcdRefused(env, [
     'This install keeps its configuration in etcd, and it was not copied to Redis: etcd could not be reached, or held nothing.',
-    'Nothing was recorded and Redis was not used. To copy it, start etcd (or check ETCD_URL) and start again.',
+    'Nothing was recorded. To copy it, start etcd (or check ETCD_URL) and start again.',
+    'Redis may hold a part of it, from a copy that was cut off: the code below then gives up the rest.',
   ]);
 
 export const etcdCopiedEarlier = (

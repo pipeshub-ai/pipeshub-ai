@@ -215,55 +215,44 @@ class JiraCloudPermissionsMixin:
         status: int,
         stage: str,
     ) -> Optional[list[Permission]]:
-        """Build a single-user BROWSE permission for the authenticated Jira account
-        when the permission-scheme endpoints return 403 for this project (the
-        account isn't a project admin). 401/transient failures return None from
-        the scheme fetch; the caller keeps the project's stored access.
+        """Jira refused (403) to share who may open this project: the connected account isn't a project admin.
 
-        Mirrors the ``_app_roles_forbidden`` fallback in
-        ``_fetch_application_roles_to_groups_mapping``: rather than indexing
-        the project with no ACLs (which would silently hide it from search
-        results across the org), give the account that fetched the issues
-        direct READ access. The connector creator reaches it through the
-        ``authenticatedAs`` link when their PipesHub email differs.
+        The project is noted, so ``_keep_stored_project_access`` keeps the access already stored on it. What is
+        returned is for a project with nothing stored: direct READ for the account that fetched the issues, never
+        the organisation. The connector creator reaches it through the ``authenticatedAs`` link when their PipesHub
+        email differs. None when that account's email is unknown: nothing is written for the project then.
         """
-        jira_email = self._authenticated_jira_email
-        if jira_email:
-            self.logger.warning(
-                "%s for %s returned %s — Jira account lacks Administer Projects. "
-                "Granting the Jira account direct BROWSE access instead of dropping "
-                "all ACLs for this project.",
-                stage, project_key, status,
-            )
-            await self.notify(
-                type=NotificationType.CONNECTOR_WARNING,
-                severity=NotificationSeverity.WARNING,
-                title=self._notification_title(f"couldn't read permissions for project {project_key}"),
-                message=(
-                    f"The connector's Jira account ({jira_email}) can't read the permission scheme "
-                    f"for {project_key}. Grant it project admin on {project_key}; until then, only that "
-                    "Jira account (and the connector owner through it) can access this project's "
-                    "issues in PipesHub."
-                ),
-                payload={
-                    "redirect_link": f"{self.site_url}/plugins/servlet/project-config/{project_key}/permissions",
-                },
-            )
-            # the account id too, so the grant reaches that account's own node where the connector keeps one
-            return [Permission(
-                entity_type=EntityType.USER,
-                email=jira_email,
-                external_id=self._authenticated_jira_account_id,
-                type=PermissionType.READ,
-            )]
-
-        # A 403 doesn't say the project grants no one; saving [] would replace its stored access.
+        self._projects_scheme_refused.add(project_key)
         self.logger.warning(
-            "%s for %s returned %s and the authenticated Jira account email is unknown — "
-            "keeping the project's stored access.",
+            "%s for %s returned %s: the connected Jira account needs project admin. Keeping the project's stored "
+            "access; with nothing stored, only the connected account is granted, when its email is known",
             stage, project_key, status,
         )
-        return None
+        jira_email = self._authenticated_jira_email
+        account = f"the connector's Jira account{f' ({jira_email})' if jira_email else ''}"
+        await self.notify(
+            type=NotificationType.CONNECTOR_WARNING,
+            severity=NotificationSeverity.WARNING,
+            title=self._notification_title(f"couldn't read permissions for project {project_key}"),
+            message=(
+                f"Jira refused to share who can open {project_key}, so the sync can finish only in part. PipesHub "
+                "keeps the access it last read, even for someone since removed from the project in Jira. If it has "
+                f"never read this project's access, nobody but {account}, and the connector owner through it, can "
+                f"open it. Give that account project admin on {project_key}; the next sync then updates access."
+            ),
+            payload={
+                "redirect_link": f"{self.site_url}/plugins/servlet/project-config/{project_key}/permissions",
+            },
+        )
+        if not jira_email:
+            return None
+        # the account id too, so the grant reaches that account's own node where the connector keeps one
+        return [Permission(
+            entity_type=EntityType.USER,
+            email=jira_email,
+            external_id=self._authenticated_jira_account_id,
+            type=PermissionType.READ,
+        )]
 
     async def _fetch_project_permission_scheme(
         self,
@@ -302,10 +291,10 @@ class JiraCloudPermissionsMixin:
             )
 
             if scheme_response.status != HttpStatusCode.OK.value:
-                # Only a 403 is a genuine permission problem (the account isn't a project admin) →
-                # grant the creator direct BROWSE so the project isn't hidden, and notify. A 401
-                # (auth/token) or a 5xx/429 is transient — return None; the caller keeps the
-                # project's stored access this run.
+                # Only a 403 is a genuine permission problem (the account isn't a project admin):
+                # notify, and grant the connected account if nothing is stored. A 401
+                # (auth/token) or a 5xx/429 is transient — return None. Either way the caller keeps
+                # the project's stored access this run.
                 if scheme_response.status == HttpStatusCode.FORBIDDEN.value:
                     return await self._fallback_permissions_for_forbidden_scheme(
                         project_key=project_key,
@@ -337,7 +326,7 @@ class JiraCloudPermissionsMixin:
             )
 
             if grants_response.status != HttpStatusCode.OK.value:
-                # Same rule as the scheme fetch above: 403 → creator-browse fallback + notify;
+                # Same rule as the scheme fetch above: 403 → notify + connected-account fallback;
                 # 401/5xx/429 → None; the caller keeps the project's stored access.
                 if grants_response.status == HttpStatusCode.FORBIDDEN.value:
                     return await self._fallback_permissions_for_forbidden_scheme(

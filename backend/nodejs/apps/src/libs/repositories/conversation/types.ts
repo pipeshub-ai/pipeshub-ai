@@ -47,6 +47,8 @@ export interface ChatHoldingFiles {
   /** Set for an agent's chat. */
   agentKey?: string;
   recordIds: string[];
+  /** Those of `recordIds` their owner attached to this very chat: neither only made or cited there, nor copied into it. */
+  attached: string[];
 }
 
 export type AccessLevel = 'read' | 'write';
@@ -209,6 +211,7 @@ export interface MessageDto {
   openCardReply?: IMessage['openCardReply'];
   answerChoices?: IMessage['answerChoices'];
   sourcesGiven?: IMessage['sourcesGiven'];
+  carriedThread?: IMessage['carriedThread'];
   label?: IMessage['label'];
   /** Who asked: a question's author, an answer's (error's, tool call's) requester. Absent: the chat's owner. */
   authorUserId?: string;
@@ -459,6 +462,17 @@ export interface RunStepsRow {
   /** Each step's kind, tool and state, with its sub-steps; no text, arguments or results. */
   parts?: unknown[];
   sourcesRead?: unknown;
+}
+
+/** What an answer's stored label names, with the lists kept beside it and its version: no text, step or person. */
+export interface LabelledAnswerRow {
+  seq: number;
+  /** The version of the answer all this is of. */
+  labelVer?: string;
+  /** Left out for an answer that keeps none, and so are its lists. */
+  label?: unknown;
+  sourcesRead?: unknown;
+  sourcesGiven?: unknown;
 }
 
 /**
@@ -877,6 +891,12 @@ export interface ErasureRequestDto {
   sessionId: string;
   requestedAt: number;
   deletedBy?: string;
+}
+
+/** A record a redaction was asked for, and the request that reached it last. */
+export interface RedactionRequestRef {
+  recordId: string;
+  request: string | null;
 }
 
 /** A session's deletion fields and how many messages and citation links it holds (the erasure backfill). */
@@ -1737,6 +1757,15 @@ export interface ConversationRepository {
     runIds: string[],
   ): Promise<RunStepsRow[]>;
   /**
+   * The labels of the answers and errors of a chat of the org, oldest first, up to `maxSeq`, removed ones included; one
+   * that keeps none comes without. For the reader check only.
+   */
+  listLabelledAnswers(
+    orgId: string,
+    sessionId: string,
+    maxSeq: number,
+  ): Promise<LabelledAnswerRow[]>;
+  /**
    * The stored closures of answer versions of the org, by key (`rowId@ver`); a key with none is left out. For the reader
    * check only. A store that keeps no closures finds none, and the reader check makes them on every read.
    */
@@ -1781,7 +1810,10 @@ export interface ConversationRepository {
       limit?: number;
       withCitations?: boolean;
       order?: 'asc' | 'desc';
-      /** A durable answer's label (P2.5a), never read unless asked for: it names sources a reader may not see. */
+      /**
+       * A durable answer's label (P2.5a), never read unless asked for: it names sources a reader may not see. And
+       * whether a question came with what its thread says (`carriedThread`).
+       */
       withLabels?: boolean;
       /**
        * In a chat that was handed over, a row someone else than its owner wrote names them as its sender too: a turn's
@@ -1971,6 +2003,11 @@ export interface ConversationRepository {
     messageIds: readonly string[],
   ): Promise<PartVersionDto[]>;
   /**
+   * Whether any message of the session, removed ones included, was sent with what its Slack thread says: a question so
+   * marked (`carriedThread`) or stored with the words themselves, or a message added to a run with them.
+   */
+  threadTextReached(orgId: string, sessionId: string): Promise<boolean>;
+  /**
    * Memory v2, answer passages: marks the live answer of `runId` in `sessionId` as one memory may serve as the
    * assistant's words, pinned to its content revision now (a later rewrite leaves the mark naming an older text) and
    * to the question it answers. False when no live answer of that run exists.
@@ -2084,6 +2121,11 @@ export interface ConversationRepository {
        * later request replaced it.
        */
       request?: string;
+      /**
+       * A redaction run again (`reopenRedactions`): it records no request, and leaves out a record whose request was
+       * taken back meanwhile (`withdrawRedactions`).
+       */
+      stillRequested?: boolean;
     },
   ): Promise<RecordRedactionDto>;
   /**
@@ -2127,6 +2169,20 @@ export interface ConversationRepository {
     /** `finished`: only those whose redaction is finished at `CURRENT_REDACTION_VERSION` (`finishRedaction`). */
     opts?: { finished?: boolean },
   ): Promise<string[]>;
+  /** Those of `recordIds` a redaction of the org was asked for, each with the request that reached it last (null: from before requests had one). */
+  listRedactionRequests(
+    orgId: string,
+    recordIds: readonly string[],
+  ): Promise<RedactionRequestRef[]>;
+  /**
+   * Takes back redaction requests made for something never deleted (a record group or an app that still exists), finished
+   * or not: a row naming it is no longer redacted when a run is admitted or a chat is copied. One a later request
+   * reached stays. How many were taken back; text already cleared stays cleared.
+   */
+  withdrawRedactions(
+    orgId: string,
+    requests: readonly RedactionRequestRef[],
+  ): Promise<number>;
   /**
    * Records the redaction request of the records (committed on its own): from here they are requested and unfinished
    * for `request`. A record delete records it before any step reads a store, so a concurrent delete and a run admitted
@@ -2137,6 +2193,16 @@ export interface ConversationRepository {
     recordIds: readonly string[],
     request: string,
   ): Promise<void>;
+  /**
+   * For a redaction run again because it was asked for before: as `requestRedaction`, but each record only while its
+   * request still exists, in one atomic step, so it never brings back one `withdrawRedactions` took back. The records
+   * that are still requested.
+   */
+  reopenRedactions(
+    orgId: string,
+    recordIds: readonly string[],
+    request: string,
+  ): Promise<string[]>;
   /**
    * Marks the records' redaction finished at `CURRENT_REDACTION_VERSION`: every step of the record delete ran (the
    * caller's, around `redactRecordText`). A new request of the record makes it unfinished again: with `request` (the one
@@ -2155,6 +2221,8 @@ export interface ConversationRepository {
     orgId: string,
     after: string | null,
     limit: number,
+    /** `finished`: the other requested records instead, those finished at the current version. */
+    opts?: { finished?: boolean },
   ): Promise<{ recordIds: string[]; next: string | null }>;
   /** Whether a redaction of the org is unfinished, or finished at or after `sinceMs`. */
   redactionsSince(orgId: string, sinceMs: number): Promise<boolean>;

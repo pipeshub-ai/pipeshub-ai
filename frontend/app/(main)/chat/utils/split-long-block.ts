@@ -106,6 +106,8 @@ export function partsOfBlock(block: string): string[] | null {
 
 /** The opening line of fenced code whose language is a plain name, with what may stand after it. */
 const CODE_FENCE = /^(`{3,}|~{3,})[ \t]*([\w+#.-]*)(?:[ \t][^`\n]*)?$/;
+/** A line that may close fenced code: a run of one fence character, alone on the line. */
+const CLOSING_FENCE = /^ {0,3}(`+|~+)[ \t]*$/gm;
 
 /**
  * A block that is one piece of fenced code and nothing else: its language, and its text as the markdown pipeline hands
@@ -118,8 +120,15 @@ export function codeOfBlock(block: string): { language: string; text: string } |
   // Characters the pipeline changes, or a pattern takes for the end of a line.
   if (!open || open[2] === 'math' || /[\0\r\u2028\u2029]/.test(block)) return null;
   const rest = block.slice(lineEnd + 1);
-  const close = new RegExp(`^ {0,3}${open[1][0]}{${open[1].length},}[ \\t]*$`, 'm').exec(rest);
-  if (!close || /[^ \t\n]/.test(rest.slice(close.index + close[0].length))) return null;
+  // The first line that closes this fence: the same character, at least as many of it.
+  let close: RegExpMatchArray | null = null;
+  for (const line of rest.matchAll(CLOSING_FENCE)) {
+    if (line[1][0] === open[1][0] && line[1].length >= open[1].length) {
+      close = line;
+      break;
+    }
+  }
+  if (!close || close.index === undefined || /[^ \t\n]/.test(rest.slice(close.index + close[0].length))) return null;
   const text = rest.slice(0, close.index);
   return { language: open[2], text: text === '\n' ? '' : text };
 }

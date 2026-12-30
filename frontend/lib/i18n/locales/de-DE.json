@@ -937,6 +937,7 @@
       "queued": "In der Warteschlange",
       "waitingForParsingCapacity": "Warten auf Parsing-Kapazität. Die Indexierung wird automatisch fortgesetzt.",
       "stoppedByAdmin": "Die Indexierung dieser Datei wurde von einem Administrator angehalten. Indexieren Sie sie neu, um die Indexierung wieder zu starten; bei einer Datei aus einem Code-Repository muss das gesamte Repository neu indexiert werden.",
+      "tooLargeForModel": "Diese Datei ist durchsuchbar, aber zu groß, als dass das KI-Modell weitere Angaben wie Themen und Kategorien ergänzen könnte. Ein Administrator kann unter Workspace → KI-Modelle die Kontextlänge des Modells verringern und die Datei danach neu indexieren (bei einer Datei aus einem Code-Repository das gesamte Repository). Auch das Aufteilen in kleinere Dateien hilft.",
       "manualIndexing": "Manuelle Indizierung",
       "empty": "Leer",
       "paused": "Pausiert",
@@ -1920,9 +1921,10 @@
       "copiedHeading": "In Ihre private Unterhaltung kopiert",
       "copiesYourTurns": "Ihre eigenen Nachrichten und die Antworten darauf",
       "copiesSources": "Die Quellen und Dateien dieser Antworten, die Sie öffnen können",
+      "copiesOthersTurns": "Nachrichten und Antworten anderer Personen, wenn Sie alle Quellen öffnen können, die die Antwort verwendet hat",
       "copiesWorkspace": "Die Dateien im Arbeitsbereich dieser Unterhaltung",
       "notCopiedHeading": "Nicht kopiert",
-      "othersBecomePlaceholders": "Nachrichten anderer Personen: jede wird zu einem Platzhalter",
+      "othersBecomePlaceholders": "Nachrichten anderer Personen mit einer Quelle, die nicht geprüft werden kann oder die Sie außerhalb dieser Unterhaltung nicht öffnen können: jede wird zu einem Platzhalter",
       "noToolResults": "Werkzeugergebnisse, Denkschritte und Anhänge",
       "confirm": "Privat fortsetzen",
       "forkTitle": "Diesen Chat abzweigen",
@@ -2469,6 +2471,112 @@
     "triggerLabelNoName": "Arbeitsbereichs- und Kontomenü"
   },
   "workspace": {
+    "customSources": {
+      "offNote": "Eigene Quellen sind in Labs deaktiviert. Sie können die Zugangsdaten widerrufen sowie diese Quelle anhalten oder entfernen.",
+      "title": "Eigene Quellen",
+      "subtitle": "Inhalte, die Ihre eigenen Programme an PipesHub senden",
+      "new": "Neue Quelle",
+      "emptyTitle": "Noch keine eigenen Quellen",
+      "emptyDescription": "Erstellen Sie eine Quelle und geben Sie ihre Anmeldedaten an das Programm weiter, das die Inhalte sendet.",
+      "notFoundTitle": "Quelle nicht gefunden",
+      "notFound": "Sie wurde möglicherweise entfernt.",
+      "noPermissionTitle": "Sie haben keinen Zugriff",
+      "noPermission": "Nur ein Administrator Ihrer Organisation kann eigene Quellen verwalten.",
+      "pause": "Pausieren",
+      "resume": "Fortsetzen",
+      "remove": "Quelle entfernen",
+      "pauseFailed": "Die Quelle konnte nicht pausiert werden",
+      "resumeFailed": "Die Quelle konnte nicht fortgesetzt werden",
+      "removeFailed": "Die Quelle konnte nicht entfernt werden",
+      "removeTitle": "{{name}} entfernen?",
+      "removeMessage": "PipesHub löscht alles, was diese Quelle gesendet hat, und ihre Anmeldedaten funktionieren nicht mehr. Dies kann nicht rückgängig gemacht werden.",
+      "removingNote": "PipesHub entfernt diese Quelle und ihre Inhalte.",
+      "pausedNote": "Solange die Quelle pausiert ist, lehnt sie neue Inhalte ab. Bereits gesendete Inhalte bleiben lesbar.",
+      "pausedClosedNote": "Solange die Quelle pausiert ist, lehnt sie neue Inhalte ab.",
+      "showMore": "Mehr anzeigen",
+      "moreFailed": "Die Liste konnte nicht aktualisiert werden. Versuchen Sie es erneut.",
+      "copy": "Kopieren",
+      "copied": "Kopiert",
+      "copyNamed": "Kopieren: {{name}}",
+      "copyFailed": "Ihr Browser hat das Kopieren nicht zugelassen. Markieren und kopieren Sie den Text selbst.",
+      "state": {
+        "active": "Aktiv",
+        "paused": "Pausiert",
+        "removing": "Wird entfernt"
+      },
+      "create": {
+        "title": "Neue eigene Quelle",
+        "description": "Ihre eigenen Programme senden Inhalte an die Quelle, zusammen mit den Personen, die jedes Element lesen dürfen. Jedes Element wird nach dem Eingang indexiert, große Datenmengen brauchen daher Zeit und Speicher.",
+        "name": "Name",
+        "submit": "Quelle erstellen",
+        "failed": "Die Quelle konnte nicht erstellt werden. Versuchen Sie es erneut."
+      },
+      "send": {
+        "tokenAddress": "Token-Adresse",
+        "pushAddress": "Adresse zum Senden von Inhalten",
+        "example": "Beispielanfragen"
+      },
+      "secret": {
+        "title": "Kopieren Sie jetzt das Client-Secret",
+        "once": "Das Secret wird nur dieses eine Mal angezeigt. Wenn Sie es verlieren, erneuern Sie die Anmeldedaten.",
+        "clientId": "Client-ID",
+        "clientSecret": "Client-Secret",
+        "done": "Ich habe das Secret gespeichert"
+      },
+      "credential": {
+        "title": "Anmeldedaten",
+        "description": "Damit meldet sich das sendende Programm an. Sie gelten nur für diese Quelle.",
+        "none": "Diese Quelle hat keine Anmeldedaten, daher kann nichts an sie gesendet werden.",
+        "create": "Anmeldedaten erstellen",
+        "renew": "Erneuern",
+        "revoke": "Widerrufen",
+        "createdAt": "Erstellt am {{date}}",
+        "createFailed": "Die Anmeldedaten konnten nicht erstellt werden. Beim Erneuern funktionieren die alten möglicherweise nicht mehr. Versuchen Sie es erneut und geben Sie das neue Secret an Ihr Programm weiter.",
+        "revokeFailed": "Die Anmeldedaten konnten nicht widerrufen werden",
+        "renewTitle": "Anmeldedaten erneuern?",
+        "renewMessage": "Das aktuelle Secret funktioniert sofort nicht mehr. Ihr Programm kann erst wieder senden, wenn es das neue hat.",
+        "revokeTitle": "Anmeldedaten widerrufen?",
+        "revokeMessage": "Das Secret funktioniert sofort nicht mehr und kann nicht wiederhergestellt werden. Bereits gesendete Inhalte bleiben erhalten.",
+        "lastUsedAt": "Zuletzt verwendet {{date}}"
+      },
+      "status": {
+        "title": "Status",
+        "items": "Datensätze",
+        "indexed": "Indexiert",
+        "waiting": "Wartend oder in Indexierung",
+        "failed": "Fehlgeschlagen",
+        "nothingYet": "Noch ist nichts eingegangen. Inhalte erscheinen hier, nachdem Ihr Programm sie gesendet hat.",
+        "behind_one": "Die Indexierung hängt zurück: {{count}} Datensatz wartet.",
+        "behind_other": "Die Indexierung hängt zurück: {{count}} Datensätze warten.",
+        "notIndexed": "Nicht indexiert"
+      },
+      "problems": {
+        "title": "Probleme",
+        "description": "Einträge, die Aufmerksamkeit erfordern",
+        "none": "Keine Probleme."
+      },
+      "held": {
+        "title": "Zurückgehaltene Personen",
+        "description": "Adressen, deren Zugriff noch aussteht. Eine Adresse muss bestätigt werden, wenn sie bereits früher verwendet wurde oder wenn jemand ihr Konto entfernt oder gesperrt hat, auch wenn das nicht abgeschlossen wurde.",
+        "none": "Es warten keine Adressen.",
+        "needsConfirmation": "Bestätigung erforderlich",
+        "notJoined": "Noch nicht beigetreten",
+        "confirm": "Bestätigen",
+        "confirmNamed": "{{email}} bestätigen",
+        "confirmTitle": "Neuen Inhaber bestätigen?",
+        "confirmMessage": "{{email}} wurde bereits früher verwendet, oder jemand hat das Konto entfernt oder gesperrt. Bestätigen Sie nur, wenn die Person, die die Adresse jetzt hat, Zugriff erhalten soll. Früher Gesendetes wird nicht übergeben: Die Quelle wird gebeten, es erneut zu senden. Dies lässt sich nicht rückgängig machen.",
+        "confirmed": "{{email}} bestätigt",
+        "confirmFailed": "Die Adresse konnte nicht bestätigt werden",
+        "checking": "Dieses Konto wird noch geprüft. Versuchen Sie es in einer Minute erneut.",
+        "unchanged": "{{email}} wurde nicht bestätigt. Prüfen Sie die Liste und versuchen Sie es erneut."
+      },
+      "reopen": {
+        "title": "Nach einer Wiederherstellung",
+        "description": "PipesHub wurde aus einem Backup wiederhergestellt. Diese Quelle bleibt für Leser geschlossen, bis Ihr Programm alles erneut gesendet hat. Bitten Sie dann die Person, die Ihren PipesHub-Server betreibt, sie wieder zu öffnen.",
+        "closedTitle": "Quelle geschlossen",
+        "closedDescription": "Diese Quelle bleibt für Leser geschlossen, bis Ihr Programm alles erneut gesendet hat. Bitten Sie dann die Person, die Ihren PipesHub-Server betreibt, sie wieder zu öffnen."
+      }
+    },
     "users": {
       "title": "Benutzer",
       "subtitle": "Liste aller Benutzer, die Teil Ihres Arbeitsbereichs sind.",
@@ -3116,6 +3224,7 @@
         "saveDisabledInvalid": "Bitte beheben Sie die Validierungsfehler vor dem Speichern.",
         "tabAdvanced": "Erweitert",
         "creatorOnlyNotice": "Nur die Person, die diese App erstellt hat, kann sie ändern. Unter „Erweitert“ können Sie sie weiterhin sperren oder löschen.",
+        "creatorOnlyNoticeAccount": "Nur die Person, die diese App erstellt hat, kann sie bearbeiten. Sie können weiterhin ihr Dienstkonto wählen und sie unter „Erweitert“ sperren oder löschen.",
         "aboutHeading": "Info",
         "aboutHelper": "Verwenden Sie diese Client-ID in Ihren OAuth-Abläufen.",
         "copyClientIdAria": "Client-ID kopieren",
@@ -3187,6 +3296,7 @@
         "identityAdminOnly": "Nur ein Administrator kann dieser Anwendung ein Dienstkonto zuweisen. Bitten Sie einen darum.",
         "identityBindAction": "Dieses Konto verwenden",
         "identityBindRevokes": "Dies widerruft die bereits ausgestellten Tokens der Anwendung. Alles, was sie verwendet, benötigt ein neues.",
+        "identityBindHolder": "Von da an handelt jede Person, die das Client-Geheimnis dieser Anwendung besitzt, als das gewählte Konto.",
         "identityBound": "Die Anwendung handelt jetzt im Namen dieses Dienstkontos.",
         "identityBindFailed": "Das Dienstkonto konnte nicht geändert werden. Versuchen Sie es gleich noch einmal."
       },
@@ -3483,6 +3593,13 @@
       },
       "modelPickerSelected": "Ausgewählte Modelle ({{count}})",
       "modelPickerSelectedHint": "Jedes Modell wird einzeln geprüft und gespeichert. Legen Sie hier Name, Kontextlänge und Fähigkeiten fest.",
+      "defaultEffortPlatform": "Plattformstandard",
+      "defaultEffortHint": "Wird verwendet, wenn ein Chat oder Agent keinen auswählt. Modelle ohne diese Einstellung ignorieren ihn.",
+      "customEffortOption": "Benutzerdefiniert",
+      "customEffortLabel": "Benutzerdefinierter Reasoning-Aufwand",
+      "customEffortPlaceholder": "z. B. xhigh",
+      "customEffortHint": "Wird genau wie eingegeben an das Modell gesendet und beim Speichern geprüft. Eine im Chat oder Agenten gewählte Stufe hat weiterhin Vorrang.",
+      "customEffortInvalid": "Bis zu 32 Buchstaben, Ziffern, Punkte, Binde- oder Unterstriche, beginnend mit einem Buchstaben oder einer Ziffer. \"none\" ist nicht möglich.",
       "modelPickerFieldFor": "{{field}} für {{model}}",
       "modelPickerDefaultFor": "{{model}} als Standard festlegen",
       "modelPickerRemoveFor": "{{model}} entfernen",
@@ -5138,6 +5255,7 @@
         "off": "Aus. Es wird nichts synchronisiert.",
         "queued": "Wartet auf einen freien Synchronisierungsplatz",
         "notSyncedYet": "Noch nicht synchronisiert",
+        "settingUp": "Wird noch eingerichtet",
         "noSyncRecorded": "Durchsuchbar · der Verlauf beginnt mit der nächsten Synchronisierung",
         "upToDate": "Aktuell",
         "upToDateAgo": "Aktuell · synchronisiert {{time}}",
@@ -5156,6 +5274,7 @@
           "content": "Lesen aus {{source}} · gefunden: {{found, number}} · neu oder geändert: {{changed, number}}",
           "finishing": "Abschluss: Was {{source}} nicht mehr enthält, wird entfernt",
           "units": "Lesen aus {{source}} · {{unitName}}: {{done, number}} von {{total, number}} · gefunden: {{found, number}}",
+          "leftOut": "durch Filter ausgeschlossen: {{n, number}}",
           "ofTotal": "Lesen aus {{source}} · {{found, number}} von {{total, number}}",
           "throttled": "Pausiert: {{source}} hat um langsameres Lesen gebeten · weiter ca. {{time}}",
           "stalled": "Seit {{n, number}} Min. kein Fortschritt. Die Quelle ist eventuell langsam oder nicht erreichbar."
@@ -5164,7 +5283,8 @@
           "left": "Wird durchsuchbar gemacht · verbleibend: {{n, number}}",
           "leftWithEta": "Wird durchsuchbar gemacht · verbleibend: {{n, number}} · {{eta}}",
           "inLine": "Warten auf Indizierung: {{n, number}}. Derzeit wird keines davon indiziert.",
-          "inLineHelp": "Die Indizierung wird mit anderen Konnektoren geteilt. Diese Elemente warten möglicherweise, bis andere Aufgaben erledigt sind."
+          "inLineHelp": "Die Indizierung wird mit anderen Konnektoren geteilt. Diese Elemente warten möglicherweise, bis andere Aufgaben erledigt sind.",
+          "onHold": "Wartend: {{n, number}}. Die Indizierung ist gerade pausiert und läuft später von selbst weiter."
         },
         "eta": {
           "underMinute": "weniger als eine Minute",
@@ -5218,7 +5338,8 @@
           "notIndexed": "Nicht indiziert",
           "byType": "Nach Typ",
           "showDetails": "Details anzeigen",
-          "hideDetails": "Details ausblenden"
+          "hideDetails": "Details ausblenden",
+          "onHold": "Warten: Indizierung pausiert"
         },
         "actions": {
           "syncNow": "Jetzt synchronisieren",
@@ -5662,7 +5783,7 @@
         "requiredEnvPlaceholder": "Umgebungsvariable hinzufügen (z. B. API_KEY)",
         "egressHosts": "Erreichte Hosts",
         "egressHostsPlaceholder": "Host hinzufügen (z. B. api.example.com)",
-        "egressHostsHint": "Sein MCP-Runner erreicht nur diese Hosts. Eine Änderung meldet alle von diesem Server ab.",
+        "egressHostsHint": "Sein MCP-Runner erreicht nur diese Hosts, und zwar über HTTPS. Beginnen Sie einen Host mit http://, wenn er unverschlüsseltes HTTP verwendet. Eine Änderung meldet alle von diesem Server ab.",
         "defaultTokenEnvHint": "Ohne angegebene Variablen wird das Token als {{name}} an den Befehl übergeben.",
         "url": "URL",
         "authMode": "Authentifizierungsmodus",
@@ -5800,6 +5921,7 @@
         },
         "saved": "Tool-Freigaben gespeichert",
         "saveError": "Die Tool-Freigaben konnten nicht gespeichert werden",
+        "saveWaitForRules": "Die Regeln für diese Tools werden noch geladen. Versuchen Sie es gleich noch einmal.",
         "kindSource": {
           "name": "Nach dem Namen eingeordnet: Der Server gibt nicht an, was dieses Tool tut.",
           "none": "Der Server gibt nicht an, was dieses Tool tut, daher gilt es als datenändernd."
@@ -7645,8 +7767,8 @@
     "lineCount": "Zeilen: {{count}}",
     "instructionsLabel": "Anweisungen",
     "startingMessageLabel": "Startnachricht",
-    "defaultReasoningEffortLabel": "Standard-Denkaufwand",
-    "defaultReasoningEffortHint": "Ersatz-Denkaufwand, der verwendet wird, wenn der Benutzer im Chat keinen auswählt.",
+    "defaultReasoningEffortLabel": "Standard-Reasoning-Aufwand",
+    "defaultReasoningEffortHint": "Ersatz-Reasoning-Aufwand, der verwendet wird, wenn der Benutzer im Chat keinen auswählt.",
     "sendUserContextLabel": "Benutzer- und Organisationskontext senden",
     "sendUserContextHint": "Wenn deaktiviert, erhält dieser Agent nicht den Namen, die E-Mail-Adresse oder die Organisation des Nutzers im System-Prompt. Er stützt sich dann auf Tools, Aktionen und Wissensquellen.",
     "moreItems": "+{{count}} weitere",
@@ -12152,7 +12274,7 @@
     "graceKeyEnded": "Ihr Lizenzschlüssel ist am {{ended}} abgelaufen. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
     "openLicensePage": "Lizenzeinstellungen öffnen",
     "ended": "Ihr Lizenzschlüssel ist am {{date}} abgelaufen, daher sind die kostenpflichtigen Funktionen abgeschaltet. Es wurde nichts gelöscht.",
-    "seatsFull": "Alle {{seats}} Plätze Ihrer Lizenz sind belegt, eingeladene und deaktivierte Benutzer mitgezählt. Um weitere hinzuzufügen, buchen Sie Plätze hinzu oder entfernen Sie Benutzer.",
+    "seatsFull": "Alle Plätze Ihrer Lizenz ({{seats}}) sind belegt, eingeladene und deaktivierte Benutzer mitgezählt. Um weitere hinzuzufügen, buchen Sie Plätze hinzu oder entfernen Sie Benutzer.",
     "seatsOver": "Ihre Installation hat {{used}} Benutzer, eingeladene und deaktivierte mitgezählt; Ihre Lizenz deckt {{seats}} ab. Es können keine neuen Benutzer hinzugefügt werden, und die kostenpflichtigen Funktionen werden am {{date}} abgeschaltet.",
     "seatsRefusing": "Ihre Installation hat mehr Benutzer, als die Lizenz abdeckt. Es können keine neuen Benutzer hinzugefügt werden, und die kostenpflichtigen Funktionen sind abgeschaltet, bis Sie Benutzer entfernen (Deaktivieren gibt keinen Platz frei) oder mehr Benutzer lizenzieren.",
     "syncEndingKeyEnded": "Ihr Lizenzschlüssel ist am {{ended}} abgelaufen. Dank seiner Kulanzzeit übernehmen unternehmensweite Konnektoren bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",

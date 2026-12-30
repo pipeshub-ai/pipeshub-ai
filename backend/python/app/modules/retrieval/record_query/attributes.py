@@ -15,8 +15,9 @@ A record's value for a key is one of three:
 
 - a value: the source's own (or a correction, or the best automatic extraction), canonical;
 - unknown: the key's values are still being read for its connector (its coverage is not ``indexed``), the values chunk
-  holding the key was read before the record last changed, a draft extraction, or a claim that is not a value of the
-  key's type; neither a match nor a miss, counted apart;
+  holding the key was read before the record last changed, a draft extraction, a value the source holds that could not
+  be read whole (``claims.unreadable``: a cut list, a group, a failed read), or a claim that is not a value of the key's
+  type; neither a match nor a miss, counted apart, and never ``missing``;
 - absent: the record's connector carries the key and the record holds no value for it (``missing``).
 
 A record of another connector is outside the key: never a match, never ``missing``.
@@ -292,7 +293,7 @@ def visible(definitions: Iterable[AttributeDefinition], readable_connectors: Ite
     row-only. Whether they read a record holding a value is decided lazily, after the query (``holders``)."""
     readable = set(readable_connectors)
     return {d.key: d for d in definitions
-            if not d.fails_closed and (d.connector_id in readable or d.connector_id == ANY_SOURCE)}
+            if d.askable and (d.connector_id in readable or d.connector_id == ANY_SOURCE)}
 
 
 def _applies(d: AttributeDefinition, row: Mapping[str, Any]) -> bool:

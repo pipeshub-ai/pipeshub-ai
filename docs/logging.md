@@ -23,7 +23,7 @@ an unknown `LOG_FORMAT` means `text`; each logs one warning. Values are read at 
 lifespan). Per-service files keep the format they were opened with.
 
 Without a `LOG_LEVELS` entry, `opensearch` stays at `WARNING` and, when `DATA_STORE=neo4j`, `neo4j.notifications` at `ERROR`.
-The successful (2xx) request lines of httpx and httpx2 (the MCP 2.x client) are always dropped; failures are kept, with credentials cut from the URL.
+The successful (2xx) request lines of httpx and httpx2 (the MCP 2.x client) are always dropped; failures are kept, with credentials cut from the URL and email addresses masked in its path.
 
 `LOG_LEVEL` does not reach first-party loggers named outside `app` (`agent_loop.events`, `sync_point`,
 `pipeshub.attachment_audit`, `parsing_main`, `extraction_main`, `docker_proxy`); name them in `LOG_LEVELS` until they are renamed.
@@ -362,8 +362,9 @@ the auth middleware bound.
   A segment made only of letters, digits and `._:-` is shown, so a single-word name, a dotted name, a number or a name
   split across segments still appears.
 - Node: a 401 for a credential the request submitted (a sign-in code, a password, a CAPTCHA, an identity-provider token) that
-  is wrong, expired or already used is a `WrongCredentialError`, logged `error_class=bad_request`; the request's own session or
-  token refused stays `auth_expired`. `status=401 error_class=bad_request` on `http.request.end` selects credential guessing.
+  is wrong, expired or already used is a `WrongCredentialError`, logged `error_class=bad_request`, and so is a session token that
+  does not verify (a wrong signature, or not a token), also in `socket.auth.rejected`; any other refusal of the request's own
+  session or token stays `auth_expired`. The client is told no more than before. `status=401 error_class=bad_request` on `http.request.end` selects credential guessing.
 - Node: a 401 `auth_expired` for a request that sent neither `Authorization`, `x-session-token` nor the SAML sign-in
   handoff cookie (an anonymous caller, such as the probe an MCP client sends before it starts OAuth) writes its
   `http.request.error` at INFO, with the same class. A token, session or handoff cookie that was sent and refused stays
@@ -407,7 +408,7 @@ consumer's or the boot job's OrgContext. So every line of a run, the connector's
 | `sync_run.start_failed` | the failure's level | the `log_failure` fields |
 | `sync_step.failed` | ERROR, WARNING for an optional step | `step` (`status_write`, `idle_write`, `drain`, `unlink`, …), the `log_failure` fields |
 
-`outcome` on `sync_run.end`: `success`; `partial` (a run, full or incremental, that went past a part of the source it could not read, counted in `parts_unread`; or a full sync that
+`outcome` on `sync_run.end`: `success`; `partial` (a run, full or incremental, that went past a part of the source it could not read, or a change it gave up on, counted in `parts_unread`; or a full sync that
 finished but did not unlink what it did not see: the connector skipped part of the source, or the group-member write or the unlink failed);
 `skipped` with `reason=<code>` (the connector declined, e.g. `DESKTOP_OFFLINE`); `failure` with `error_class=cancelled` and
 `reason` = `requested`, `shutdown`, `cancelled` or `lease_lost` for a stop; `failure` with the exception's class otherwise. A
@@ -440,7 +441,8 @@ short: a count that is absent is 0.
 - `records_skipped`, the sum of `skipped_owned_elsewhere` (its id belongs to another org or connector), `skipped_in_trash`
   (a user deleted it; the delete holds until the purge) and `skipped_not_content` (a system file such as `Thumbs.db`).
 - `parts_unread`: folders, drives, spaces, mailboxes or whole listings the run could not read and went past. Any makes the run
-  `partial`. One item that failed inside a folder that was read is not counted: the connector retries it.
+  `partial`. One item that failed inside a folder that was read is not counted while the connector retries it; a change it
+  gave up on, and went past, is.
 - `backoff_wait_ms`: how long this run's own calls kept the connector's `ResiliencePolicy` gate shut after a 429, a
   retryable 5xx or a network error, counted once however many calls waited behind it. Only clients built on
   `ResiliencePolicy` report it. A client that retries by itself (python-gitlab, the Google and Microsoft SDKs) does not, so
@@ -450,7 +452,7 @@ short: a count that is absent is 0.
 A write counts once its transaction commits; deletes count after theirs. Limits: on a deadlock retry,
 `retry_on_deadlock` re-runs the whole `on_new_records` call, so `records_unchanged` and `records_failed` can count again
 records an earlier attempt stored or refused; likewise a connector that sends a failed batch again counts it failed, then
-new. A slice whose transaction timed out, or lost an ArangoDB write conflict, is not a whole-call retry: `on_new_records`
+new, unless it says so (`sent_again_if_failed`, as OneDrive does): then only what fails alone counts. A slice whose transaction timed out, or lost an ArangoDB write conflict, is not a whole-call retry: `on_new_records`
 writes that slice's records again in halves and keeps the halved size for the rest of the call, so only the records of
 slices that never committed count failed. A record that still loses a write conflict alone is written again up to five times
 with growing waits, then fails the call. A slice the schema refused is written again one record per transaction, and a timeout on one of those is retried
@@ -472,6 +474,7 @@ connector"). Each line carries `org_id`, `connector_id` and the `log_failure` fi
 | Event | Level | Meaning |
 | --- | --- | --- |
 | `connector_delete.request_unanswered` | WARNING | a store did not say whether the connector is marked `DELETING` or its delete recorded, so the request did not fail; if either is so, the delete goes on |
+| `connector_delete.left_marked` | WARNING | a delete was refused or failed and its `DELETING` mark could not be cleared; nothing is deleted, and the storage-release loop clears the mark within 35 minutes |
 | `connector_delete.event_not_sent` | WARNING | the delete event was not sent; the storage-release loop starts the delete |
 | `connector_delete.try_failed` | WARNING; ERROR for the last try | one try failed; `retry_in_s` is the wait before the next one, absent on the last |
 | `connector_delete.not_put_back` | the failure's level | the connector could not be put back: it stays `DELETING` and its delete goes on |
@@ -800,6 +803,7 @@ the calls are dispatched, bind their own call's `tool` and `tool_call_id`.
 | `mcp.redirect_refused` | WARNING (the call fails with a blocked-URL error) | `mcp_server_id`, `target_host` |
 | `mcp.session.ended` | WARNING, when a closed connection had a recorded cause | `mcp_server_id`, `error_type` |
 | `mcp.load.end` | INFO, once per turn | `servers`, `servers_loaded`, `tools_listed`, `failed` |
+| `mcp.instance_tool_rules_not_removed` | `log_failure` at WARNING (the server's delete goes on) | `mcp_server_id`, `error_class`, `error_type` |
 | `openapi.retry` | WARNING | `status`, `reason` |
 | `tool_approval.run_failed` | DEBUG in practice: the executor already logged it | `error_class`, `error_type` |
 | `mcp.route.failed`, `toolset.route.failed` | the failure's class's level | `op` (the step), `error_class`, `error_type`, `error_message` (our own errors only; not for a provider or factory call), the bound ids |

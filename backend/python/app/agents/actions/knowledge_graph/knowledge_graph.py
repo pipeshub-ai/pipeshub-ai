@@ -39,10 +39,15 @@ from app.modules.agents.privacy.ledger import note_named
 from app.modules.agents.qna.chat_state import (
     ChatState,
     remember_record_ids,
+    remember_shown_nodes,
 )
 from app.modules.demo_data.chat import excluded_app_ids
 from app.modules.named_entities.linking.mentions import MENTION_KIND_HINTS
-from app.modules.retrieval.person_roles import AUTHOR_FACET_ROLES, ROLE_NAMES
+from app.modules.retrieval.person_roles import (
+    AUTHOR_FACET_ROLES,
+    OFFERED_ROLE_NAMES,
+    roles_with_hints,
+)
 from app.modules.retrieval.selection_scope import (
     connection_sources_of,
     resolve_user_key,
@@ -53,7 +58,6 @@ from app.modules.retrieval.turn_filters import (
     TURN_TIME_RANGE_STATE_KEY,
     turn_window,
     unwindowed_cursor,
-    window_cursor,
 )
 from app.utils.chat_helpers import (
     keep_context_blocks_inside_connection,
@@ -61,6 +65,7 @@ from app.utils.chat_helpers import (
     resolve_frontend_url,
 )
 from app.utils.error_class import error_text, log_failure
+from app.utils.logging_fields import log_event
 from app.utils.record_access import knowledge_user_id_of
 from harness_core.context.results import RESULT_CAP_STATE, running_result_cap
 
@@ -71,6 +76,15 @@ from .navigator import GraphNavigator, ListingFailedError
 from .ops import INVALID_CALL
 from .ops.entity_filters import remember_record_groups
 from .ops.entity_records import LOOKUP_FAILED_MSG
+from .ops.id_recovery import unknown_node_hint
+from .ops.page_handles import (
+    ListingPages,
+    arguments_text,
+    cannot_go_on,
+    is_page_handle,
+    which_list,
+    whole_call,
+)
 from .ops.people_args import people_parameter
 from .ops.record_query import MENTIONS_CONDITION_TEXT as _MENTIONS_CONDITION_TEXT
 from .ops.record_query import added_aggregates_text as _added_aggregates_text
@@ -84,6 +98,7 @@ from .ops.scope import (
     NODE_NOT_FOUND_MESSAGE,
     NOT_SYNCED,
     OUTSIDE_FILTERS_MESSAGES,
+    SELECTION_OUTSIDE_MESSAGE,
     _has_selection,
     browsable_app_ids,
     ids_by_turn_dates,
@@ -94,6 +109,7 @@ from .ops.scope import (
     outside_filters_message,
     placeholder_ids_among,
     resolve_scope,
+    selected_node_ids,
     selection_browse_refusal,
     turn_dates_of,
     turn_picked_sources,
@@ -105,6 +121,7 @@ from .resolver import RecordResolver
 from .views import (
     LISTING_RESERVE_CHARS,
     MIN_PAGE_ROWS,
+    NAVIGATE_TOOL_NAME,
     NO_CURSOR_NOTE,
     NO_ROOM_NOTE,
     NO_SHORTER_PAGE_NOTE,
@@ -116,7 +133,7 @@ from .views import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     from app.agent_loop_lib.core.messages import Part
     from app.agent_loop_lib.core.types import ToolResult
@@ -574,6 +591,8 @@ class KnowledgeGraph:
 
         # Normalize
         node_id = node_id.strip() if node_id else None
+        # Left out of a call that goes on with a list of this run: the checks below are for the node it lists.
+        node_id = node_id or whole_call(state, NAVIGATE_TOOL_NAME, cursor, {}).get("node_id")
         node_types = node_types if node_types else None
 
         page = max(1, page)
@@ -621,7 +640,7 @@ class KnowledgeGraph:
         if people:
             from .ops.people_args import PeopleArgsError, author_ids_for
 
-            if cursor:
+            if cursor and not is_page_handle(cursor):
                 # A cursor carries its own filters, so people given with one would be dropped without a word.
                 return ToolOutput(
                     success=False,
@@ -721,8 +740,10 @@ class KnowledgeGraph:
                         )
                         if refused:
                             return True, outside_filters_message(state)
+                    # Nor may a service agent name one: whoever runs it reads the answer, on the agent's identity.
                     if (
-                        connection_sources_of(state.get("filters")) is not None
+                        state.get("service_agent")
+                        or connection_sources_of(state.get("filters")) is not None
                         or turn_people_clauses(state) is not None
                         or turn_dates_of(state) is not None
                     ):
@@ -731,7 +752,13 @@ class KnowledgeGraph:
                     return True, _copies_outside_selection(node_id, result.matches)
                 node_id = chosen.id
 
+        async def no_such_node(message: str) -> tuple[bool, str]:
+            hint = await unknown_node_hint(state, graph_provider, user_key, org_id, node_id or "", record_id_shortener)
+            return False, message + hint
+
         refusal = await selection_browse_refusal(state, graph_provider, user_key, org_id, node_id)
+        if refusal in (NODE_NOT_FOUND_MESSAGE, SELECTION_OUTSIDE_MESSAGE):
+            return await no_such_node(refusal)
         if refusal:
             return refusal in OUTSIDE_FILTERS_MESSAGES, refusal
 
@@ -746,10 +773,36 @@ class KnowledgeGraph:
         )
 
         app_names = {c.id: c.name for c in catalog.connectors}
+        listing: dict[str, Any] = {
+            "node_id": node_id, "connector_ids": connector_ids or None, "depth": depth, "created_at": created_at,
+            "updated_at": updated_at, "node_types": node_types, "author_ids": author_ids,
+        }
+        call = {
+            # The defaults read as left out, also where the call writes them: models put depth=1 beside the cursor of a deeper list.
+            "node_id": node_id, "limit": limit if limit > MIN_PAGE_ROWS else None, "depth": depth if depth > 1 else None,
+            "node_types": node_types, "created_after": created_after, "created_before": created_before,
+            "modified_after": modified_after, "modified_before": modified_before, "people": people,
+        }
+        if which := which_list(state, NAVIGATE_TOOL_NAME, cursor, call, page):
+            return ToolOutput(success=False, error=which, error_code=INVALID_CALL)
+        pages = ListingPages(state, org_id, NAVIGATE_TOOL_NAME, [
+            listing | {"connector_ids": sorted(connector_ids or ()), "author_ids": sorted(author_ids or ())},
+            # What the turn picked holds for the list as well.
+            turn_people_clauses(state), sorted(selected_node_ids(state)),
+        ], call, cursor, page)
+        limit, listing["depth"] = pages.call["limit"] or MIN_PAGE_ROWS, pages.call["depth"] or 1
+        if pages.call["people"]:
+            # A cursor carries whose records are listed, but not that they are listed at any depth.
+            listing["everywhere"] = True
+
+        handle, cursor, number = pages.resume(cursor, page)
+        if not (handle or cursor) and (said := pages.instead_of(page)):
+            return said if said[0] else ToolOutput(success=False, error=said[1], error_code=INVALID_CALL)
         # A cursor printed in a dated turn names its dates: one from other dates (or none) resumes another listing.
         listing_window = turn_window(state) if state.get(TURN_TIME_RANGE_STATE_KEY) else None
         try:
-            cursor = unwindowed_cursor(cursor, listing_window)
+            # A handle's cursor was read under this turn's dates, and is not printed.
+            cursor = cursor if handle else unwindowed_cursor(cursor, listing_window)
         except ValueError as exc:
             return False, str(exc)
         cursor = cursor.strip() if cursor else None
@@ -759,27 +812,33 @@ class KnowledgeGraph:
                 state, graph_provider, user_key, org_id, ancestor_ids=[], row_ids=[], related_ids=ids,
             ))[2]
 
+        async def read_again(at: str | None, rows: int) -> tuple[list[str], Callable[[str], str | None] | None, str | None]:
+            again = await navigator.navigate(cursor=at, limit=rows, app_names=app_names, **listing)
+            return [row.id for row in again.rows], again.cursor_after, again.pagination.next_cursor if again.pagination else None
+
         try:
+            if handle and cursor is None:
+                # Printed for an earlier question, or by a process that is gone.
+                cursor = await pages.reopen(handle, read_again)
+                log_event(logger, "navigate.page_handle_reopened", node_id=node_id, reopened=cursor is not None)
+                if cursor is None:
+                    return ToolOutput(success=False, error=cannot_go_on(handle, NAVIGATE_TOOL_NAME, pages.call), error_code=INVALID_CALL)
             view = await navigator.navigate(
-                node_id=node_id,
                 name_filter=None,
                 page=page,
                 limit=limit,
-                connector_ids=connector_ids or None,
-                depth=depth,
-                created_at=created_at,
-                updated_at=updated_at,
-                node_types=node_types,
                 app_names=app_names,
                 cursor=cursor,
-                author_ids=author_ids,
+                **listing,
                 **({"cursor_dates": cursor_dates} if cursor_dates else {}),
                 # The turn's dates hold the opened record's links too: a link outside them is never named or fetchable.
                 **({"related_dates": _bounds_only(created_at, updated_at)} if turn_dated else {}),
                 thread_within=nameable_mails,
             )
             if node_id and view.current is None:
-                return False, NODE_NOT_FOUND_MESSAGE
+                return await no_such_node(NODE_NOT_FOUND_MESSAGE)
+            # Before any row is left out below: a handle counts the rows of the listing.
+            listed_ids = [row.id for row in view.rows]
             # The listing names every ancestor the user can open, and every
             # child under the opened node. Neither is the conversation's
             # limit: a parent above a selected group would be named and
@@ -802,7 +861,7 @@ class KnowledgeGraph:
                 # The turn's people and dates hold for the node opened too. The listing opened it as the reader; the
                 # person the run acts for may not open it, and then it reads as not there.
                 refused = await ids_refused_by_turn_filters(state, graph_provider, user_key, org_id, current)
-                return (True, outside_filters_message(state)) if refused else (False, NODE_NOT_FOUND_MESSAGE)
+                return (True, outside_filters_message(state)) if refused else await no_such_node(NODE_NOT_FOUND_MESSAGE)
             if turn_people_clauses(state) is not None and view.pagination is not None:
                 # shortcut: the people are applied to the page the listing read (at most 200 rows, page numbers up to
                 # 50), not pushed into get_nodes, so its totals and positions count records outside them. They are not
@@ -830,6 +889,8 @@ class KnowledgeGraph:
                     f"Listing failed: {exc} knowledgegraph__list_files with a name query, "
                     "or search, can reach its records instead."
                 )
+            if cursor and exc.status_code == HTTPStatus.BAD_REQUEST:
+                return False, f"Listing failed: {exc}. This call listed nothing. {pages.way_on(handle)}"
             return False, f"Listing failed: {exc}"
         except Exception:
             logger.exception("navigate failed for node_id=%s", node_id)
@@ -840,15 +901,28 @@ class KnowledgeGraph:
         # Before the fit below: a page it shortens is not a sparse one.
         rows_read = len(view.rows)
         # Before it too: the fit measures the cursors as they are printed.
+        first_place = view.pagination.start_index if view.pagination else None
+
+        def as_handle(next_cursor: str | None, row_id: str | None) -> str | None:
+            """What is printed for the cursor that goes on after ``row_id``."""
+            return pages.after(next_cursor, listed_ids, row_id, first=first_place, numbered=not view.rows_filtered)
+
+        view.list_arguments, view.said_first = arguments_text(**pages.call | {"node_id": None}), pages.said_first
         if view.pagination is not None:
-            view.pagination.next_cursor = window_cursor(view.pagination.next_cursor, listing_window)
+            view.pagination.next_cursor = as_handle(view.pagination.next_cursor, listed_ids[-1] if listed_ids else None)
             if get_chat_extension().hit_choice(state) is not None:
                 # Others read the answer, and may not be able to open all that the total counts.
                 view.pagination.total = 0
         if (cursor_after := view.cursor_after) is not None:
-            view.cursor_after = lambda row_id: window_cursor(cursor_after(row_id), listing_window)
+            view.cursor_after = lambda row_id: as_handle(cursor_after(row_id), row_id)
         if not _keep_rows_that_fit(state, view, shown_page):
             return False, NO_ROOM_NOTE
+        # A listing still being prepared looked at nothing yet: it has not ended, it says so itself, and no dates note goes with it.
+        preparing = bool(getattr(view, "preparing", False)) and not view.rows
+        if view.pagination is not None and not preparing and (view.pagination.next_cursor or not view.pagination.has_next):
+            # An empty page that was asked for by its number does not tell that the ones before it were read.
+            empty = page > 1 and not (handle or listed_ids)
+            pages.keep(view.pagination.next_cursor, page=number, cut=len(view.rows) < rows_read, empty=empty)
         fetchable = set(_record_ids_in_view(view))
         facts = _listed_facts(view, fetchable)
         renders: list[tuple[str, list[str]]] = []
@@ -886,6 +960,11 @@ class KnowledgeGraph:
             [rid for rid in emitted if rid in fetchable],
             names={n.id: n.name for n in (*view.rows, *view.related, *([view.current] if view.current else []))},
         )
+        remember_shown_nodes(state, {
+            node.id: node.name
+            for node in (*([view.current] if view.current else []), *reversed(path), *view.rows)
+            if node.id in shown and not node.is_placeholder and (node.id not in fetchable or node in path)
+        })
         note_named(state, **_label_ids_in_view(view))
         if view.pagination is not None and not _has_cursors(view):
             text += f"\n\n{NO_CURSOR_NOTE if limit > MIN_PAGE_ROWS else NO_SHORTER_PAGE_NOTE}"
@@ -896,14 +975,13 @@ class KnowledgeGraph:
         # actually applied, so a plain (unfiltered) empty/near-empty listing
         # isn't told to "retry without time filters" for no reason.
         had_time_filters = bool(created_at or updated_at)
-        # A listing still being prepared looked at nothing yet: it says so itself, and no dates note goes with it.
-        preparing = bool(getattr(view, "preparing", False)) and not view.rows
         if turn_dated and rows_read < 3 and not preparing:
             # Dropping the call's own dates cannot widen past the turn's: say what holds the listing instead.
             text += f"\n\n{TURN_DATES_NOTE}" + (
                 " Within them, widen or drop this call's own date filters." if own_dated else ""
             )
-        elif not turn_dated and had_time_filters and rows_read < 3:
+        elif not turn_dated and had_time_filters and rows_read < 3 and not cursor:
+            # The last page of a longer list is short for want of rows, not for its dates.
             text += (
                 "\n\nHint: few/no results with this time range. Try widening the "
                 "range (pad +/- 1 day) or retry without time filters to see all "
@@ -1882,16 +1960,11 @@ class KnowledgeGraph:
             ToolParameter(
                 name="roles",
                 type=ParameterType.ARRAY,
-                description=(
-                    "Optional roles: assignee, reporter, creator, author (a mail's sender, a comment's "
-                    "writer), owner, editor (who last changed a file or page), shared_with (a file's sharees), reviewer, recipient (to/cc of a "
-                    "mail), lead, mentioned, involved. "
-                    "Omit for all."
-                ),
+                description=f"Optional roles: {roles_with_hints()}. Omit for all.",
                 required=False,
                 items={
                     "type": "string",
-                    "enum": list(ROLE_NAMES),
+                    "enum": list(OFFERED_ROLE_NAMES),
                 },
             ),
             ToolParameter(
@@ -2196,8 +2269,8 @@ class KnowledgeGraph:
         record_types: list[str] | None = None,
         page: int = 1,
         limit: int = 20,
-        sort_by: str = "updatedAt",
-        sort_order: str = "desc",
+        sort_by: str | None = None,
+        sort_order: str | None = None,
         cursor: str | None = None,
     ) -> tuple[bool, str]:
         """Name-based listing — calls ops/listing.py execute_list_files."""

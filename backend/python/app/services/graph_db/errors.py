@@ -36,6 +36,11 @@ def violates_unique_constraint(message: str) -> bool:
 _FIXED_MESSAGE_ERRORS = (UniqueConstraintViolation, GraphQueryError, GraphLockUnavailableError)
 
 
+class UndeclaredEdgeCollectionsError(RuntimeError):
+    """A delete met edge collections of the graph that its transaction had not declared. The store remembers them, so the
+    same work in a new transaction declares them: its owner runs it once more."""
+
+
 def error_text_matches(error: BaseException, pattern: re.Pattern[str]) -> bool:
     """Whether ``pattern`` (a store's error code, such as Arango's ``[1200]``) is in ``error``'s text or, for one of the
     errors above, in its cause's: the text its message quoted before it became fixed. Answers yes or no, so the text

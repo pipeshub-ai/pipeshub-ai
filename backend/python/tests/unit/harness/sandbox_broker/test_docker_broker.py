@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import io
 import logging
 import signal
 import subprocess
@@ -13,7 +15,9 @@ from typing import TYPE_CHECKING, Any
 import docker.errors
 import docker.types
 import pytest
+from requests.utils import super_len
 
+from app.harness.sandbox import docker_broker as docker_broker_module
 from app.harness.sandbox.docker_broker import (
     GVISOR_HOST_PIDS_BASE,
     GVISOR_HOST_PIDS_PER_TASK,
@@ -62,6 +66,8 @@ from harness_core.testing.sandbox.contract import run, tar_of, with_mounts
 from .conftest import AGENT_LABEL, DOCKER_TEST_IMAGE
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
     from app.harness.sandbox.docker_client import DockerClientProvider
 
     from .conftest import DockerContractEnv
@@ -394,6 +400,51 @@ class _FakeProvider:
 
 def _broker_on(provider: object, caps: DockerCapabilities = CAPS, **kwargs: Any) -> DockerSandboxBroker:  # noqa: ANN401
     return DockerSandboxBroker(provider=provider, clock=ManualClock(), ids=RandomIds(), capabilities=caps, **kwargs)  # type: ignore[arg-type]
+
+
+async def test_large_uploads_take_turns_on_the_disk_and_small_ones_never_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The broker's disk is the host's: only so many uploads are on it at once, however many arrive."""
+    monkeypatch.setattr(docker_broker_module, "_ARCHIVE_SPOOL_BYTES", 4)
+    asked = asyncio.Queue[None]()
+
+    class _Places(asyncio.Semaphore):
+        async def acquire(self) -> bool:
+            asked.put_nowait(None)
+            return await super().acquire()
+
+    disk = _Places(1)
+    spooled = docker_broker_module._spooled_archive
+
+    async def of(data: bytes) -> AsyncIterator[bytes]:
+        yield data[:3]
+        yield data[3:]
+
+    entered = asyncio.Event()
+
+    async def second() -> bytes:
+        async with spooled(of(b"second"), disk) as file:
+            entered.set()
+            return file.read()
+
+    async with spooled(of(b"first!"), disk) as file:
+        await asked.get()
+        waiting = asyncio.create_task(second())
+        async with spooled(of(b"tiny"), disk) as small:
+            # What requests does to find a body's length: a spooled file would move to disk, with no place there.
+            assert super_len(small) == 4 and isinstance(small, io.BytesIO)
+            assert small.read() == b"tiny"
+        await asked.get()
+        assert not entered.is_set() and file.read() == b"first!"
+    assert await waiting == b"second"
+
+    async def cut() -> AsyncIterator[bytes]:
+        yield b"larger"
+        raise ConnectionError("cut")
+
+    with pytest.raises(ConnectionError):
+        async with spooled(cut(), disk):
+            pass
+    assert not disk.locked(), "a cut upload gives its place back"
 
 
 class TestModesAndRefusals:

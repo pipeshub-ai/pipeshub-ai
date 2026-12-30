@@ -13,10 +13,23 @@ on:
 permissions:
   contents: read
 
+env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   # Which of the jobs below this pull request's changes can affect
   # (scripts/pr_changes.py). Every other event runs them all.
   changes:
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"changes"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -37,8 +50,8 @@ jobs:
         uses: ./.github/actions/pr-changes
 
   validate-backend:
-    needs: changes
-    if: needs.changes.outputs.node_build == 'true'
+    needs: [rerun-gate, changes]
+    if: needs.changes.outputs.node_build == 'true' && !contains(needs.rerun-gate.outputs.passed, '"validate-backend"')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -97,8 +110,8 @@ jobs:
       #     npm test
 
   validate-frontend:
-    needs: changes
-    if: needs.changes.outputs.frontend == 'true'
+    needs: [rerun-gate, changes]
+    if: needs.changes.outputs.frontend == 'true' && !contains(needs.rerun-gate.outputs.passed, '"validate-frontend"')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -177,8 +190,8 @@ jobs:
   # with its thresholds at 0, and frontend-unit-tests merges them and checks the real minimum.
   frontend-unit:
     name: frontend-unit (${{ matrix.shard }}/${{ strategy.job-total }})
-    needs: changes
-    if: needs.changes.outputs.frontend == 'true'
+    needs: [rerun-gate, changes]
+    if: needs.changes.outputs.frontend == 'true' && !contains(needs.rerun-gate.outputs.passed, '"frontend-unit"')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -224,8 +237,8 @@ jobs:
   # Fails unless every shard passed, then holds the shards' coverage, merged, to the minimum in frontend/vitest.config.ts
   # (coverage.thresholds): "Coverage for <metric> does not meet global threshold".
   frontend-unit-tests:
-    needs: [changes, frontend-unit]
-    if: ${{ !cancelled() && needs.changes.outputs.frontend == 'true' }}
+    needs: [rerun-gate, changes, frontend-unit]
+    if: ${{ !cancelled() && needs.changes.outputs.frontend == 'true' && !contains(needs.rerun-gate.outputs.passed, '"frontend-unit-tests"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -263,6 +276,8 @@ jobs:
         run: npx vitest run --merge-reports --coverage
 
   ruff-lint-pr:
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"ruff-lint-pr"') }}
     runs-on: ubuntu-latest
 
     steps:
@@ -341,6 +356,8 @@ jobs:
           echo "$CHANGED_TESTS" | xargs ruff check --select F811 --output-format=concise
 
   pyright-type-check-pr:
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"pyright-type-check-pr"') }}
     runs-on: ubuntu-latest
 
     steps:
@@ -375,6 +392,8 @@ jobs:
           fi
 
   validate-docker-compose:
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"validate-docker-compose"') }}
     runs-on: ubuntu-latest
 
     steps:
@@ -450,6 +469,28 @@ jobs:
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/image_signature_test.sh
 
+      - name: Offline bundle tests
+        if: steps.changes.outputs.changed == 'true'
+        run: bash deployment/docker-compose/tests/offline_bundle_test.sh
+
+      - name: First-run bootstrap tests
+        if: steps.changes.outputs.changed == 'true'
+        run: bash deployment/docker-compose/tests/bootstrap_first_run_test.sh
+
+      - name: PostgreSQL fault soak guard tests
+        if: steps.changes.outputs.changed == 'true'
+        run: bash deployment/docker-compose/tests/pg_fault_soak_guard_test.sh
+
+      # Stubbed and quick, and about files outside this job's list of changed paths, so they always run.
+      - name: AWS install and teardown script tests
+        run: |
+          bash deployment/helm/tests/aws_install_profile_test.sh
+          bash deployment/helm/tests/install_deps_test.sh
+          bash deployment/helm/tests/purge_bucket_test.sh
+
+      - name: Native package signing tests
+        run: bash deployment/native/tests/sign_test.sh
+
       - name: One-click upgrade helper tests
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/updater_test.sh
@@ -506,6 +547,8 @@ jobs:
 
   workflow-lint:
     name: Lint GitHub Actions workflows
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"workflow-lint"') }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -534,6 +577,8 @@ jobs:
   # library only; the network checks (a fresh resolve, hashes against PyPI) run in supply-chain-weekly.yml.
   supply-chain:
     name: Supply chain (locks, installs, image pins)
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"supply-chain"') }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -560,8 +605,8 @@ jobs:
   # the soak kit. T0 imports nothing outside the standard library, pytest and requests.
   loadtest-tests:
     name: Load-test harness tests
-    needs: changes
-    if: needs.changes.outputs.loadtest == 'true'
+    needs: [rerun-gate, changes]
+    if: needs.changes.outputs.loadtest == 'true' && !contains(needs.rerun-gate.outputs.passed, '"loadtest-tests"')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -605,6 +650,8 @@ jobs:
 
   connector-coverage:
     name: Connector integration coverage
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"connector-coverage"') }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code

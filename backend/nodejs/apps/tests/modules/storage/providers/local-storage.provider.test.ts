@@ -31,6 +31,38 @@ function createAdapter(): LocalStorageAdapter {
 describe('LocalStorageAdapter', () => {
   afterEach(() => { sinon.restore() })
 
+  describe('removeUpload', () => {
+    it('succeeds when another removal has taken the folder already', async () => {
+      const home = await fs.mkdtemp(path.join(os.tmpdir(), 'remove-upload-'))
+      try {
+        sinon.stub(os, 'homedir').returns(home)
+        const adapter = createAdapter()
+        const file = (await (adapter as any).uploadPath('org/a/upload', true)) as string
+        await fs.writeFile(file, 'x')
+        sinon.stub(fs, 'readdir').rejects(Object.assign(new Error('gone'), { code: 'ENOENT' }))
+
+        await adapter.removeUpload('org/a/upload')
+      } finally {
+        sinon.restore()
+        await fs.rm(home, { recursive: true, force: true })
+      }
+    })
+  })
+
+  describe('statUpload', () => {
+    it('closes the file when its size cannot be read', async () => {
+      const close = sinon.stub().resolves()
+      sinon.stub(fs, 'open').resolves({ stat: sinon.stub().rejects(new Error('stat failed')), close } as any)
+      const adapter = createAdapter()
+      sinon.stub(adapter as any, 'uploadPath').resolves('/mount/org/a/upload')
+
+      const outcome = await adapter.statUpload('org/a/upload').catch((error: Error) => error.message)
+
+      expect(outcome).to.equal('stat failed')
+      expect(close.calledOnce).to.equal(true)
+    })
+  })
+
   // -------------------------------------------------------------------------
   // constructor
   // -------------------------------------------------------------------------

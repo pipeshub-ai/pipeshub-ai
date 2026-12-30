@@ -12,7 +12,9 @@ from app.agents.actions.knowledge_graph.location import (
     resolve_ancestor_trails,
     shown_location,
 )
+from app.config.constants.arangodb import CollectionNames
 from app.models.source_dates import epoch_ms
+from app.modules.retrieval.person_identity import is_address
 from app.modules.retrieval.person_roles import (
     AUTHOR_FACET_ROLES,
     LAST_MODIFIED_FACET_ROLES,
@@ -39,11 +41,13 @@ PEOPLE_ROLES = ("author", "lastModifiedBy")
 
 def people_view(summary: Mapping[str, Any] | None, viewer_node_ids: Collection[str]) -> dict[str, dict | None]:
     """A record's people as a reader sees them: ``{"author", "lastModifiedBy"}``, each ``{"id", "name",
-    "isCurrentUser"}`` or None. ``isCurrentUser`` is true only for the reader's own graph user."""
+    "isCurrentUser"}`` or None. ``isCurrentUser`` is true only for the reader's own graph user. A non-member's
+    name that carries an e-mail address is no name, so that person is left out."""
     out: dict[str, dict | None] = {}
     for role in PEOPLE_ROLES:
         person = (summary or {}).get(role)
-        out[role] = None if not person else {
+        by_address = person and person.get("collection") == CollectionNames.PEOPLE.value and is_address(person["name"])
+        out[role] = None if not person or by_address else {
             "id": person["id"],
             "name": person["name"],
             "isCurrentUser": person.get("collection") == _USERS and person["id"] in viewer_node_ids,

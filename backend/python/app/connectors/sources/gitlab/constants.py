@@ -125,6 +125,8 @@ _GITLAB_SYNC_RATE_LIMIT_MAX_WAIT_SECONDS = 3660.0
 _GITLAB_RATE_LIMIT_MAX_WAIT_SECONDS = 60.0
 # A refusal that says nothing about when to come back: a minute, doubled each time.
 _GITLAB_RATE_LIMIT_DEFAULT_WAIT_SECONDS = 60.0
+# While a person waits for a filter list: a longer limit is told to them instead.
+_GITLAB_PERSON_RATE_LIMIT_MAX_WAIT_SECONDS = 5.0
 # When an answer says this few calls are left in the window, or a call is refused,
 # new calls of the connector hold until the window resets, for at most
 # _GITLAB_RATE_LIMIT_PACE_MAX_SECONDS, instead of each spending a request to be

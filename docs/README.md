@@ -8,6 +8,7 @@ For comprehensive guidance and resources, refer to our documentation:
 In-repo design docs:
 
 - [Connectors — design, decisions, permissions, error logging and testing for building a connector](./connectors/) (start at [CONNECTOR.md](../CONNECTOR.md))
+- [Custom sources — send your own content to PipesHub: create a source, push items with their readers, upload files, limits and errors](../backend/python/app/connectors/sources/custom_source/README.md) (running one: [operations](./custom-source-operations.md))
 - [How the context layer works: Blocks, hierarchy and knowledge graph, agent tools, permissions, agent loop](./context-layer.md)
 - [Indexing service — architecture, data flow, admission control, and the throughput-collapse root cause](./indexing-service.md)
 - [Paid calls — the parse's paid model calls through the application pods' endpoint: the plan, the grant, the per-record path, the ceilings and the rules](./paid-calls.md)
@@ -20,6 +21,7 @@ In-repo design docs:
 - [API Toolsets — agent tools from the OpenAPI spec of an internal REST API: setup, writing a spec agents use well, security, design](./api-toolsets.md)
 - [Answer rules — the ANSWER_COMPOSITION_RULES, THOROUGH_RETRIEVAL and MULTI_STEP_ANSWER_RULES switches](./answer-rules.md)
 - [Lost or changed SECRET_KEY — restore it, or replace stored settings through the explicit, audited action](./deployment/lost-secret-key-recovery.md)
+- [Coding sessions — Claude Code sessions as searchable records, and the plugin that uploads them](./coding-sessions.md)
 - [Local Repository store — put it on a volume of its own, and the limits it derives](./deployment/local-repository-store.md)
 - [Vector database sizing — how much memory Qdrant needs for a given corpus, and the Services page warning](./deployment/vector-db-sizing.md)
 - [Upgrading to Qdrant 1.20 and the self-correcting vector layout — what changes for existing deployments, what to watch, how to opt out](./deployment/upgrading-vector-storage.md)

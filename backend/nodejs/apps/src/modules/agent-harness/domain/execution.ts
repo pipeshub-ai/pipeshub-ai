@@ -386,6 +386,11 @@ export interface RunInputSnapshot {
    * sent to a worker (`workerInput`).
    */
   reply?: RunReplyTarget;
+  /**
+   * What the build's maker of answer fields needs to know of this input (`setHostInputBasis`), kept readable since the
+   * rest is sealed at rest. Set only by admission; Node's alone, never sent to a worker (`workerInput`).
+   */
+  hostBasis?: Record<string, unknown>;
 }
 
 /** A Slack thread: the bot configuration that answers it, and the thread's channel and root message. */

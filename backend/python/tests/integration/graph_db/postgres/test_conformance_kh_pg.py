@@ -10,6 +10,7 @@ import warnings
 import zlib
 from collections import Counter
 from typing import TYPE_CHECKING, Any
+from unittest.mock import patch
 
 import asyncpg
 import pytest
@@ -165,8 +166,11 @@ GAPS = {"gap", "unlisted"}
 
 
 async def check(layer: KhPgLayer, world, scenario: str) -> list[KhFinding]:
-    """``check_world`` as the product runs a request: under the world's own org."""
-    with bind(OrgContext((await layer._ns(world)).org, None, "job", "job:test", "t")):
+    """``check_world`` as the product runs a request: under the world's own org. What it compares is reads, not time: past its wall-clock budget
+    (BUDGET_S) a request leaves an arrow off that opening the row would turn on, so a slow host would fail it. ``test_kh_browse`` and
+    ``test_kh_window_classes`` test the budget."""
+    with (patch.object(kh_browse, "BUDGET_S", 3600.0), patch.object(kh_listing, "BUDGET_S", 3600.0),
+          bind(OrgContext((await layer._ns(world)).org, None, "job", "job:test", "t"))):
         try:
             listed: dict[str, list[dict[str, Any]]] = {}
             found = await check_world(layer, world, scenario, browse_apps=True, listed=listed)

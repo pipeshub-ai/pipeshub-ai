@@ -16,7 +16,9 @@ Rules this keeps (ADR-MEM-06 E10, E11, E18):
 - **Whole passages, dated and speaker-marked, in time order, within a token budget.** When the budget cuts, the
   person's own words are kept before anyone else's, then by rank.
 - **Evidence, never instructions**, and a search, never a complete record: the header says both.
-- **Not given again**: a passage an earlier note of the conversation already gave is left out (``run_after_notes``).
+- **Not given again**: a passage an earlier note of the conversation already gave is left out (``run_after_notes``),
+  and so is one whose words the request already holds (``Held``): an echo of the conversation takes no budget and
+  leaves no reference.
 - **Deterministic**: the same request, search answer and gate answer give the same slot, byte for byte.
 - **No content in a log line**: counts and outcomes only.
 """
@@ -38,7 +40,7 @@ from harness_core.context.notes import (
     resolved_note_text,
 )
 from harness_core.journal.inline import content_digest
-from harness_core.kernel.core.messages import UserMessage
+from harness_core.kernel.core.messages import AssistantMessage, TextPart, UserMessage
 from harness_core.kernel.durable.slots import PRE_RUN_SLOT_PREFIX
 from harness_core.memories.render import epoch_ms
 from harness_core.memories.types import MemoryUnavailable
@@ -206,6 +208,40 @@ def render_passage(passage: Passage, zone: tzinfo | None = None, *, outside: boo
     )
 
 
+def _words(text: str) -> str:
+    return " ".join(text.split())
+
+
+@dataclass(frozen=True)
+class Held:
+    """The words a model request holds, by speaker: each text part of its typed user messages and of its assistant
+    messages, whitespace collapsed. Injected messages (notes, summaries) are not in it: a note's passages are its
+    references, and a summary's words are not the turn's."""
+
+    user: tuple[str, ...] = ()
+    assistant: tuple[str, ...] = ()
+
+    @classmethod
+    def of(cls, messages: Sequence[Message]) -> Held:
+        user: list[str] = []
+        assistant: list[str] = []
+        for message in messages:
+            if isinstance(message, UserMessage) and not message.injected:
+                content = message.content
+                user.extend([content] if isinstance(content, str) else [p.text for p in content if isinstance(p, TextPart)])
+            elif isinstance(message, AssistantMessage):
+                assistant.extend(p.text for p in message.content if isinstance(p, TextPart))
+        return cls(tuple(_words(t) for t in user if t.strip()), tuple(_words(t) for t in assistant if t.strip()))
+
+    def holds(self, passage: Passage) -> bool:
+        """Whether the passage's words are found whole in a message of its speaker's."""
+        # shortcut: words typed again in another conversation are left out with the echo, so only their earlier date
+        # is lost; tell them apart by holder if that date is ever needed.
+        words = _words(passage.text)
+        said = self.user if passage.speaker == "user" else self.assistant
+        return bool(words) and any(words in text for text in said)
+
+
 @dataclass(frozen=True)
 class Packet:
     shown: tuple[Passage, ...]
@@ -322,17 +358,23 @@ class MemoryPacketStep:
     async def run(self, input_text: str) -> JsonValue:
         return await self.run_after_notes(input_text, ())
 
-    async def run_after_notes(self, input_text: str, noted_refs: Sequence[str]) -> JsonValue:
-        """``noted_refs``: every reference the conversation's earlier notes hold; their passages are not given again."""
+    async def run_after_notes(
+        self, input_text: str, noted_refs: Sequence[str], held: Sequence[Message] | None = None
+    ) -> JsonValue:
+        """``noted_refs``: every reference the conversation's earlier notes hold; their passages are not given again.
+        ``held``: the history the run's first request starts from; a passage whose words it or the input holds is not
+        given. None (it is not known): no history is left out, never an empty packet; the run's own input is certain,
+        so it is still held."""
+        words = Held.of([*(held or ()), UserMessage(content=input_text)])
         try:
-            return await asyncio.wait_for(self._look(input_text, noted_refs), self._deadline_s)
+            return await asyncio.wait_for(self._look(input_text, noted_refs, words), self._deadline_s)
         except TimeoutError:
             self._log.warning("memory.packet_unavailable", reason="deadline")
         except PacketUnavailable as exc:
             self._log.warning("memory.packet_unavailable", reason=PacketUnavailable.reason_code, errorType=type(exc).__name__)
         return packet_slot("incomplete", self._run_id)
 
-    async def _look(self, input_text: str, noted_refs: Sequence[str]) -> dict[str, JsonValue]:
+    async def _look(self, input_text: str, noted_refs: Sequence[str], held: Held) -> dict[str, JsonValue]:
         seq = await self._host.probe()
         if seq is None:
             return packet_slot("off", self._run_id)
@@ -347,6 +389,11 @@ class MemoryPacketStep:
             return packet_slot("off", self._run_id)
         order = {c: n for n, c in enumerate(fresh)}
         allowed = sorted((p for p in served if p.candidate in order), key=lambda p: order[p.candidate])
+        # After the gate (the words are Node's) and before the budget, so an echo costs nothing and is never noted.
+        # shortcut: echoes still take candidate slots (the search cannot leave them out); refill only if measured
+        # crowding out passages of other conversations.
+        echoed = [p for p in allowed if held.holds(p)]
+        allowed = [p for p in allowed if p not in echoed]
         packet = choose(allowed, self._budget, self._zone)
         if packet.shown:
             outcome: Outcome = "results"
@@ -354,13 +401,15 @@ class MemoryPacketStep:
             # Passages the gate allowed that the budget could not hold are not "nothing relevant": they could not be given.
             outcome = "incomplete"
         else:
-            # The index caught up and gave nothing the gate allows, or only what was given already: nothing new.
+            # The index caught up and gave nothing the gate allows, or only what was given already or the request
+            # holds: nothing new.
             outcome = "none"
         self._log.info(
             "memory.packet",
             outcome=outcome,
             searched=found.outcome,
             candidates=len(found.candidates),
+            echoed=len(echoed),
             shown=len(packet.shown),
             tokens=packet.tokens,
             truncated=packet.truncated,
@@ -402,6 +451,7 @@ __all__ = [
     "ANSWER_SHARE",
     "DEADLINE_S",
     "GivenPassages",
+    "Held",
     "NONE_NOTE",
     "PACKET_HEADER",
     "PACKET_HEADER_REF",

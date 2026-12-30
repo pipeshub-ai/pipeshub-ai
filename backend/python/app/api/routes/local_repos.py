@@ -43,7 +43,12 @@ from app.connectors.core.constants import ConnectorRequestKeys as K
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.modules.code_graph.enabled import CODE_GRAPH_ENABLED
 from app.services.graph_db.conditions import NOT_TRUE, Cond
-from app.connectors.core.sync.sync_dispatcher import SyncSpec, get_dispatcher
+from app.connectors.core.sync.sync_dispatcher import (
+    SubmitResult,
+    SyncSpec,
+    get_dispatcher,
+    submit_or_owe,
+)
 from app.connectors.sources.local_folder import scan
 from app.connectors.sources.local_repo import store
 from app.connectors.sources.local_repo.connector import (
@@ -56,7 +61,7 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import read_or_503
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import AsyncIterator, Callable
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +134,9 @@ NEWER_RELEASE = {
 }
 
 
+BUSY = {"reasonCode": "repository_busy", "message": "This repository is busy (another request is changing it); try again in a moment"}
+
+
 def _graph_unavailable() -> HTTPException:
     """The one refusal for a graph read (the repository's connector, its failed files) that could not be answered just now: the same shape as the
     other refusals (``detail.reasonCode``), with ``Retry-After``, because a retry helps."""
@@ -138,7 +146,9 @@ def _graph_unavailable() -> HTTPException:
 
 
 def _refusal(exc: store.StoreError) -> JSONResponse | None:
-    """The answer for a repository whose stored state cannot be used, or None for any other store error."""
+    """The answer for a repository whose stored state cannot be used, or that another request holds; None for any other store error."""
+    if exc.reason == "repository_busy":
+        return JSONResponse(status_code=503, headers={"Retry-After": "5"}, content={"detail": BUSY})  # the body ``_guarded`` gives
     if exc.reason == "state_unreadable":
         return JSONResponse(status_code=409, content={"detail": UNREADABLE, "error": {"reasonCode": UNREADABLE["reasonCode"], "message": UNREADABLE["message"]}})
     if exc.reason == "removal_incomplete":
@@ -183,11 +193,44 @@ REKICK_AFTER_MS = 20_000
 STUCK_AFTER_MS = 120_000
 # At most this many failed files are named in a status; ``indexing.failed`` still counts them all.
 FAILED_FILES_SHOWN = 50
-# shortcut: these locks, and the store's thread locks, serialise work inside one process. They hold because the connectors service runs one
-# worker (app.edition_services.max_connector_workers() == 1); with more, two processes could write one mirror at once, so move the locks
-# to the database (or a file lock on the repository directory) before raising that number.
-_register_locks: dict[str, asyncio.Lock] = {}
-_user_register_locks: dict[tuple[str, str], asyncio.Lock] = {}  # taken before the repository's own lock: the repository count is checked, then spent
+# Registrations of one user queue here, in order, and then take store.registration_lock, which holds across processes: the repository count is
+# checked, then spent, and a registration under way is not removed.
+_user_register_locks: dict[tuple[str, str], asyncio.Lock] = {}
+
+
+class _Turn:
+    """A registration's turn: what is left of its wait, and the removal of what stood under its key."""
+
+    def __init__(self, repo: store.Repo) -> None:
+        self.repo, self.deadline, self.removed = repo, time.monotonic() + store.REGISTRATION_LOCK_WAIT_SECONDS, False
+
+    async def remove(self, fn: Callable[..., bool], *args: Any) -> None:  # noqa: ANN401
+        """Run ``fn``, a removal of the repository. Its lock is waited for only as long as the turn's own wait has left: the user's other
+        registrations wait behind this one."""
+        while (done := await store.finish_in_thread(store.remove_if_free, self.repo, fn, *args)) is None:
+            if time.monotonic() >= self.deadline:
+                raise store.StoreError("repository_busy")
+            await asyncio.sleep(0.05)
+        self.removed = self.removed or done[0]
+
+
+@contextlib.asynccontextmanager
+async def _registering(org_id: str, user_id: str, repo: store.Repo) -> AsyncIterator[_Turn]:
+    """The user's turn to register; ``StoreError('repository_busy')`` when it does not come within one wait, both locks together."""
+    turn = _Turn(repo)
+    queue = _user_register_locks.setdefault((org_id, user_id), asyncio.Lock())
+    try:
+        async with asyncio.timeout(store.REGISTRATION_LOCK_WAIT_SECONDS):
+            await queue.acquire()
+    except TimeoutError:
+        raise store.StoreError("repository_busy") from None
+    try:
+        async with store.registration_lock(repo.dir.parent, turn.deadline - time.monotonic()):
+            yield turn
+    finally:
+        queue.release()
+        if turn.removed:  # its bytes, when the removal found the store's lock busy: waited for with the user's locks released
+            await store.finish_in_thread(repo.forget_removed)
 
 
 class _Body(BaseModel):
@@ -310,8 +353,7 @@ async def _guarded(fn: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
         return await asyncio.to_thread(fn, *args, **kwargs)
     except store.StoreError as exc:
         if exc.reason == "repository_busy":
-            raise HTTPException(status_code=503, headers={"Retry-After": "5"}, detail={
-                "reasonCode": "repository_busy", "message": "This repository is busy (another request is changing it); try again in a moment"}) from exc
+            raise HTTPException(status_code=503, headers={"Retry-After": "5"}, detail=BUSY) from exc
         raise
     except FileNotFoundError as exc:  # the repository was removed while the call ran
         raise HTTPException(status_code=404, detail="Repository not found") from exc
@@ -326,16 +368,23 @@ async def _guarded(fn: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
 
 
 async def _kick(request: Request, repo: store.Repo, connector_id: str, incarnation: str | None = None) -> None:
-    await _kick_org(_caller(request)[0], repo, connector_id, incarnation)
+    await _kick_org(_caller(request)[0], request.app.state.graph_provider, repo, connector_id, incarnation)
 
 
-async def _kick_org(org_id: str, repo: store.Repo, connector_id: str, incarnation: str | None = None) -> None:
-    """Start a sync of ``connector_id`` and stamp the kick. The stamp lands only on that connector's repository and, with ``incarnation``, only on
-    that one, never on one registered again under the key."""
+async def _kick_org(org_id: str, graph: Any, repo: store.Repo, connector_id: str, incarnation: str | None = None) -> None:  # noqa: ANN401
+    """Start a sync of ``connector_id``, or have the one running followed by another, and stamp the kick. The stamp lands only on that
+    connector's repository and, with ``incarnation``, only on that one, never on one registered again under the key."""
     dispatcher = get_dispatcher()
     if dispatcher is None:
-        return  # the connector's own schedule will still pick the files up
-    await dispatcher.submit(SyncSpec(connector_id=connector_id, connector_name=LOCAL_REPO_CONNECTOR_NAME, org_id=org_id))
+        return  # a status poll starts it once there is one
+    try:
+        result = await submit_or_owe(dispatcher, graph, SyncSpec(connector_id=connector_id, connector_name=LOCAL_REPO_CONNECTOR_NAME, org_id=org_id))
+    except Exception as exc:
+        # The files are published, so the push is not reported as failed. Without a stamp the next status poll starts the sync.
+        log_failure(logger, "local_repo.kick_failed", exc, include_error_text=False, level=logging.WARNING, connector_id=connector_id)
+        return
+    if result is SubmitResult.FAILED:
+        return  # not queued (the dispatcher logged why): unstamped, for the next status poll to start it
     # The sync is started whatever happens to the stamp, which only spaces out the status poll's restarts: a stamp that fails costs at most an
     # early restart, and must not report the started sync as refused.
     try:
@@ -359,7 +408,7 @@ class _Kick:
             return not taken
 
 
-def _kick_when_published(org_id: str, repo: store.Repo, loop: asyncio.AbstractEventLoop, once: _Kick,
+def _kick_when_published(org_id: str, graph: Any, repo: store.Repo, loop: asyncio.AbstractEventLoop, once: _Kick,  # noqa: ANN401
                          incarnation: str | None = None) -> Callable[[], None]:
     """What the build's thread runs once it has published: the sync is started from here, so a push that was answered before its build finished (a large
     repository) does not wait for a status poll or the schedule. The thread hands the work to the service's own loop."""
@@ -368,7 +417,7 @@ def _kick_when_published(org_id: str, repo: store.Repo, loop: asyncio.AbstractEv
         connector_id = (repo.meta_of(incarnation) or {}).get("connectorId")
         if not connector_id or loop.is_closed() or not once.claim():
             return
-        asyncio.run_coroutine_threadsafe(_kick_org(org_id, repo, connector_id, incarnation), loop).result(timeout=60)
+        asyncio.run_coroutine_threadsafe(_kick_org(org_id, graph, repo, connector_id, incarnation), loop).result(timeout=60)
 
     return kick
 
@@ -556,6 +605,14 @@ async def _ask_for_owed_build(graph: Any, org_id: str, user_id: str, connector_i
         log_failure(logger, "local_repo.graph_build_request_failed", exc, include_error_text=False, level=logging.WARNING, connector_id=connector_id)
 
 
+async def _discard_connector(connector_id: str, request: Request, graph: Any) -> None:  # noqa: ANN401
+    """Delete a connector a registration made and could not keep. A failure to delete it does not replace the registration's own answer."""
+    try:
+        await delete_connector_instance(connector_id, request, graph)
+    except Exception as exc:
+        log_failure(logger, "local_repo.connector_not_discarded", exc, include_error_text=False, level=logging.WARNING, connector_id=connector_id)
+
+
 # --------------------------------------------------------------------------------------------- calls
 @router.put("/{repo_key}", dependencies=[WRITE])
 async def register(request: Request, repo_key: str, body: RegisterBody | None = None) -> JSONResponse:
@@ -567,7 +624,7 @@ async def register(request: Request, repo_key: str, body: RegisterBody | None = 
     name = (body.name if body and body.name else None) or "local-repository"
     # Connector names are unique per user; two clones with one folder name must both register.
     instance_name = f"{name} [{hashlib.sha256(repo_key.encode()).hexdigest()[:10]}]"  # of the whole key: keys may share a prefix
-    async with _user_register_locks.setdefault((org_id, user_id), asyncio.Lock()), _register_locks.setdefault(str(repo.dir), asyncio.Lock()):
+    async with _registering(org_id, user_id, repo) as turn:
         try:
             meta = await asyncio.to_thread(repo.meta)
         except FileNotFoundError:
@@ -586,7 +643,7 @@ async def register(request: Request, repo_key: str, body: RegisterBody | None = 
             raise HTTPException(status_code=409, detail={"reasonCode": "repository_deleting", "message": "This repository is being deleted"})
         if leftover:
             try:
-                await asyncio.to_thread(repo.clear_leftover)  # no connector is removing it: known garbage, taken under the repository lock before the new one is made
+                await turn.remove(repo.clear_leftover)  # no connector is removing it: known garbage, taken under the repository lock before the new one is made
             except store.StoreError as exc:
                 if exc.reason != "remove_failed":
                     raise
@@ -594,31 +651,43 @@ async def register(request: Request, repo_key: str, body: RegisterBody | None = 
         created = instance is None
         if created:  # a repository the limit names whose connector is gone: the connector made for it would be a new one
             await refuse_new_source_with_connection_limit(request)
+        if created and meta.get("connectorId"):
+            # Its connector was deleted and the clean-up has not removed the files yet. They are that connector's: the new one starts empty.
+            try:
+                await turn.remove(repo.destroy, meta["connectorId"])
+            except store.StoreError as exc:
+                if exc.reason != "remove_failed":
+                    raise
+                raise HTTPException(status_code=500, detail="The files of an earlier registration of this repository could not be removed from the server") from exc
         if created and not repo.exists() and await asyncio.to_thread(repo.user_repos) >= repo.limits["maxReposPerUser"]:
             raise HTTPException(status_code=409, detail={"reasonCode": "repository_limit", "limit": repo.limits["maxReposPerUser"],
                                                          "message": f"You already have {repo.limits['maxReposPerUser']} repositories on this server, the most one person may keep. Remove one first."})
         if created:
-            await asyncio.to_thread(repo.save_meta, name=name, connectorId=None)
+            await store.finish_in_thread(repo.save_meta, name=name, connectorId=None)
             made = await create_connector_instance(_as_json_request(request, {
                 K.CONNECTOR_TYPE: LOCAL_REPO_CONNECTOR_NAME, K.INSTANCE_NAME: instance_name, K.SCOPE: "personal",
                 K.CONFIG: {"auth": {}, "sync": {"selectedStrategy": "SCHEDULED", "customValues": {REPO_KEY: repo_key}}},
             }), graph)
             connector_id = made["connector"]["connectorId"]
-            if not await asyncio.to_thread(repo.update_meta, connectorId=connector_id):
-                with contextlib.suppress(Exception):  # deleted while it was being registered: the connector just made has no repository, so it goes too
-                    await delete_connector_instance(connector_id, request, graph)
+            try:
+                recorded = await store.finish_in_thread(repo.update_meta, connectorId=connector_id)
+            except Exception:  # no marker names the connector just made: left in place, its name would refuse the retry
+                await _discard_connector(connector_id, request, graph)
+                raise
+            if not recorded:  # deleted while it was being registered: the connector just made has no repository, so it goes too
+                await _discard_connector(connector_id, request, graph)
                 raise HTTPException(status_code=404, detail="Repository not found")
             await toggle_connector_instance(connector_id, _as_json_request(request, {"type": "sync"}), graph)
         elif not instance.get("isActive"):  # an earlier register created it but could not turn it on
             await toggle_connector_instance(meta["connectorId"], _as_json_request(request, {"type": "sync"}), graph)
         if not created and meta.get("name") != name and body and body.name:
             # The repository first: one registered again under the key meanwhile refuses it, and then the connector is not renamed either.
-            if not await asyncio.to_thread(repo.update_meta, only_connector_id=meta["connectorId"], name=name):
+            if not await store.finish_in_thread(repo.update_meta, only_connector_id=meta["connectorId"], name=name):
                 raise HTTPException(status_code=404, detail="Repository not found")
             try:
                 await update_connector_instance_name(meta["connectorId"], _as_json_request(request, {"instanceName": instance_name}), graph)
             except BaseException:  # the old name again, so the next register sees a change and repeats the rename
-                await asyncio.to_thread(repo.update_meta, only_connector_id=meta["connectorId"], name=meta.get("name"))
+                await store.finish_in_thread(repo.update_meta, only_connector_id=meta["connectorId"], name=meta.get("name"))
                 raise
     return JSONResponse(status_code=201 if created else 200, content={**await _status(request, repo, with_limits=True), "created": created})
 
@@ -665,7 +734,7 @@ async def commit(request: Request, repo_key: str, body: CommitBody | None = None
     # The repository this call commits: one removed and registered again under the key meanwhile is another, and this call answers 404 rather
     # than queue a commit on it, write its counts on it, take its epochs for this push's publication, kick its connector or report its status.
     incarnation = await _guarded(repo.ensure_incarnation)
-    status = await _guarded(repo.request_commit, _kick_when_published(org_id, repo, asyncio.get_running_loop(), once, incarnation),
+    status = await _guarded(repo.request_commit, _kick_when_published(org_id, request.app.state.graph_provider, repo, asyncio.get_running_loop(), once, incarnation),
                             incarnation=incarnation)
     # A small repository is published before this call returns; a large one is not waited for (the proxy times out at 120 s): the reply carries
     # the epoch and the client polls ``commit`` in the status until ``committedEpoch`` reaches it.
@@ -769,8 +838,10 @@ async def list_repos(request: Request) -> dict[str, Any]:
 async def _remove_unclaimed(repo: store.Repo, repo_key: str) -> JSONResponse:
     """The DELETE of a key whose repository names no connector: decided under the repository lock, so a repository registered since is left."""
     try:
-        await asyncio.to_thread(repo.remove_unclaimed)
+        await store.remove_under_registration_lock(repo, repo.remove_unclaimed)
     except store.StoreError as exc:
+        if exc.reason == "repository_busy":
+            raise  # nothing was changed: retry
         raise HTTPException(status_code=500, detail="The repository's files could not be removed from the server") from exc
     return JSONResponse(status_code=202, content={"repoKey": repo_key, "state": "deleting"})
 
@@ -803,10 +874,32 @@ async def remove(request: Request, repo_key: str) -> JSONResponse:
         raise HTTPException(status_code=404, detail="Repository not found")
     if not connector_id:  # no marker by now, or one that names none: what is there goes only if no connector claims it when the lock is held
         return await _remove_unclaimed(repo, repo_key)
-    if await _instance(request, connector_id) is not None:
-        await delete_connector_instance(connector_id, request, await get_graph_provider(request))
+    accepted = JSONResponse(status_code=202, content={"repoKey": repo_key, "state": "deleting"})
+    instance = await _instance(request, connector_id)
+    deleting = instance is not None
+    if deleting:
+        # DELETING set by another request is not yet a deletion: it is cleared when that deletion is refused or cannot be recorded, and the
+        # connector is kept. So its files are not touched here; the deletion removes them. The repeated DELETE is answered as the first was.
+        if instance.get("status") == "DELETING":
+            return accepted
+        try:
+            await delete_connector_instance(connector_id, request, await get_graph_provider(request))
+        except HTTPException as exc:
+            if exc.status_code != 409:
+                raise
+            current = await _instance(request, connector_id)  # another DELETE may have started it since the read above
+            if current is None:
+                deleting = False  # deleted meanwhile: the files go below, if the deletion left any
+            elif current.get("status") != "DELETING":
+                raise
+            else:
+                return accepted
     try:
-        await asyncio.to_thread(repo.destroy, connector_id)
+        await store.remove_under_registration_lock(repo, repo.destroy, connector_id)
     except store.StoreError as exc:
+        if exc.reason == "repository_busy":
+            if not deleting:
+                raise  # no connector's deletion will remove the files: retry
+            return accepted  # the connector's deletion, started above, removes them
         raise HTTPException(status_code=500, detail="The repository was removed from the index, but its files could not be removed from the server") from exc
-    return JSONResponse(status_code=202, content={"repoKey": repo_key, "state": "deleting"})
+    return accepted

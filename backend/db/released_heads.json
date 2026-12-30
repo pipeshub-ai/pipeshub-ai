@@ -1,28 +1,19 @@
 {
-  "release": "v1.3.0",
+  "release": "v2.0.0",
   "epochs": {
-    "content": 3,
-    "conversation": 2,
-    "graph": 18,
-    "identity": 5,
-    "integrations": 2,
-    "kernel": 18,
-    "kg": 20,
-    "oauth": 6,
-    "platform": 10,
-    "platform_data": 5,
-    "retrieval": 6
+    "content": 8,
+    "conversation": 21,
+    "graph": 55,
+    "harness": 18,
+    "identity": 13,
+    "integrations": 4,
+    "kernel": 27,
+    "kg": 42,
+    "migration": 3,
+    "oauth": 8,
+    "platform": 32,
+    "platform_data": 14,
+    "retrieval": 17
   },
-  "edited": [
-    "conversation_0002",
-    "graph_0014",
-    "graph_0015",
-    "graph_0016",
-    "graph_0017",
-    "graph_0018",
-    "kg_0019",
-    "kg_0020",
-    "platform_data_0005",
-    "retrieval_0005"
-  ]
+  "edited": []
 }

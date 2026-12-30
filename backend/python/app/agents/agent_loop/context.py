@@ -281,6 +281,8 @@ class AgentContext(BaseModel):
     client_name: str | None = None
     is_assistant: bool = False
     chat_streaming: bool = True
+    # False: the caller's token may not write skills (no `skill:write`), so the run may not either.
+    can_write_skills: bool = True
     tool_approval: Any = None
     # A card reply's option ids (`card_answers.CardAnswer`), as sent; the build keeps them only once they check
     # against a card the history showed.
@@ -686,6 +688,7 @@ class AgentContext(BaseModel):
             ),
             is_assistant=bool(state.get("is_assistant_chat", False)),
             chat_streaming=state.get("chat_streaming", True) is not False,
+            can_write_skills=state.get("can_write_skills", True) is not False,
             tool_approval=_tool_approval_answer(state.get("tool_approval")),
             card_answers=_card_answers(state.get("card_answers")),
             open_card_reply=state.get("open_card_reply") if isinstance(state.get("open_card_reply"), bool) else None,
@@ -924,6 +927,7 @@ class AgentContext(BaseModel):
             # citation payload — see `remember_record_ids()` in chat_state.py.
             "known_record_ids": set(),
             "known_record_names": {},
+            "known_node_names": {},
             "tool_records": [],
             "citation_ref_mapper": None,
             # TEMPORARY token-savings experiment — see `RecordIdShortener` in

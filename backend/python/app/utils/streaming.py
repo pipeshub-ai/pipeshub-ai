@@ -21,6 +21,7 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_mistralai import ChatMistralAI
 from langchain_openai import AzureChatOpenAI, ChatOpenAI
 from pydantic import BaseModel, ValidationError
+from yarl import URL
 
 from app.agent_loop_lib.transport.provider_conflicts import (
     refused_cache_params,
@@ -179,6 +180,30 @@ ANTHROPIC_LEGACY_MODEL_PATTERNS = [
 ]
 
 
+# Every character a percent-encoded URL may hold, with "%" only as the start of an escape.
+# Brackets only enclose an IPv6 host; anywhere else yarl quotes them.
+_PERCENT_ENCODED_URL = re.compile(r"(?:[A-Za-z0-9\-._~:/?#@!$&'()*+,;=]|%[0-9A-Fa-f]{2})*")
+_IPV6_HOST = re.compile(r"^(?P<authority>[A-Za-z][A-Za-z0-9+.\-]*://(?:[^/?#@\[\]]*@)?)\[[0-9A-Fa-f:.]+\]")
+
+
+def _url_to_request(url: str) -> URL | str:
+    """The URL to hand aiohttp, sent exactly as given when it is already percent-encoded.
+
+    Given a str, yarl drops "." and ".." path segments, so an object named "a/./b" would be
+    requested as "a/b" and its presigned signature would no longer match. A URL holding
+    characters that still need quoting is left to yarl as before, and so is one yarl
+    rejects (a bad port, say), so aiohttp still reports it as an invalid URL.
+    """
+    if not _PERCENT_ENCODED_URL.fullmatch(_IPV6_HOST.sub(r"\g<authority>", url, count=1)):
+        return url
+    try:
+        # The checks yarl makes of a str; given encoded=True it skips them.
+        URL(url)
+    except ValueError:
+        return url
+    return URL(url, encoded=True)
+
+
 async def stream_content(
     signed_url: str,
     record_id: str | None = None,
@@ -237,7 +262,7 @@ async def stream_content(
             # Make request - presigned URLs include all necessary authentication in the URL itself
             # We don't modify headers to avoid breaking the signature
             async with session.get(
-                signed_url,
+                _url_to_request(signed_url),
                 allow_redirects=True
             ) as response:
                 if response.status != HttpStatusCode.SUCCESS.value:

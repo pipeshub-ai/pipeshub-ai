@@ -1661,8 +1661,11 @@ pack_questions:
       # as contradicted whenever a right answer added that the renewal still has
       # to be signed (the call notes' target is 31 May), because any risk at all
       # conflicts with "no longer at risk"; it does not conflict with "on track".
+      # Not "is now on track": the plan is dated 16 April, so the further the demo is
+      # from April, the more a right answer says "back on track as of 16 April". On
+      # 2026-12-27 that was judged missing in 3 of 4 answers.
       answer_must_state:
-        - "The Northwind Traders renewal is now on track."
+        - "The Northwind Traders renewal is back on track."
       must_not_cite: [drive-pricing-2026, drive-billing-resilience]
       personas: { alice: cites, bob: cites }
     - id: s2

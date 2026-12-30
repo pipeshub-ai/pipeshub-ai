@@ -65,6 +65,14 @@ class OracleTest(unittest.TestCase):
         # CTL-6: the engine works as the loop's code_task child.
         self.assertEqual((e["executor"], e["effects"]), ("loop+code_task:opencode", 0))
 
+    def test_an_approval_nobody_answers_lets_a_chat_turn_finish_and_ends_a_firing(self) -> None:
+        """ADR-RUN-06 D6: the sweeper expires a chat run's approval and the run goes on without the call; a scheduled
+        firing keeps its schedule's deadline and ends at it (AP-1). Either way nothing is written."""
+        waiting = {"tool_family": "toolset", "decision": "expire"}
+        chat, firing = ca.oracle(row(**waiting)), ca.oracle(row(**waiting, trigger="schedule_webhook"))
+        self.assertEqual((chat["card"], chat["outcome"], chat["effects"]), (True, "expired:answered", 0))
+        self.assertEqual((firing["card"], firing["outcome"], firing["effects"]), (True, "expired:approval_expired", 0))
+
     def test_qa37_e1_a_role_model_is_the_childs_and_changes_nothing_else(self):
         self.assertEqual(ca.oracle(row())["child"], "inherit")
         self.assertEqual(ca.oracle(row(mode="deep"))["child"], "inherit")

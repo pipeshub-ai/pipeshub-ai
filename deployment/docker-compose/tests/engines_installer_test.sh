@@ -63,6 +63,8 @@
 #   EN-44 the doctor at the end of --enable-engines never fails it
 #   EN-45 --doctor with the harness off, --doctor with another action or a failure before parsing (exit 2), --help
 #   EN-46 the doctor at the end of --upgrade while engines are on
+#   EN-47 Docker on arm64: built where the release has arm64 engines; else refused before a build, with engines off
+#   EN-48 the wizard does not offer engines where they cannot run, and says why
 #
 # Run: bash deployment/docker-compose/tests/engines_installer_test.sh
 # ==============================================================================
@@ -200,6 +202,26 @@ readiness_not_ready() {
  {"id": "labs", "state": "action_needed", "fix": {"kind": "app_link", "value": "/workspace/labs"}}]}}
 EOF
 }
+# opencode and codex ready; acp-opencode and acp-gemini signed by no key here, acp-goose without its image (args: ready 1|0).
+readiness_acp() {
+  local ready=true engines='["opencode", "codex"]' codex=ok codex_cause=""
+  [[ "$1" == 1 ]] || { ready=false; engines='[]'; codex=action_needed; codex_cause=', "reasonCode": "engine_image_missing"'; }
+  cat <<EOF
+{"orgId": "o1", "setup": {"ready": $ready, "readyEngines": $engines, "checks": [
+ {"id": "engine_sandbox", "state": "ok"}, {"id": "engine_runs", "state": "ok"},
+ {"id": "isolation", "state": "ok", "engines": [{"kind": "opencode", "state": "ok"}, {"kind": "codex", "state": "ok"}, {"kind": "acp-opencode", "state": "ok"}, {"kind": "acp-gemini", "state": "ok"}, {"kind": "acp-goose", "state": "ok"}]},
+ {"id": "images", "state": "action_needed", "engines": [{"kind": "opencode", "state": "ok"}, {"kind": "codex", "state": "$codex"$codex_cause},
+  {"kind": "acp-opencode", "state": "action_needed", "reasonCode": "engine_profile_untrusted"},
+  {"kind": "acp-gemini", "state": "action_needed", "reasonCode": "engine_profile_untrusted"},
+  {"kind": "acp-goose", "state": "action_needed", "reasonCode": "engine_image_missing"}],
+  "fix": {"kind": "server_command", "value": "./install.sh --enable-engines"}},
+ {"id": "models", "state": "ok", "engines": [{"kind": "opencode", "state": "ok"}, {"kind": "codex", "state": "ok"}]},
+ {"id": "labs", "state": "ok"}]},
+ "engines": [{"kind": "opencode", "available": true}, {"kind": "codex", "available": true},
+  {"kind": "acp-opencode", "available": false, "reason": {"code": "ENGINE_UNAVAILABLE", "reasonCode": "engine_profile_untrusted"}},
+  {"kind": "acp-gemini", "available": false, "reason": {"code": "ENGINE_UNAVAILABLE", "reasonCode": "engine_profile_untrusted"}}]}
+EOF
+}
 readiness_unknown() {
   cat <<'EOF'
 {"orgId": "o1", "setup": {"ready": false, "readyEngines": [], "checks": [
@@ -278,7 +300,10 @@ if [[ "$1" == compose ]]; then
         shift; pargs=()
         for a in "$@"; do if [[ "$a" == /app/* ]]; then pargs+=("${APP_IMAGE_FS}${a}"); else pargs+=("$a"); fi; done
         cd "${APP_IMAGE_FS}${wd}" || exit 126
-        PATH="$STATE/node-bin:$PATH" exec "$HOST_PYTHON" "${pargs[@]}"
+        # The container's environment is the one it was started with, not the caller's.
+        cid="$(awk -v s="$svc" '$1 == s {print $2}' "$STATE/running" | tail -1)"
+        creg="$(sed -n 's/^HARNESS_ENGINE_IMAGE_REGISTRY=//p' "$STATE/cenv.$cid" 2>/dev/null)"
+        PATH="$STATE/node-bin:$PATH" HARNESS_ENGINE_IMAGE_REGISTRY="$creg" exec "$HOST_PYTHON" "${pargs[@]}"
       fi
       exit 0 ;;
     up)
@@ -323,6 +348,8 @@ case "$1" in
   info)
     case "$*" in
       *Runtimes*) printf '%s' "${RUNTIMES_JSON:-{\}}" ;;
+      *Architecture*) printf '%s' "${DOCKER_ARCH:-x86_64}" ;;
+      *DockerRootDir*) printf '%s' "${DOCKER_ROOT:-}" ;;
       *OperatingSystem*) printf '%s' "${DOCKER_OS:-Ubuntu 24.04}" ;;
       *SecurityOptions*) printf '[]' ;;
       *MemTotal*) printf '0' ;;
@@ -521,19 +548,20 @@ upgrade_ready() {
   sed -i.bak 's/^APP_PORT=3000$/APP_PORT=39117/' "$WORK/.env" && rm -f "$WORK/.env.bak"
 }
 
-run_install() { # args: installer args... ; extra environment in RUN_ENV (array). Sets OUT and RC.
+run_install() { # args: installer args... ; extra environment in RUN_ENV (array), answers in RUN_STDIN. Sets OUT and RC.
   local caps=()
   # CAPS=__label__ reads the capabilities from the image's label, as an install without the override does.
   [[ "${CAPS-}" == __label__ ]] || caps=(PIPESHUB_IMAGE_CAPABILITIES="${CAPS-sandbox-broker,secret-key-file,agent-harness,engine-build-files}")
   RC=0
   OUT="$(cd "$WORK" && env PATH="$BIN:$PATH" HOME="$TMP_ROOT" STATE="$STATE" DOCKER_LOG="$DOCKER_LOG" \
     CURL_LOG="$CURL_LOG" BUILD_LOG="$BUILD_LOG" APP_IMAGE_FS="${APP_IMAGE_FS:-}" HOST_PYTHON="$HOST_PYTHON" \
-    ALLOW_HOST_PYTHON=1 ${caps[@]+"${caps[@]}"} \
+    ALLOW_HOST_PYTHON=1 DOCKER_DEFAULT_PLATFORM= ${caps[@]+"${caps[@]}"} \
     RUNTIMES_JSON="{\"runc\":{\"path\":\"runc\"},\"runsc\":{\"path\":\"$BIN/runsc\",\"runtimeArgs\":[\"--oci-seccomp\"]}}" \
     PIPESHUB_GVISOR_BIN_DIR="$BIN" HEALTH_WAIT_SECS=6 SANDBOX_BROKER_WAIT_SECS=6 ENGINES_DOCTOR_WAIT_SECS=0 \
-    ${RUN_ENV[@]+"${RUN_ENV[@]}"} bash ./install.sh "$@" </dev/null 2>&1)" || RC=$?
+    ${RUN_ENV[@]+"${RUN_ENV[@]}"} bash ./install.sh "$@" <"${RUN_STDIN:-/dev/null}" 2>&1)" || RC=$?
 }
 RUN_ENV=()
+RUN_STDIN=""
 
 compose_calls() { grep '^docker compose' "$DOCKER_LOG" | grep -v ' version' || true; }
 ups() { grep '^docker compose' "$DOCKER_LOG" | grep ' up ' | sed -E 's/.* up //' || true; }
@@ -1009,6 +1037,43 @@ run_install --upgrade --enable-engines --no-pull
 eq "with COMPOSE_FILE naming it: exits 0" "$RC" "0"
 eq "every compose call reads the saved files and the overrides" "$(compose_calls | grep -vc -- '-f docker-compose.yml -f docker-compose.site.yml -f docker-compose.custom.yml')" "0"
 eq "and the store keeps the image the site file pins" "$(cat "$STATE/cimage.c-qdrant")" "qdrant/qdrant:v1.20.2"
+# The CA override is this run's to rewrite or remove, by whatever name COMPOSE_FILE gives it, and only once the run goes on.
+printf 'services: {}\n' >"$WORK/docker-compose.ca.yml"
+sed -i.bak 's|^COMPOSE_FILE=.*|&:./docker-compose.ca.yml|' "$WORK/.env" && rm -f "$WORK/.env.bak"
+RUN_ENV=(PIPESHUB_STORES=postgres)
+run_install --upgrade --enable-engines --no-pull
+RUN_ENV=()
+lacks "a refused PIPESHUB_STORES stops it" "$RC" "0"
+contains "naming the request" "$OUT" "PIPESHUB_STORES=postgres cannot be applied"
+eq "and leaves the CA override as it was" "$(cat "$WORK/docker-compose.ca.yml")" "services: {}"
+: >"$DOCKER_LOG"
+# Removing it while COMPOSE_FILE still names it would leave .env naming a missing file (the next engine step, and every bare
+# `docker compose` here, would stop on it): refused, changing nothing, until COMPOSE_FILE no longer names it.
+run_install --upgrade --enable-engines --remove-ca-certs --no-pull
+lacks "--remove-ca-certs with COMPOSE_FILE naming the CA override: refused" "$RC" "0"
+contains "saying what to change" "$OUT" "names ./docker-compose.ca.yml, the file --remove-ca-certs deletes. Nothing was changed."
+eq "and keeps it" "$(cat "$WORK/docker-compose.ca.yml")" "services: {}"
+sed -i.bak 's|:./docker-compose.ca.yml$||' "$WORK/.env" && rm -f "$WORK/.env.bak"
+: >"$DOCKER_LOG"
+run_install --upgrade --enable-engines --remove-ca-certs --no-pull
+eq "once COMPOSE_FILE no longer names it: exits 0" "$RC" "0"
+eq "and removes it" "$(ls "$WORK/docker-compose.ca.yml" 2>/dev/null)" ""
+eq "and no compose call names it" "$(compose_calls | grep -c -- 'docker-compose.ca.yml')" "0"
+# The stores a request is judged by are the ones those saved files set, for the upgrade and for the engine steps alone.
+new_install upgrade-stores repo
+upgrade_ready
+printf 'services: {}\n' | tee "$WORK/docker-compose.postgres-docstore.yml" >"$WORK/docker-compose.postgres-graph.yml"
+echo "COMPOSE_FILE=docker-compose.yml:docker-compose.postgres-docstore.yml:docker-compose.postgres-graph.yml" >>"$WORK/.env"
+for up in "" --upgrade; do
+  RUN_ENV=(PIPESHUB_STORES=classic)
+  run_install $up --enable-engines --no-pull
+  lacks "PIPESHUB_STORES=classic with COMPOSE_FILE naming the PostgreSQL stores: refused ${up}" "$RC" "0"
+  contains "naming the stores there are ${up}" "$OUT" "and they are postgres"
+  RUN_ENV=(PIPESHUB_STORES=postgres)
+  run_install $up --enable-engines --no-pull
+  eq "and PIPESHUB_STORES=postgres goes on ${up}" "$RC" "0"
+done
+RUN_ENV=()
 new_install upgrade-plain repo
 upgrade_ready
 sed -i.bak 's|^qdrant qdrant/qdrant:v1.20.2$|qdrant qdrant/qdrant:v1.17.0|' "$STATE/config_images" && rm -f "$STATE/config_images.bak"
@@ -1646,6 +1711,157 @@ eq "unread checks are ?, never ok" "$(doctor_lines)" \
  ? Model access could not be read
  ? Labs: Agent harness could not be read"
 
+# Edits the readiness answer in place. args: python statements on `doc` (the JSON) and `check(id)`.
+edit_readiness() {
+  "$HOST_PYTHON" - "$STATE/doctor.json" "$1" <<'PYEOF'
+import json, sys
+path, code = sys.argv[1], sys.argv[2]
+doc = json.load(open(path))
+def check(cid):
+    return next(c for c in doc["setup"]["checks"] if c["id"] == cid)
+exec(code)
+json.dump(doc, open(path, "w"))
+PYEOF
+}
+# Pins acp-goose in the app image's allowlist and, in a checkout, the checkout's. args: app version [checkout version]
+pin_goose() {
+  local file version
+  for file in "$APP_IMAGE_FS/app/python/harness_engines/allowlist.json" "$ROOT/backend/python/harness_engines/allowlist.json"; do
+    [[ "$file" == "$APP_IMAGE_FS"* ]] && version="$1" || version="${2:-$1}"
+    [[ -f "$file" ]] || continue
+    "$HOST_PYTHON" - "$file" "$version" <<'PYEOF'
+import json, sys
+doc = json.load(open(sys.argv[1]))
+doc["engines"] = [e for e in doc["engines"] if e["kind"] != "acp-goose"]
+doc["engines"].append({"kind": "acp-goose", "version": sys.argv[2], "image": "pxh-goose-tools:%s-ph1" % sys.argv[2]})
+json.dump(doc, open(sys.argv[1], "w"))
+PYEOF
+  done
+}
+BUILD_GOOSE=" – ACP engine images not built by this installer: acp-goose → $TMP_ROOT/doctor-acp/deployment/sandbox-images/engine-build.sh acp-goose"
+
+echo "== EN-40b --doctor names the ACP engines --enable-engines cannot set up, and how =="
+new_install doctor-acp repo
+pin_goose 1.0.0
+readiness_acp 1 >"$STATE/doctor.json"
+run_install --doctor
+eq "another engine ready: exits 0" "$RC" "0"
+eq "an unsigned profile and an image the installer never builds are lines of their own, not a failure" "$(doctor_lines)" \
+" ✓ Sandbox broker and egress proxy ready
+ ✓ Engine runs on
+ ✓ gVisor installed
+ ✓ Engine images opencode 1.0.0, codex 2.0.0
+ ✓ Model access ok
+ ✓ Labs: Agent harness on
+ – ACP engine profiles not signed for this install: acp-opencode, acp-gemini → dev only: PIPESHUB_ACP_PROFILES_UNSIGNED=true in .env, then ./install.sh (see $GUIDE#acp-engines-on-a-source-build)
+$BUILD_GOOSE"
+lacks "--enable-engines is not offered for them" "$OUT" "acp-goose → ./install.sh --enable-engines"
+contains "and the verdict" "$OUT" "Coding engines are ready: opencode, codex"
+readiness_acp 0 >"$STATE/doctor.json"
+RUN_ENV=(DOCTOR_RC=1)
+run_install --doctor
+RUN_ENV=()
+eq "no engine ready: exits 1" "$RC" "1"
+eq "the same lines fail, and a native image keeps --enable-engines" "$(doctor_lines | grep -E 'Engine images|ACP')" \
+" ✗ Engine images missing: codex → ./install.sh --enable-engines
+ ✗ ACP engine profiles not signed for this install: acp-opencode, acp-gemini → dev only: PIPESHUB_ACP_PROFILES_UNSIGNED=true in .env, then ./install.sh (see $GUIDE#acp-engines-on-a-source-build)
+${BUILD_GOOSE/ – / ✗ }"
+readiness_acp 1 >"$STATE/doctor.json"
+edit_readiness '
+doc["engines"].append({"kind": "acp-goose", "available": False, "reason": {"code": "ENGINE_RUNS_OFF"}})
+'
+run_install --doctor
+contains "the check's own cause wins over what the picker shows first" "$(doctor_lines)" "$BUILD_GOOSE"
+# A Node older than the per-engine cause: read from the picker.
+readiness_acp 1 >"$STATE/doctor.json"
+edit_readiness '
+for e in check("images")["engines"]:
+    e.pop("reasonCode", None)
+'
+run_install --doctor
+contains "older Node: an ACP engine the picker leaves out while its image fails is one with no image" "$(doctor_lines)" "$BUILD_GOOSE"
+contains "and an untrusted one is read from the picker's reason" "$(doctor_lines)" "ACP engine profiles not signed for this install: acp-opencode, acp-gemini"
+edit_readiness '
+doc["engines"].append({"kind": "acp-goose", "available": False, "reason": {"code": "ENGINE_ISOLATION_UNAVAILABLE"}})
+'
+run_install --doctor
+contains "older Node: an engine the picker gives another reason for keeps the images line, not a build it may not need" "$(doctor_lines)" \
+" ✗ Engine images missing: acp-goose → ./install.sh --enable-engines"
+lacks "and no build line" "$OUT" "not built by this installer"
+readiness_acp 1 >"$STATE/doctor.json"
+edit_readiness '
+for c in ("isolation", "models"):
+    check(c)["state"] = "action_needed"
+    check(c)["fix"] = {"kind": "server_command", "value": "./install.sh --install-gvisor"} if c == "isolation" else {"kind": "app_link", "value": "/workspace/ai-models"}
+    check(c)["engines"] = [{"kind": k, "state": "action_needed" if k == "acp-gemini" else "ok"} for k in ("opencode", "codex", "acp-gemini")]
+'
+run_install --doctor
+contains "what else an ACP engine lacks still shows, not failing an install with an engine ready" "$(doctor_lines)" \
+" – gVisor not installed for acp-gemini → ./install.sh --install-gvisor
+ ✓ Engine images opencode 1.0.0, codex 2.0.0
+ – Model access the configured models reach no engine for acp-gemini → open /workspace/ai-models in PipesHub"
+readiness_acp 1 >"$STATE/doctor.json"
+edit_readiness '
+check("engine_sandbox")["state"] = "action_needed"
+check("images")["reasonCode"] = "needs_engine_sandbox"
+check("images").pop("fix")
+for e in check("images")["engines"]:
+    e.pop("reasonCode", None)
+'
+run_install --doctor
+lacks "images waiting on the engine sandbox split off no ACP line" "$OUT" "ACP engine"
+readiness_acp 1 >"$STATE/doctor.json"
+pin_goose 1.0.0 2.0.0
+run_install --doctor
+contains "a checkout pinning another version than the app runs gets no build command" "$(doctor_lines)" \
+" – ACP engine images not built by this installer: acp-goose → the checkout pins other images than the app runs for acp-goose: check out the release the app runs, then build them (see $GUIDE#acp-engines-on-a-source-build)"
+lacks "and no command" "$OUT" "engine-build.sh acp-goose"
+checkout_list="$ROOT/backend/python/harness_engines/allowlist.json"
+cp "$checkout_list" "$STATE/checkout-allowlist.json"
+printf '{"engines": null}' >"$checkout_list"
+run_install --doctor
+eq "a checkout allowlist of another shape: the doctor still exits 0" "$RC" "0"
+contains "and still gives the readiness, with the guide line" "$(doctor_lines)" \
+" – ACP engine images not built by this installer: acp-goose → the checkout pins other images than the app runs for acp-goose"
+contains "and the verdict" "$OUT" "Coding engines are ready: opencode, codex"
+mv "$STATE/checkout-allowlist.json" "$checkout_list"
+pin_goose 1.0.0
+# engine-build.sh reads every entry up to its own, so an entry it cannot read stops the build although the pins are the same.
+cp "$checkout_list" "$STATE/checkout-allowlist.json"
+for bad in 'false' '{"version": "1.0.0"}'; do
+  python3 -c 'import json, sys
+data = json.load(open(sys.argv[1])); data["engines"].insert(0, json.loads(sys.argv[2])); json.dump(data, open(sys.argv[3], "w"))' \
+    "$STATE/checkout-allowlist.json" "$bad" "$checkout_list"
+  run_install --doctor
+  eq "a checkout allowlist with the entry $bad: the doctor exits 0" "$RC" "0"
+  lacks "and gives no build command" "$OUT" "engine-build.sh acp-goose"
+done
+mv "$STATE/checkout-allowlist.json" "$checkout_list"
+app_cenv="$STATE/cenv.$(awk '$1 == "pipeshub-ai" {print $2}' "$STATE/running" | tail -1)"
+cp "$app_cenv" "$STATE/app-cenv.saved"
+{ grep -v '^HARNESS_ENGINE_IMAGE_REGISTRY=' "$STATE/app-cenv.saved"; echo "HARNESS_ENGINE_IMAGE_REGISTRY=registry.example/pxh/"; } >"$app_cenv"
+RUN_ENV=(HARNESS_ENGINE_IMAGE_REGISTRY="registry.example/pxh/")
+run_install --doctor
+contains "with a registry, the build is tagged with the name the worker runs" "$(doctor_lines)" \
+"$BUILD_GOOSE --tag registry.example/pxh/pxh-goose-tools:1.0.0-ph1"
+lacks "and no note while .env names the same one" "$OUT" ".env names another HARNESS_ENGINE_IMAGE_REGISTRY"
+RUN_ENV=(HARNESS_ENGINE_IMAGE_REGISTRY="mirror.example/other")
+run_install --doctor
+contains ".env changed since the app started: the tag is the running worker's" "$(doctor_lines)" \
+"$BUILD_GOOSE --tag registry.example/pxh/pxh-goose-tools:1.0.0-ph1 (the names the app runs now: .env names another HARNESS_ENGINE_IMAGE_REGISTRY, which ./install.sh applies)"
+lacks "and not .env's" "$OUT" "mirror.example/other/pxh-goose-tools"
+mv "$STATE/app-cenv.saved" "$app_cenv"
+RUN_ENV=(HARNESS_ENGINE_IMAGE_REGISTRY="registry.example/pxh")
+run_install --doctor
+RUN_ENV=()
+contains "a registry only in .env: the untagged build the app runs now, and the note" "$(doctor_lines)" \
+"$BUILD_GOOSE (the names the app runs now: .env names another HARNESS_ENGINE_IMAGE_REGISTRY, which ./install.sh applies)"
+new_install doctor-acp-curl curl
+readiness_acp 1 >"$STATE/doctor.json"
+run_install --doctor
+contains "a curl install, which has no build files, gets the guide" "$(doctor_lines)" \
+" – ACP engine images not built by this installer: acp-goose → see $GUIDE#acp-engines-on-a-source-build"
+
 echo "== EN-41 --doctor without a running app, an install or Docker's answer =="
 new_install doctor-down repo
 awk '$1 != "pipeshub-ai"' "$STATE/running" >"$STATE/r" && mv "$STATE/r" "$STATE/running"
@@ -1772,6 +1988,173 @@ upgrade_ready
 run_install --upgrade --no-pull
 eq "engines off: an upgrade runs no check" "$(doctor_execs)" "0"
 lacks "and names no doctor" "$OUT" "Coding engines check"
+
+echo "== EN-47 Docker on arm64: a release whose engine images are x86_64 only =="
+new_install arm repo
+cp "$WORK/.env" "$TMP_ROOT/env.before"
+RUN_ENV=(DOCKER_ARCH=aarch64)
+run_install --enable-engines
+lacks "no engine images on arm64: refused" "$RC" "0"
+contains "saying why" "$OUT" "this release builds the engine images for x86_64 only, and Docker here runs arm64"
+eq "nothing is built" "$(cat "$BUILD_LOG")" ""
+eq "no network is probed" "$(wc -l <"$CURL_LOG" | tr -d ' ')" "0"
+eq ".env is unchanged" "$(same_env)" "same"
+eq "nothing is started" "$(ups)" ""
+RUN_ENV=(DOCKER_ARCH=aarch64 DOCKER_DEFAULT_PLATFORM=linux/amd64)
+run_install --enable-engines
+eq "an explicit amd64 platform (emulation): exits 0" "$RC" "0"
+eq "and builds both engines" "$(sed -E 's/ from .*//' "$BUILD_LOG" | tr '\n' ' ')" "engine-build opencode engine-build codex "
+new_install arm-platform repo
+RUN_ENV=(DOCKER_DEFAULT_PLATFORM=linux/arm64/v8)
+run_install --enable-engines
+contains "an arm64 platform on an x86_64 daemon is refused too" "$OUT" "Docker here runs arm64;"
+new_install arm-loaded repo
+printf '%s\n' "$OPENCODE_IMAGE" "$CODEX_IMAGE" >"$STATE/images"
+RUN_ENV=(DOCKER_ARCH=aarch64)
+run_install --enable-engines
+eq "images already loaded are used, whatever the architecture" "$RC" "0"
+new_install arm-gvisor repo
+RUN_ENV=(DOCKER_ARCH=aarch64 'RUNTIMES_JSON={"runc":{"path":"runc"}}')
+run_install --enable-engines
+contains "without gVisor: refused too" "$OUT" "Docker here runs arm64; upgrade PipesHub, or run coding engines on an x86_64 server. Nothing was changed."
+lacks "before gVisor is installed for engines that cannot run" "$OUT" "Installing gVisor"
+new_install arm-registry repo
+echo HARNESS_ENGINE_IMAGE_REGISTRY=registry.example/eng >>"$WORK/.env"
+RUN_ENV=(DOCKER_ARCH=aarch64)
+run_install --enable-engines
+contains "a registry without them names the architecture" "$OUT" "This release builds them for x86_64 only, and Docker here runs arm64"
+new_install arm-launch repo
+upgrade_ready
+run_install --upgrade --enable-engines --no-pull
+eq "an upgrade on arm64 goes on" "$RC" "0"
+contains "with engines off" "$(app_env)" "HARNESS_ENGINE_RUNS=false"
+contains "and says why" "$OUT" "this release builds the engine images for x86_64 only"
+lacks "and does not send the user to a command that cannot work" "$OUT" "finish with ./install.sh --enable-engines"
+contains "nor does the summary at the end" "$OUT" "off (their images need x86_64)"
+new_install arm-unverified repo
+upgrade_ready
+printf 'PIPESHUB_ENGINES=off\nHARNESS_ENGINE_RUNS=false\n' >>"$WORK/.env"
+run_install --upgrade --no-pull --print-env-only
+eq "a summary before the signature check: exits 0" "$RC" "0"
+contains "it says engines are off" "$OUT" "off (./install.sh --enable-engines turns them on)"
+lacks "without running the app image" "$(cat "$DOCKER_LOG")" "--entrypoint python"
+new_install arm-launch-gvisor repo
+upgrade_ready
+printf '#!/bin/sh\ncase "$1" in -m) echo aarch64 ;; *) echo Linux ;; esac\n' >"$BIN/uname"
+chmod +x "$BIN/uname"
+RUN_ENV=(DOCKER_ARCH=aarch64 'RUNTIMES_JSON={"runc":{"path":"runc"}}')
+run_install --upgrade --enable-engines --no-pull --yes
+eq "an upgrade on arm64 without gVisor goes on" "$RC" "0"
+contains "without installing it for engines that cannot run" "$OUT" "gVisor not installed (non-interactive)"
+lacks "or its packages" "$OUT" "system package manager"
+RUN_ENV=(DOCKER_ARCH=aarch64)
+(
+  eval "$(extract_fn engines_gvisor_request "$INSTALLER")"
+  engines_arch_ready() { CHECKED="${1:-image}"; $ARCH_OK; }
+  request() { # args: requested arch_ok for_engines [build] -> FLAG_INSTALL_GVISOR ENGINES_HOST_OK
+    ENGINES_REQUESTED=$1; ARCH_OK=$2; GVISOR_FOR_ENGINES=$3; FLAG_INSTALL_GVISOR=true; ENGINES_HOST_OK=true
+    engines_gvisor_request "${4:-}"
+    echo "$FLAG_INSTALL_GVISOR $ENGINES_HOST_OK"
+  }
+  eq "engines that can run keep their gVisor install" "$(request true true true)" "true true"
+  eq "engines that cannot lose it" "$(request true false true)" "false false"
+  eq "but not one asked for by itself" "$(request true false false)" "true false"
+  eq "a run without engines is left alone" "$(request false false false)" "true true"
+  request true true true build >/dev/null; eq "a local build is checked against the checkout" "$CHECKED" "build"
+)
+new_install arm-claude repo
+cc_versions "$CC_NEW"
+run_install --add-claude-code
+RUN_ENV=()
+lacks "Claude Code's image on arm64: refused" "$RC" "0"
+contains "saying why" "$OUT" "PipesHub has tested only the x86_64 Claude Code, and Docker here runs arm64"
+eq "nothing is built" "$(cat "$BUILD_LOG")" ""
+echo "-- and one with arm64 engine images"
+arm_release() { # gives the app image and the checkout the allowlist of a release that lists arm64
+  allowlist_json | sed -E 's/"kind": "(opencode|codex)"/&, "platforms": {"arm64": {}}/g' \
+    | tee "$ROOT/backend/python/harness_engines/allowlist.json" >"$APP_IMAGE_FS/app/python/harness_engines/allowlist.json"
+}
+new_install arm-native repo
+arm_release
+RUN_ENV=(DOCKER_ARCH=aarch64)
+run_install --enable-engines
+eq "engines turn on" "$RC" "0"
+eq "and both images are built" "$(sed -E 's/ from .*//' "$BUILD_LOG" | tr '\n' ' ')" "engine-build opencode engine-build codex "
+new_install arm-other repo
+arm_release
+RUN_ENV=(DOCKER_ARCH=riscv64)
+run_install --enable-engines
+contains "another architecture is still refused" "$OUT" "and Docker here runs riscv64"
+eq "with nothing built" "$(cat "$BUILD_LOG")" ""
+new_install arm-native-claude repo
+arm_release
+cc_versions "$CC_NEW"
+RUN_ENV=(DOCKER_ARCH=aarch64)
+run_install --add-claude-code
+RUN_ENV=()
+lacks "Claude Code's image on arm64 is still refused" "$RC" "0"
+contains "saying why" "$OUT" "PipesHub has tested only the x86_64 Claude Code, and Docker here runs arm64"
+eq "with nothing built" "$(cat "$BUILD_LOG")" ""
+new_install arm-half repo
+arm_release
+sed -i.bak 's/"kind": "codex", "platforms": {"arm64": {}}/"kind": "codex"/' "$APP_IMAGE_FS/app/python/harness_engines/allowlist.json"
+RUN_ENV=(DOCKER_ARCH=aarch64)
+run_install --enable-engines
+RUN_ENV=()
+contains "a release with one engine for arm64 only is refused" "$OUT" "for x86_64 only, and Docker here runs arm64"
+
+echo "== EN-48 the wizard offers engines only where they can run =="
+(
+  for fn in engines_build_arch engines_host_reason; do eval "$(extract_fn "$fn" "$INSTALLER")"; done
+  env_unquoted() { printf '%s' "${SAVED_WITHOUT_GVISOR:-}"; }
+  docker() {
+    case "$*" in *Architecture*) echo "$D_ARCH" ;; *OperatingSystem*) echo "$D_OS" ;; *Runtimes*) echo "$D_RUNTIMES" ;; *SecurityOptions*) echo "$D_SECURITY" ;; esac
+  }
+  unset DOCKER_DEFAULT_PLATFORM PIPESHUB_ENGINES_WITHOUT_GVISOR
+  host() { IS_MACOS=false; IS_WINDOWS=false; IS_WSL=false; D_ARCH=x86_64; D_OS="Ubuntu 24.04"; D_RUNTIMES='{"runc":{}}'; D_SECURITY='["name=seccomp"]'; }
+  gvisor="they run under gVisor, which needs a Linux server with Docker Engine, not rootless"
+  host; eq "an x86_64 Docker Engine without gVisor (the installer offers it)" "$(engines_host_reason)" ""
+  D_ARCH=aarch64; eq "an arm64 server" "$(engines_host_reason)" ""
+  D_ARCH=riscv64; eq "another architecture" "$(engines_host_reason)" "their images are built for x86_64 and arm64 only, and Docker here runs riscv64"
+  eq "unless it builds for amd64" "$(DOCKER_DEFAULT_PLATFORM=linux/amd64 engines_host_reason)" ""
+  host; D_ARCH=""; eq "an architecture Docker does not say" "$(engines_host_reason)" ""
+  host; D_OS="Docker Desktop"; eq "Docker Desktop" "$(engines_host_reason)" "$gvisor"
+  eq "Docker Desktop with the dev setting" "$(PIPESHUB_ENGINES_WITHOUT_GVISOR=true engines_host_reason)" ""
+  eq "or with it saved in .env" "$(SAVED_WITHOUT_GVISOR=true engines_host_reason)" ""
+  host; D_SECURITY='["name=rootless"]'; eq "rootless Docker" "$(engines_host_reason)" "$gvisor"
+  host; IS_WSL=true; eq "WSL" "$(engines_host_reason)" "$gvisor"
+  host; IS_MACOS=true; eq "macOS" "$(engines_host_reason)" "$gvisor"
+  D_RUNTIMES='{"runc":{},"runsc":{}}'; eq "macOS with a Docker that has gVisor" "$(engines_host_reason)" ""
+)
+OFFER="Enable coding engines (Codex, OpenCode)?"
+RUN_STDIN="$TMP_ROOT/enter"
+for _ in $(seq 1 80); do echo; done >"$RUN_STDIN"
+NO_RUNSC='RUNTIMES_JSON={"runc":{"path":"runc"}}'
+# A fresh interactive wizard on a Mac with memory and cores to spare, Enter at every prompt.
+wizard() { # args: extra environment...
+  rm -f "$WORK/.env"*
+  RUN_ENV=("$NO_RUNSC" DOCKER_ROOT=/nonexistent/docker "$@")
+  run_install --print-env-only
+  RUN_ENV=()
+}
+new_install offer repo
+printf '#!/bin/sh\ncase "$1" in -m) echo arm64 ;; *) echo Darwin ;; esac\n' >"$BIN/uname"
+printf '#!/bin/sh\ncase "$*" in *memsize*) echo 34359738368 ;; *) echo 8 ;; esac\n' >"$BIN/sysctl"
+chmod +x "$BIN/uname" "$BIN/sysctl"
+wizard DOCKER_ARCH=aarch64
+eq "an Apple silicon Mac: the wizard runs to the end" "$RC" "0"
+lacks "engines are not offered" "$OUT" "$OFFER"
+contains "and it says why" "$OUT" "are not offered on this machine: they run under gVisor"
+eq "no engine key is written" "$(grep -cE '^(PIPESHUB_ENGINES|HARNESS_ENGINE_RUNS)=' "$WORK/.env")" "0"
+lacks "nor is the command that turns them on" "$OUT" "--enable-engines"
+lacks "Docker's folder, inside its VM, is not read as a full disk" "$OUT" "/nonexistent/docker"
+wizard DOCKER_ARCH=aarch64 PIPESHUB_ENGINES_WITHOUT_GVISOR=true
+contains "with the dev setting: offered, though the app image here is of a release without arm64 engines" "$OUT" "$OFFER"
+wizard PIPESHUB_ENGINES_WITHOUT_GVISOR=true
+contains "an Intel Mac with the dev setting: offered" "$OUT" "$OFFER"
+wizard DOCKER_ARCH=aarch64 PIPESHUB_ENGINES=on
+contains "engines asked for in the environment are still asked about" "$OUT" "$OFFER"
+RUN_STDIN=""
 
 echo "== static =="
 if bash -n "$INSTALLER"; then pass "install.sh parses"; else fail "install.sh parses"; fi

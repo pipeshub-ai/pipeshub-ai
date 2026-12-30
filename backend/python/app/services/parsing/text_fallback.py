@@ -58,12 +58,12 @@ INDEXING_NOTE_KEY = "indexing_note"
 
 # Formats whose files are text in the first place (``msg`` is not, but a stray one is read as text when it decodes),
 # taken from the registry: the types the text and structured-data routes parse.
-_TEXT_ROUTES = frozenset({
+READ_AS_TEXT_ROUTES = frozenset({
     file_types.Route.JSON, file_types.Route.YAML, file_types.Route.HTML, file_types.Route.MSG, file_types.Route.EML,
     file_types.Route.CSV, file_types.Route.TSV, file_types.Route.MD, file_types.Route.MDX, file_types.Route.TXT,
     file_types.Route.CODE,
 })
-TEXT_FALLBACK_FORMATS = frozenset(ft.format for ft in file_types.FILE_TYPES if ft.route in _TEXT_ROUTES and ft.format)
+TEXT_FALLBACK_FORMATS = frozenset(ft.format for ft in file_types.FILE_TYPES if ft.route in READ_AS_TEXT_ROUTES and ft.format)
 
 _NOTE_SUFFIX = "so it is indexed as plain text."
 

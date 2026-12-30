@@ -139,6 +139,55 @@ async def test_every_call_stays_in_the_ambient_org(pg_provider, orgs, org_ctx) -
         assert (await p.get_document("same", "things"))["v"] == "b"
 
 
+async def test_a_record_lock_takes_only_rows_of_the_ambient_org_and_changes_none(pg_provider, pg_db, orgs, org_ctx) -> None:
+    """``same`` is a record of both orgs, ``only-b`` of the other one alone."""
+    a, b = orgs
+    p = pg_provider
+    for org, keys in ((a, ["same"]), (b, ["same", "only-b"])):
+        with org_ctx(org):
+            await p.batch_upsert_nodes([{"_key": k, "orgId": org, "recordName": "kept"} for k in keys], "records")
+
+    async def stored() -> dict:
+        found = {}
+        for org in (a, b):
+            with org_ctx(org):
+                found[org] = {d["_key"]: d for d in await p.get_all_documents("records")}
+        return found
+
+    async def rename(org: str, key: str) -> bool:
+        with org_ctx(org):
+            return await p.update_node(key, "records", {"recordName": "renamed"})
+
+    before = await stored()
+    with pytest.raises(MissingOrgContext):
+        await p.lock_records({"same": a, "only-b": b})
+    for given in ({"same": "", "only-b": ""}, {"same": b, "only-b": b}, {"only-b": a}):
+        with org_ctx(a):
+            await p.lock_records(given)
+    assert await stored() == before
+
+    with org_ctx(a):
+        txn = await p.begin_transaction(read=[], write=["records"])
+        await p.lock_records({"same": a, "only-b": a}, transaction=txn)
+    try:
+        assert await asyncio.wait_for(rename(b, "same"), 10) and await asyncio.wait_for(rename(b, "only-b"), 10)
+        with org_ctx(a):
+            holder = await p._q(lambda tx: tx.fetchval("SELECT pg_backend_pid()"), txn)
+        waiting = asyncio.create_task(rename(a, "same"))
+        async with asyncio.timeout(30):
+            while True:
+                with org_ctx(a):
+                    if await pg_db.run(lambda tx: tx.fetchval(
+                            "SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", holder)):
+                        break
+                assert not waiting.done(), "the record of the ambient org was not locked"
+                await asyncio.sleep(0.01)
+    finally:
+        with org_ctx(a):
+            await p.commit_transaction(txn)
+    assert await waiting
+
+
 _EDGE = {"from_id": "x", "from_collection": "things", "to_id": "y", "to_collection": "things"}
 # every implemented read and write method, as (name, args, kwargs)
 CALLS = [
@@ -169,6 +218,7 @@ CALLS = [
     ("delete_edges_from", ("x", "things", "belongsTo"), {}),
     ("delete_edges_to", ("y", "things", "belongsTo"), {}),
     ("lock_grant_apps", ([("records", "y")],), {}),
+    ("lock_records", ({"k": "org"},), {}),
     ("delete_all_edges_for_node", ("things/x", "belongsTo"), {}),
     ("delete_inherit_permissions_relation_record_group", ("r", "g"), {}),
     ("check_collection_has_document", ("things", "k"), {}),

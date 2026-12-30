@@ -66,7 +66,7 @@ import { waitingSinceTime } from '../../interaction-wording';
 import { ToolCallDetails, toolStatus, type ToolStatus } from './tool-result';
 import { i18n } from '@/lib/i18n';
 import { StepTarget } from './tool-step';
-import { StepSites, stepSites, stepSubject } from './step-sites';
+import { StepSites, stepOutcome, stepSites, stepSubject } from './step-sites';
 import { CodeTaskDiff } from './code-task-diff';
 import { handoffLabel } from '../../handoff';
 import { engineName } from '@/app/(main)/workspace/ai-accounts/access-copy';
@@ -1326,9 +1326,7 @@ export function ToolCallCard({
   const found = sites.length > 1 && !part.step ? toolResultView(part.resultView) : null;
   // One line of what came of it; a web step's sites say it, and so does a step with typed facts.
   const outcome =
-    status === 'completed' && !part.step && sites.length === 0 && !isSkillTool(part.toolName)
-      ? redactText(part.resultSummary ?? '').text.trim().split('\n', 1)[0]
-      : '';
+    !part.step && sites.length === 0 && !isSkillTool(part.toolName) ? stepOutcome({ ...part, status }) : '';
   const toolsetLabel = extractToolsetLabel(part.toolName, part.displayName);
   const sourceInfo = extractSourcesFromSummary(part.argsSummary);
   // An ask row reads as the question it asked (its answered row's words), never the call's raw arguments; with no

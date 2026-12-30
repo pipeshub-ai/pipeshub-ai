@@ -115,10 +115,18 @@ user_schema = {
             # The user's default knowledge base. Claimed here, in one conditional write, before the knowledge base is
             # written, so two writers of one user's default agree on its key and a key is never used twice.
             "defaultKnowledgeBaseId": {"type": "string"},
+            # The door of custom sources (services/graph_db/common/push_door.py): their grants count for this node only while
+            # ``pushOpenFor`` equals ``userId``. ``pushCheck`` names one attempt to open it; the owner fields, whose grants it carries.
+            "pushOpenFor": {"type": ["string", "null"]},
+            "pushCheck": {"type": ["string", "null"]},
+            "pushOwnerAccount": {"type": ["string", "null"]},
+            "pushOwnerLife": {"type": ["string", "null"]},
             # Arango collection entry
             "createdAtTimestamp": {"type": "number"},
             # Arango collection entry
             "updatedAtTimestamp": {"type": "number"},
+            # Every address the node was given a grant of a custom source for.
+            "pushAddresses": {"type": ["array", "null"], "items": {"type": "string"}},
         },
         "required": ["email"],  # Required fields
         "additionalProperties": False,  # disallow extra fields
@@ -126,6 +134,12 @@ user_schema = {
     "level": "strict",  # Strict validation (reject invalid documents)
     "message": "Document does not match the user schema.",
 }
+
+# Raised by one with every change to ``user_schema``'s rule; applied as ``APP_SCHEMA_GENERATION`` is. The rule is strict, so
+# one an older start put back refuses every write of a person that carries a newer field, closing its door included.
+# tests/unit/schema/test_record_schema_generation.py pins its hash.
+USER_SCHEMA_GENERATION = 1
+user_schema["rule"]["$comment"] = f"pipeshub-user-schema gen={USER_SCHEMA_GENERATION}"
 
 user_group_schema = {
     "rule": {
@@ -390,8 +404,25 @@ app_schema = {
             # Who reaches the connector while it is limited (see AccessLimit); absent or null: no limit.
             "accessLimit": {
                 "type": ["string", "null"],
-                "enum": [AccessLimit.CREATOR.value, AccessLimit.ORG.value, None],
+                "enum": [limit.value for limit in AccessLimit] + [None],
             },
+            # The row of a custom source. ``ingestSeq`` is raised by every write to it, so writers take turns on the row.
+            "ingestSeq": {"type": ["number", "null"]},
+            "ingestMode": {"type": ["string", "null"], "enum": ["push", None]},
+            "orgGrantsAllowed": {"type": ["boolean", "null"]},
+            "ingestCredentials": {"type": ["array", "null"], "items": {"type": "string"}},
+            "ingestItemLimit": {"type": ["number", "null"]},
+            "ingestTotals": {"type": ["object", "null"], "additionalProperties": {"type": "number"}},
+            "removingLists": {"type": ["number", "null"]},
+            "removalsLeft": {"type": ["number", "null"]},
+            "ingestRound": {"type": ["number", "null"]},
+            "restoreId": {"type": ["string", "null"]},
+            # ``accessLimit`` NONE only until a start-up check that failed succeeds; absent: NONE is for good.
+            "accessCheckPending": {"type": ["boolean", "null"]},
+            "resyncRequired": {"type": ["boolean", "null"]},
+            # Why a source waits for everything to be sent again, and whether that closed it (and so may open it).
+            "resyncReason": {"type": ["string", "null"]},
+            "closedForResync": {"type": ["boolean", "null"]},
             # KB-specific optional fields
             "orgId": {"type": ["string", "null"]},
             "description": {"type": ["string", "null"]},
@@ -403,6 +434,9 @@ app_schema = {
             # createdBy; this is who may delete an empty unused copy after a
             # lost link race (they are WRITER, not OWNER).
             "initiatedBy": {"type": ["string", "null"]},
+            # The commenter backfill's version once it has passed every record of the connector
+            # (data_processor/commenters.py, COMMENTERS_BACKFILL_VERSION).
+            "commentersBackfilled": {"type": ["integer", "null"], "minimum": 1},
         },
         "required": [
             "name",
@@ -418,9 +452,9 @@ app_schema = {
     "message": "Document does not match the app schema.",
 }
 
-# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (an earlier build's rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor; 13: + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled; 14: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq; 15: + connectorDeclaration; 16: + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp; 17: + switchOffNoticePendingAt; 18: + linkKeysRunFor, linkKeysRunVersion, linkCatchUpFrom; 19: + accessLimitKept; 20: + accessLimitHeldBy); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
+# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (an earlier build's rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor; 13: + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled; 14: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq; 15: + connectorDeclaration; 16: + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp; 17: + switchOffNoticePendingAt; 18: + linkKeysRunFor, linkKeysRunVersion, linkCatchUpFrom; 19: + accessLimitKept; 20: + accessLimitHeldBy; 21: + accessLimit NONE and the custom source's fields; 22: + commentersBackfilled); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 20
+APP_SCHEMA_GENERATION = 22
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB
@@ -510,6 +544,8 @@ record_schema = {
             # when the record first went in line for the current run, when its
             # last run failed, how many attempts it has had, and the PDF page count.
             "firstQueuedAt": {"type": ["number", "null"]},
+            # Internal: a vector-store reindex's claim on the record's QUEUED mark.
+            "rebuildClaimToken": {"type": ["string", "null"]},
             "failedAt": {"type": ["number", "null"]},
             "indexingAttempts": {"type": ["integer", "null"], "minimum": 0},
             "pageCount": {"type": ["integer", "null"], "minimum": 1},
@@ -696,6 +732,9 @@ record_schema = {
             # Only while an artifact's record is PENDING_RECONCILE: the run that wrote the version the marker carries ("" for
             # none), for the repair's bookkeeping entry; cleared with the marker.
             "pendingVersionRunId": {"type": ["string", "null"]},
+            # How many people wrote a comment on the record that every reader of it can see, linked or not
+            # (data_processor/commenters.py). Absent until the connector reads them; never written as null.
+            "commenterCount": {"type": "integer", "minimum": 0},
         },
         "required": [
             "recordName",
@@ -714,7 +753,7 @@ record_schema = {
 # Raised by one with every change to ``record_schema``. A process applies its own schema only while the live
 # collection's generation is lower, so an older image cannot narrow a newer one without being re-widened.
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-RECORD_SCHEMA_GENERATION = 24
+RECORD_SCHEMA_GENERATION = 27
 record_schema["rule"]["$comment"] = f"pipeshub-record-schema gen={RECORD_SCHEMA_GENERATION}"
 
 
@@ -1406,7 +1445,7 @@ record_group_schema = {
 
 # Raised by one with every change to ``record_group_schema``'s rule; applied as ``APP_SCHEMA_GENERATION`` is, so an older start cannot put a
 # narrower schema back for good (the newer process's poll widens it again). tests/unit/schema/test_record_schema_generation.py pins its hash.
-RECORD_GROUP_SCHEMA_GENERATION = 4
+RECORD_GROUP_SCHEMA_GENERATION = 5
 record_group_schema["rule"]["$comment"] = f"pipeshub-record-group-schema gen={RECORD_GROUP_SCHEMA_GENERATION}"
 
 named_entity_schema = {
@@ -2009,6 +2048,8 @@ people_schema = {
             "email": {"type": ["string", "null"]},
             # "<connector id>:<source user id>" for a person a source names without an email
             "sourceKey": {"type": ["string", "null"]},
+            # A pen (services/graph_db/push_rows.py): the address it holds grants for. It has no email.
+            "pushAddress": {"type": ["string", "null"]},
             # Not in "required": pre-existing documents written before org-scoping
             # was added have no orgId and must stay schema-valid.
             "orgId": {"type": ["string", "null"]},

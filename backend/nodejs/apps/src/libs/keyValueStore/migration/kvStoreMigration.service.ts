@@ -270,8 +270,9 @@ export function unfinishedCopyMessage(
     // recorded on etcd, only the move code leaves it: a flag set by hand or an empty- code does not
     ...(moveCode
       ? [
-          'If etcd is gone for good, to run on what Redis holds (new signing secrets where it has none, so everyone signs',
-          `in again), set PIPESHUB_STORES_CHANGE=${moveCode} where the app runs (Helm: extraEnv), and start.`,
+          'If etcd is gone for good, to run on what Redis holds and give up what was not copied (new signing secrets where',
+          `Redis has none, so everyone signs in again), set PIPESHUB_STORES_CHANGE=${moveCode} where the app runs (Helm:`,
+          'extraEnv), and start.',
         ]
       : emptyCode
         ? [
@@ -300,6 +301,10 @@ export function unreadableOutsideNamespaceWarning(
     `key ${key(MIGRATION_FLAG_KEY)} to true, which stops this warning.`,
   ].join('\n');
 }
+
+/** A refusal that something else decided, with why etcd could not be asked where that is known. */
+export const withEtcdReason = (refusal: string, error?: EtcdLost): string =>
+  error ? `${refusal}\netcd could not be asked: ${error.message}` : refusal;
 
 /** For a start that would otherwise go on with Redis: what only this etcd holds would then never be copied. */
 export const etcdSilentMessage = (error: EtcdLost, address: string): string =>
@@ -570,17 +575,18 @@ export class KVStoreMigrationService {
   /**
    * What keeps Redis and etcd from holding the same settings, neither having one the other lacks: a line for each kind,
    * with key names and no values. None where they hold the same; null where etcd cannot be reached,
-   * or stops answering before the end.
+   * and why where it cannot be asked or stops answering before the end.
    */
-  async differencesFromEtcd(): Promise<string[] | null> {
+  async differencesFromEtcd(): Promise<string[] | EtcdLost | null> {
     const difference = await this.compareWithEtcd(
       await this.redisSettings(),
     ).catch((error: unknown) => {
       if (!(error instanceof EtcdLost)) throw error;
       this.logger.warn(error.message);
-      return null;
+      return error;
     });
-    if (difference === null) return null;
+    if (difference === null || difference instanceof EtcdLost)
+      return difference;
     const lines = (
       [
         ['Only etcd holds', difference.missing],

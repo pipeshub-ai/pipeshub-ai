@@ -1484,8 +1484,62 @@ describe('xssSanitizationMiddleware - names of teams, collections, folders and f
     })
   }
 
-  it('leaves a name that holds < to the sanitizer, whole', () => {
-    expect(send('/api/v1/teams', 'name', 'c > a < b').stored).to.equal('c &gt; a')
+  for (const [path, field] of NAMES) {
+    it(`keeps a < that cannot open a tag as typed in ${field} of ${path}`, () => {
+      for (const name of ['Orders < 50', 'Orders <50', 'c > a < b', 'I <3 docs', 'x <= y', 'a << b']) {
+        expect(send(path, field, ` ${name} `).stored).to.equal(name)
+        expect(send(path, 'search', name, 'query').stored).to.equal(name)
+      }
+    })
+  }
+
+  it('leaves a name to the sanitizer, whole, when one < in it could open a tag', () => {
+    for (const name of ['a < b <i', 'a < b </i', 'a < b <!--', 'a < b <?x', 'a < b <\tb', 'a < b <\u0000b', 'a <<b', 'a <']) {
+      expect(send('/api/v1/teams', 'name', name).stored, name).to.not.include('<')
+    }
+  })
+
+  it('still refuses a name with a tag beside a harmless <', () => {
+    expect(send('/api/v1/teams', 'name', 'a < b <i>').error).to.be.instanceOf(BadRequestError)
+    expect(send('/api/v1/teams', 'name', '< script >x').error).to.be.instanceOf(BadRequestError)
+  })
+
+  // `<` before a digit or `=`, with or without spaces, is text to every parser, also with a `>` later on.
+  const COMPARISONS = ['x <5 & y> 3', 'x < 5 & y > 3', 'x <= y and y >= z', '<5>', 'a > b <5 c> d', 'p <  5 or q <= 2 > r', 'one<=two', 'one <= 5 > 3']
+
+  for (const [path, field] of NAMES) {
+    it(`keeps a comparison with both < and > as typed in ${field} of ${path}`, () => {
+      for (const name of COMPARISONS) {
+        expect(send(path, field, ` ${name} `), name).to.deep.equal({ stored: name, error: undefined })
+        expect(send(path, 'search', name, 'query'), name).to.deep.equal({ stored: name, error: undefined })
+      }
+    })
+
+    it(`refuses a comparison that holds, or could become, markup in ${field} of ${path}`, () => {
+      const hostile = [
+        'x <5 & y> <b>', 'x <5 & y> 3 <b', '<5 <ScRiPt>alert(1)</sCrIpT>', '<5> <!-- x -->', '<5> </b>', '<5> <?x?>', '<5> <!DOCTYPE x>',
+        // Taking the `<5>` out leaves a tag behind.
+        '<<5>script>alert(1)</script>', '< <5>script>', '<<5>b>', '<<5>/script>',
+        // Whitespace and control characters before a tag's name.
+        'a < b > c', '<\t5>', '<\n5>', '<\u00005>', '<5> <\tb>', '<5> <\u0000b>', '<\u00a05>', '<\u200b5>', '<\uff15>',
+        // Nothing but < and > is loosened.
+        '<5 onclick=alert(1)>', '<5> ONERROR =alert(1)', '<5> javascript:alert(1)', '<5> data:text/html,x',
+        '<5> &lt;script&gt;', '<5> &#60;script', '<5> &#x3C;script', '<5> %3Cscript%3E',
+        `<5> ${' '.repeat(20000)}<b>`, `<5>${'<'.repeat(50000)}`, `<5>${'x'.repeat(10000)} javascript:alert(1)`,
+        // Lowercasing makes this letter two characters long, which moves the rest past the checked part.
+        `<5>${'\u0130'.repeat(5000)} javascript:alert(1)`,
+      ]
+      for (const name of hostile) {
+        expect(send(path, field, name).error, name.slice(0, 60)).to.be.instanceOf(BadRequestError)
+        expect(send(path, 'search', name, 'query').error, name.slice(0, 60)).to.be.instanceOf(BadRequestError)
+      }
+    })
+  }
+
+  it('refuses a comparison with both < and > everywhere else, as before', () => {
+    expect(send('/api/v1/teams', 'description', 'x <5 & y> 3').error).to.be.instanceOf(BadRequestError)
+    expect(send('/api/v1/org', 'name', 'x <5 & y> 3').error).to.be.instanceOf(BadRequestError)
+    expect(send('/api/v1/teams', 'name', { nested: 'x <5 & y> 3' }).error).to.be.instanceOf(BadRequestError)
   })
 
   it('changes no other field and no other route: a password must reach its check as it was stored', () => {

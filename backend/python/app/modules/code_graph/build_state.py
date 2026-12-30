@@ -135,6 +135,9 @@ class BuildState(NamedTuple):
     # When the last build that ran to the end started, including one that found nothing new and so kept the watermark
     # (``last_build``) where it was: the graph has seen every change made before this time.
     last_check: int | None = None
+    # The graph covers at least this commit: ``lastSyncedCommit`` when the last build that left no file out began (read before its
+    # drain check). A sync that lands during the build can add some of its own edges too.
+    graph_commit: str | None = None
 
 
 class PendingBuild(NamedTuple):
@@ -268,7 +271,20 @@ def graph_status(state: BuildState | None) -> GraphStatus:
         return GraphStatus(state.outcome)
     if state.last_build is None:
         return GraphStatus.NEVER_BUILT
-    return GraphStatus.STALE if state.pending else GraphStatus.READY
+    # Edges resolved by other rules are stale until the full rebuild the reconciler owes them runs.
+    return GraphStatus.STALE if state.pending or state.build_version != EDGE_RULES_VERSION else GraphStatus.READY
+
+
+async def reported_graph_status(graph_provider: IGraphDBProvider, org_id: str, record_group_id: str,
+                                state: BuildState | None) -> GraphStatus:
+    """``graph_status``, except that a built graph whose repo still has files indexing is waiting on them: no build is
+    asked for until the last one finishes, so the stored state still says ready. Raises when the records cannot be read."""
+    from app.modules.code_graph.edge_build_trigger import group_has_unfinished_records
+    status = graph_status(state)
+    if status in (GraphStatus.READY, GraphStatus.STALE) and await group_has_unfinished_records(
+            graph_provider, org_id, record_group_id):
+        return GraphStatus.WAITING_ON_INDEXING
+    return status
 
 
 _STATE_FIELDS = (
@@ -277,7 +293,7 @@ _STATE_FIELDS = (
     "edgeBuildLastError", "edgeBuildLeaseToken", "lastFullEdgeBuildAt", "edgeBuildVersion",
     "edgeBuildSelection", "edgeBuildSkipped", "edgeBuildFullDurationMs", "edgeBuildIncDurationMs",
     "edgeBuildIncRecords", "edgeBuildGeneration", "edgeBuildOwedAttempts",
-    "edgeBuildWaitedAttempts", "lastEdgeCheckAt",
+    "edgeBuildWaitedAttempts", "lastEdgeCheckAt", "graphCommit",
 )
 
 
@@ -312,6 +328,7 @@ def _state_from_row(row: dict[str, Any]) -> BuildState:
         _ms_or_none(row.get("edgeBuildOwedAttempts")) or 0,
         _ms_or_none(row.get("edgeBuildWaitedAttempts")) or 0,
         _ms_or_none(row.get("lastEdgeCheckAt")),
+        _str_or_none(row.get("graphCommit")),
     )
 
 
@@ -345,6 +362,22 @@ class BuildStateStore:
             raise_on_error=True,
         )
         return _state_from_row(rows[0]) if rows else None
+
+    async def read_many(self, org_id: str, record_group_ids: list[str]) -> dict[str, BuildState]:
+        """The state of each repo that has one, in one read; raises like ``read``."""
+        if not record_group_ids:
+            return {}
+        rows = await self._graph.get_nodes_by_field_in(
+            collection=CollectionNames.SYNC_POINTS.value, field_name="syncPointKey",
+            field_values=[sync_point_key_for(g) for g in record_group_ids],
+            return_fields=["orgId", "syncPointKey", *_STATE_FIELDS], raise_on_error=True,
+        ) or []
+        out: dict[str, BuildState] = {}
+        for row in rows:
+            group = record_group_id_from_key(row.get("syncPointKey"))
+            if row.get("orgId") == org_id and group and group not in out:
+                out[group] = _state_from_row(row)
+        return out
 
     async def read_or_empty(self, org_id: str, record_group_id: str) -> BuildState:
         return await self.read(org_id, record_group_id) or BuildState(None, False, None)
@@ -501,12 +534,13 @@ class BuildStateStore:
     async def settle_built(self, org_id: str, record_group_id: str, *, lease_token: str,
                            start: BuildState, started_at_ms: int, advance_watermark: bool,
                            full: bool, result: EdgeBuildResult | None = None,
-                           skipped: Iterable[str] | None = None) -> bool:
+                           skipped: Iterable[str] | None = None, graph_commit: str | None = None) -> bool:
         """A build ran to the end (or found nothing to do).
 
         ``skipped`` files could not be processed: the repo is reported partial, stays owed, and they join the next
         selection. ``None`` means this settle built nothing and knows nothing new about them, so the persisted list is
-        kept as it is; an empty list says every one was built.
+        kept as it is; an empty list says every one was built. ``graph_commit`` is stamped only when no file is owed;
+        otherwise the commit of the last complete build stays.
         """
         owed_files = tuple(sorted(set(start.skipped if skipped is None else skipped)))
 
@@ -530,6 +564,8 @@ class BuildStateStore:
             }
             if skipped is not None:
                 out["edgeBuildSkipped"] = list(owed_files) or None
+            if graph_commit is not None and not owed_files:
+                out["graphCommit"] = graph_commit
             # Also when the watermark stays: a check that found nothing new still saw every change made before it began.
             out["lastEdgeCheckAt"] = started_at_ms
             if advance_watermark:

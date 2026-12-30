@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import inspect
 import re
 from pathlib import Path
@@ -18,6 +19,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
     ReindexSuperseded,
     members_with_grants,
+    removals_refused_after_a_sync,
 )
 from app.connectors.sources.dropbox.connector import DropboxConnector
 from app.connectors.sources.dropbox.deletes import apply_out_of_scope_entry
@@ -48,6 +50,11 @@ BLOCKS = "writes only the type and preview flag of a live record of its organiza
 ALLOWED: dict[str, str] = {
     "_write_access_limit": ADMIN,
     "_access_limit_refreshed": ADMIN,
+    # a custom source's start-up check and the restore command
+    "close_until_checked": SYNC_ONLY,
+    "reopen_after_check": SYNC_ONLY,
+    "close_for_resync": SYNC_ONLY,
+    "reopen_after_resync": SYNC_ONLY,
     "set_model_under_limit": LICENCE,
     "mark_records_as_blocks": BLOCKS,
     "_mark_queued_after_publish": NOT_ACCESS,
@@ -55,14 +62,11 @@ ALLOWED: dict[str, str] = {
     "migrate_group_permissions_to_user": SYNC_ONLY,
     "withdraw_app_user_access": GRANT,
     "reap_external_app_users": GRANT,
-    "delete_principal_permission_from_record": GRANT,
-    "drop_withdrawn_grants": GRANT,
     "on_user_group_member_removed": GRANT,
-    "delete_group_permission_from_record": GRANT,
-    "delete_permission_from_record": GRANT,
-    "remove_user_grants_from_records": GRANT,
-    "remove_grants_from_records": GRANT,
+    "remove_user_grants_from_records": SYNC_ONLY,
+    "remove_grants_from_records": SYNC_ONLY,
     "remove_principal_grant": GRANT,
+    "remove_open_access_from_record_group": GRANT,
     "remove_grants_on_records_owned_by": GRANT,
     "withdraw_team_app_edge": GRANT,
     "remove_user_access_to_connector": GRANT,
@@ -76,7 +80,7 @@ ALLOWED: dict[str, str] = {
     "delete_edges_between_collections": INHERITED_EDGE,
     "_detach_live_children": SYNC_ONLY,
     "on_records_attached_to_parent": SYNC_ONLY,
-    "on_new_app_users": SYNC_ONLY,
+    "_link_people": SYNC_ONLY,
     "link_authenticator_to_source_user": SYNC_ONLY,
     "_hand_over_address": ADDRESS,
     "batch_upsert_user_groups": SYNC_ONLY,
@@ -168,7 +172,9 @@ def test_every_plain_write_of_the_processor_is_listed_with_its_reason() -> None:
 
 def test_the_saves_a_reindex_reaches_are_not_listed() -> None:
     guarded = {"batch_upsert_records", "add_permission_to_record", "on_records_detached_from_parent", "on_external_app_users",
-               "on_records_deleted_cascade", "delete_records_and_relations", "replace_record_grants"}
+               "on_records_deleted_cascade", "delete_records_and_relations", "replace_record_grants",
+               "delete_permission_from_record", "delete_group_permission_from_record", "delete_principal_permission_from_record",
+               "drop_withdrawn_grants"}  # these four where the connector asks for it: `_removal_transaction`
     assert not guarded & ALLOWED.keys()
     assert not guarded & _plain_writers()
 
@@ -290,7 +296,7 @@ async def test_a_refused_path_rewrite_is_not_logged_and_dropped() -> None:
 async def test_a_refused_linear_removal_ends_the_issue_check() -> None:
     """The issue moved to a team left out: removing it is refused, and the refusal leaves the issue check."""
     linear = LinearConnector.__new__(LinearConnector)
-    linear.logger, linear.connector_id = MagicMock(), "c"
+    linear.logger, linear.connector_id, linear.sync_filters = MagicMock(), "c", None
     issue = {"id": "i1", "team": {"id": "elsewhere"}, "updatedAt": "2026-01-02T00:00:00.000Z"}
     linear._get_fresh_datasource = AsyncMock(return_value=MagicMock(
         issue=AsyncMock(return_value=MagicMock(success=True, data={"issue": issue}))))
@@ -307,8 +313,10 @@ async def test_every_drive_reindex_handler_lets_a_refusal_through(monkeypatch: p
     refused = AsyncMock(side_effect=ReindexSuperseded("a sync ran"))
 
     loop = GoogleDriveTeamConnector.__new__(GoogleDriveTeamConnector)
-    loop.logger, loop.drive_data_source, loop.data_entities_processor = MagicMock(), MagicMock(), MagicMock(org_id="o")
+    loop.logger, loop.connector_id, loop.drive_data_source = MagicMock(), "c", MagicMock()
+    loop.data_entities_processor = MagicMock(org_id="o", skips_permission_writes=AsyncMock(return_value=False))
     loop._check_and_fetch_updated_record, loop._listing_cut = refused, False
+    loop._sync_notes = drive_module._ItemNotes()
     with pytest.raises(ReindexSuperseded):
         await loop.reindex_records([MagicMock()])
 
@@ -326,6 +334,53 @@ async def test_every_drive_reindex_handler_lets_a_refusal_through(monkeypatch: p
         await item._process_drive_item(
             {"id": "f", "name": "f"}, "u", "u@example.com", "d", bypass_folder_filter=True, raise_on_failure=True)
     item._sync_ledger.fail_item.assert_not_called()
+
+
+def _removes_under_the_stamp() -> bool:
+    """Whether the processor would refuse a single removal made here once a sync has run."""
+    processor = MagicMock()
+    DataSourceEntitiesProcessor._removal_transaction(processor)
+    return processor._delete_transaction.called
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["well", "refused", "with an error"])
+async def test_only_a_drive_workspace_reindex_has_its_single_removals_refused(ends: str) -> None:
+    """Not the sync beside it on the same connector, not another connector's re-index, and nothing after it ended."""
+    drive = GoogleDriveTeamConnector.__new__(GoogleDriveTeamConnector)
+    drive.logger, drive.connector_id, drive.drive_data_source, drive._listing_cut = MagicMock(), "c", MagicMock(), False
+    drive.data_entities_processor = MagicMock(
+        org_id="o", skips_permission_writes=AsyncMock(return_value=False), reindex_existing_records=AsyncMock())
+    drive._sync_notes, drive._owe_check_of_refused_write = drive_module._ItemNotes(), AsyncMock()
+    if ends == "with an error":
+        drive.data_entities_processor.reindex_existing_records.side_effect = RuntimeError("the queue is down")
+    during, reading, go = [], asyncio.Event(), asyncio.Event()
+
+    async def read(*_a: object) -> None:
+        reading.set()
+        await go.wait()
+        during.append(_removes_under_the_stamp())
+        if ends == "refused":
+            raise ReindexSuperseded("a sync ran")
+
+    drive._check_and_fetch_updated_record = read
+
+    async def beside() -> None:
+        await reading.wait()
+        during.append(_removes_under_the_stamp())
+        go.set()
+
+    async def reindex() -> None:
+        for _ in range(2):
+            try:
+                await drive.reindex_records([MagicMock()])
+            except (ReindexSuperseded, RuntimeError):
+                assert ends != "well"
+            during.append(_removes_under_the_stamp())
+
+    await asyncio.gather(reindex(), beside())
+    assert during == [False, True, False, True, False]
+    assert removals_refused_after_a_sync.get() is False
 
 
 # Handlers that record a failure in state a running sync on the same connector object reads.

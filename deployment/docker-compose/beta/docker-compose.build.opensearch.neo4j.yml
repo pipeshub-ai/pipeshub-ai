@@ -526,7 +526,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
-      start_period: 600s
+      start_period: 240s
     deploy:
       resources:
         limits:
@@ -580,7 +580,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
-      start_period: 600s
+      start_period: 240s
 
   opensearch-dashboards:
     image: opensearchproject/opensearch-dashboards:3.6.0@sha256:1ddd64e3a07fd98bc20ccf5174760b51795630a602b81102b37d1e9ee82cb7a9
@@ -637,7 +637,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 600s
+      start_period: 240s
 
   zookeeper:
     <<: *hardened
@@ -656,7 +656,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 600s
+      start_period: 240s
     deploy:
       resources:
         limits:
@@ -695,7 +695,7 @@ services:
       interval: 10s
       timeout: 10s
       retries: 5
-      start_period: 600s
+      start_period: 240s
     deploy:
       resources:
         limits:

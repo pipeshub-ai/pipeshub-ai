@@ -97,6 +97,7 @@ export const MESSAGE_HARNESS_FIELDS = [
   'answerChoices',
   'openCardReply',
   'sourcesGiven',
+  'carriedThread',
   'filesPutBy',
   'memoryServable',
 ];

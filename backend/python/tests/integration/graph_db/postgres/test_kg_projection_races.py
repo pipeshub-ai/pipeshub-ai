@@ -165,11 +165,17 @@ async def test_a_record_that_moves_to_another_connector_re_derives_its_children_
 
 
 async def test_a_change_of_a_users_groups_re_derives_the_user_and_not_what_is_granted_to_them(pg_db) -> None:
-    p, org = prov(pg_db), new_org()
-    await load_world(p, org)
+    """The change log marks a membership (``grant_only``): neither the user nor the team came or went. kg then holds what a projection of everything gives."""
+    p, org, fresh = prov(pg_db), new_org(), new_org()
+    for o in (org, fresh):
+        await load_world(p, o)
     await run(p, org, await everything(p, org))
-    st = await run(p, org, await delete_edge(p, org, ("users", "u1"), ("teams", "team1"), "permission", type="USER"))
+    ends = await delete_edge(p, org, ("users", "u1"), ("teams", "team1"), "permission", type="USER")
+    st = await run(p, org, ends, grant_only=frozenset(ends))
     assert ("users", "u1") in st.keys and ("records", "f1") not in st.keys and st.closure == 1
+    await delete_edge(p, fresh, ("users", "u1"), ("teams", "team1"), "permission", type="USER")
+    await run(p, fresh, await everything(p, fresh))
+    assert same(await held(p, org), org, await held(p, fresh), fresh)
 
 
 async def test_a_user_who_was_gone_while_a_record_granted_to_them_was_projected_has_the_grant_again(pg_db) -> None:

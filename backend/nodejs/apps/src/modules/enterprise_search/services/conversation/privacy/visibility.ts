@@ -74,6 +74,7 @@ import {
   agentReadsCheck,
   needsChatAgent,
   hasUnnamedResults,
+  isEmptied,
   labelMayLack,
   historyForModel,
   isCopyOfAgents,
@@ -294,6 +295,11 @@ export interface ReaderRow {
   answersCard?: unknown;
   /** The agents the row is kept to the users of (`agentUsersOnlyOf`). */
   agentUsersOnly?: unknown;
+  /**
+   * An answer to a question asked in a thread (`own`), or one given after such a question in the chat (`after`);
+   * `unread`: the read that says so failed. No store holds it: `VisibilityDeps.labels` sets it on what it read.
+   */
+  threadText?: 'own' | 'after' | 'unread';
   /** What the earlier answers its run was given used (`sources-given.ts`). */
   sourcesGiven?: unknown;
 }
@@ -359,6 +365,7 @@ export interface VisibilityDeps {
   /**
    * The answers and errors of these chats that one of `runIds` wrote, at their current version or an archived one, with
    * their label fields; removed rows included. A row of another run may come back; it is not taken.
+   * A build that sets `threadText` in `labels` sets it on these rows too: they are not read through `labels` again.
    */
   runs(
     orgId: string,
@@ -1653,6 +1660,7 @@ class Judge {
                 provenance: stored.provenance,
                 labelHistory: stored.labelHistory,
                 sourcesRead: stored.sourcesRead,
+                threadText: stored.threadText,
                 consent: stored.consent,
                 consentTo: stored.consentTo,
                 ...(stored.requestedBy !== undefined && {
@@ -1673,7 +1681,12 @@ class Judge {
                     sessionId: stored.sessionId,
                   }),
               }
-            : { ...given, provenance: undefined, labelHistory: undefined },
+            : {
+                ...given,
+                provenance: undefined,
+                labelHistory: undefined,
+                threadText: 'unread',
+              },
         );
       }
     }
@@ -2032,6 +2045,10 @@ class Judge {
         this.askerOf(row) === this.reader.userId
       )
         continue;
+      if (row.threadText !== undefined) {
+        this.legacyText.set(id, 'parent');
+        continue;
+      }
       wanted.set(id, row);
     }
     if (wanted.size === 0) return;
@@ -2496,6 +2513,17 @@ class Judge {
         : 'parent';
     }
     const { label, state, short } = versionAt(row, ver, own);
+    // An answer given from a thread, or after one, stays with who asked, whatever its label says and whoever's model
+    // reads it. A share of it is asked about apart (`covered`).
+    if (!isAsker && own && row.threadText !== undefined) {
+      if (row.threadText !== 'unread') return 'label_incomplete';
+      // Its label was not read either: said where the label is not what decides.
+      if (
+        state === 'legacy' ||
+        (this.opts.perRecordOthers === true && this.opts.forModel !== true)
+      )
+        return 'unchecked';
+    }
     // With group chats off, another person's answer reads as before group chats: by the per-record view (the records
     // it cited and read), never by what its label says it used or built on. What a turn's model is given keeps the label.
     if (
@@ -4020,6 +4048,7 @@ const rowDigest = (row: ReaderRow, asker: string | undefined): string =>
     row.consent ?? null,
     row.consentTo ?? null,
     asker ?? null,
+    ...(row.threadText === undefined ? [] : [row.threadText]),
     // Its steps are in the hash above.
     row.sourcesRead ?? null,
   ]);
@@ -4051,6 +4080,7 @@ const withStoredLabel = (
         ...(stored.agentUsersOnly !== undefined && {
           agentUsersOnly: stored.agentUsersOnly,
         }),
+        threadText: stored.threadText,
         ...(isCopy(stored) && { sharedFrom: stored.sharedFrom }),
         // The stored text's own, like its label; both named, so none stored is known to be none.
         sourcesRead: stored.sourcesRead,
@@ -4062,6 +4092,7 @@ const withStoredLabel = (
         labelHistory: undefined,
         consent: undefined,
         consentTo: undefined,
+        threadText: 'unread',
       };
 
 /**
@@ -4080,7 +4111,7 @@ const storedLabelsOf = async (
       ...new Set(rows.map((r) => idOf(r._id) as string)),
     ]);
   } catch {
-    stored = new Map();
+    return rows.map((row) => withStoredLabel(row, undefined));
   }
   return rows.map((row) =>
     withStoredLabel(row, stored.get(idOf(row._id) as string)),
@@ -6481,7 +6512,7 @@ const failedRowFor = (row: ReaderRow & Plain): Record<string, unknown> => ({
 
 const HIDDEN_LOST =
   "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.";
-const HIDDEN_UNCHECKED =
+export const HIDDEN_UNCHECKED =
   "We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.";
 
 /**
@@ -7688,6 +7719,8 @@ interface HiddenEarlier {
   bySource: boolean;
   /** One of them for a memory that nothing names: a later answer has to say itself that none came with the text of it. */
   byMemory?: boolean;
+  /** Nothing was hidden so far but what a deleted source emptied (`isEmptied`): another emptied answer reads as it is. */
+  emptied?: true;
 }
 
 /**
@@ -7770,12 +7803,37 @@ const leavesUnlisted = (
   );
 };
 
-/** `before`, once `row` was looked at too. */
+/**
+ * How a row that is no answer counts for those after it: a question kept with what another person's thread says as an
+ * answer hidden from the reader does, since whatever came after was given those words, also where nothing answered it.
+ */
+const hiddenThread = (
+  known: Readable,
+  row: ReaderRow,
+): HiddenAnswer | undefined =>
+  known.othersThreads?.has(idOf(row._id) ?? '') === true
+    ? { verdict: 'hidden', reason: 'unnamed', ownPicks: false, byMemory: false }
+    : undefined;
+
+/**
+ * `before`, once `row` was looked at too. An answer a deleted source emptied (`isEmptied`) shows nothing and still counts
+ * as one hidden: what follows it may repeat it. A later answer that lists all it was given names that source: emptying
+ * the answer leaves the record's id in every later list, where a deleted record is excused for the emptied answer alone,
+ * and a run given text whose source was not named has no whole list (`readCut`).
+ */
 const hiddenUpTo = (
   before: HiddenEarlier | undefined,
   row: ReaderRow,
   hidden: HiddenAnswer | undefined,
 ): HiddenEarlier | undefined => {
+  const isOnlyEmptied =
+    hidden === undefined && (before === undefined || before.emptied === true);
+  if (isOnlyEmptied && isEmptied(row))
+    return {
+      verdict: 'hidden',
+      bySource: before?.bySource !== false,
+      emptied: true,
+    };
   if (before === undefined && hidden === undefined) return undefined;
   return {
     verdict:
@@ -7784,8 +7842,28 @@ const hiddenUpTo = (
         : 'unchecked',
     bySource: before?.bySource !== false && !leavesUnlisted(row, hidden),
     byMemory: before?.byMemory === true || hidden?.byMemory === true,
+    ...(isOnlyEmptied && { emptied: true as const }),
   };
 };
+
+/**
+ * Whether another person's answer after `before` may repeat what is hidden there: always, but where only sources hide it
+ * and the answer lists all it was given. `isLimited`: the reader's token is limited to some sources, which also closes an
+ * answer that names none.
+ */
+const mayRepeatHidden = (
+  before: HiddenEarlier | undefined,
+  row: ReaderRow,
+  isLimited: boolean,
+): boolean =>
+  !(
+    before?.bySource === true &&
+    (before.byMemory !== true || saysNoneUnnamed(row)) &&
+    !isLimited &&
+    !tookInQuote(row) &&
+    !reachedByMemory(row) &&
+    listsAllGiven(row.sourcesGiven)
+  );
 
 /** Whether something this read asked the access service got no answer, so what it left unknown may be known later. */
 const checkFailedIn = (known: Readable): boolean =>
@@ -7874,7 +7952,10 @@ async function hiddenBefore(
   const judged = cut
     ? earlier.slice(earlier.length - EARLIER_ROWS_MAX)
     : earlier;
-  if (!judged.some(isLabelledType)) return cut ? unknown : undefined;
+  const asksWithThread = (row: ReaderRow): boolean =>
+    row.messageType === 'user_query' && quotesAnswer(row);
+  if (!judged.some((row) => isLabelledType(row) || asksWithThread(row)))
+    return cut ? unknown : undefined;
   let viewed: ReaderRow[];
   try {
     viewed = await ctx.deps.perRecordView(viewer, judged, ctx.ownerId, {
@@ -7896,7 +7977,7 @@ async function hiddenBefore(
     if (!row) return;
     const ownPicks = ownPicksOf(row);
     if (!isLabelledType(row)) {
-      out = hiddenUpTo(out, row, undefined);
+      out = hiddenUpTo(out, row, hiddenThread(ctx.known, row));
       return;
     }
     // Another person's answer given results nothing names the sources of is hidden from the reader as `withoutLabels` hides it.
@@ -7957,7 +8038,7 @@ function withoutLabels<M extends object>(
     if (!row) return view;
     const ownPicks = ownPicksOf(row);
     if (!isLabelledType(row)) {
-      before = hiddenUpTo(before, row, undefined);
+      before = hiddenUpTo(before, row, hiddenThread(ctx.known, row));
       return view;
     }
     const another = answerOfAnother(row, viewer, ctx.ownerId);
@@ -7982,15 +8063,11 @@ function withoutLabels<M extends object>(
         hidden = 'hidden';
         reason = 'unnamed';
       } else if (
-        (before?.verdict === 'hidden' || viewed === undefined) &&
-        !(
-          before?.bySource === true &&
-          (before.byMemory !== true || saysNoneUnnamed(row)) &&
-          !isLimited &&
-          !tookInQuote(row) &&
-          !reachedByMemory(row) &&
-          listsAllGiven(row.sourcesGiven)
-        )
+        // One that could not be confirmed stays so after an emptied one: what follows it then goes by that.
+        ((before?.verdict === 'hidden' && before.emptied !== true) ||
+          viewed === undefined) &&
+        !(before?.emptied === true && isEmptied(row)) &&
+        mayRepeatHidden(before, row, isLimited)
       ) {
         hidden = before?.verdict;
         reason = 'parent';
@@ -8924,11 +9001,22 @@ export async function includableRows<R extends object>(
   });
   // No label rule: the history the sender's own filter built, marked, with another person's answers given as the
   // reader's own view gives them (`withoutLabels`): never one whose run was given results nothing names the sources of,
-  // and none after an answer the sender may not read, which went to every later run as history.
+  // and none after an answer the sender may not read, which went to every later run as history. After one a deleted
+  // source emptied, or a question kept with what another person's thread says, only one that lists all it was given.
   if (judged.perRecord) {
     let before = false;
+    let emptied: HiddenEarlier | undefined;
+    const isLimited = knowledgeLimitOf(reader.userId) !== undefined;
     const given = kept.map((m) => {
       const row = m as unknown as ReaderRow & Plain;
+      // What the filter left of a row says less of what its run was given.
+      const stored = (storedOf?.get(m) ?? row) as ReaderRow;
+      const earlier = emptied;
+      emptied = hiddenUpTo(
+        earlier,
+        stored,
+        opts.known && hiddenThread(opts.known, stored),
+      );
       const type = row.messageType;
       if (type === 'system' || type === 'feedback') return m;
       if (type === 'user_query' || type === 'note') {
@@ -8945,7 +9033,14 @@ export async function includableRows<R extends object>(
       if (!isLabelledType(row)) return sealed(m);
       const withheld = isWithheld(row);
       const others = answerOfAnother(row, reader, ownerId);
-      const cut = !withheld && others && (before || hasUnnamedResults(row));
+      const isAfterEmptied =
+        earlier !== undefined &&
+        !(earlier.emptied === true && isEmptied(stored)) &&
+        mayRepeatHidden(earlier, stored, isLimited);
+      const cut =
+        !withheld &&
+        others &&
+        (before || isAfterEmptied || hasUnnamedResults(row));
       if (withheld || cut) before = true;
       if (cut) return blank(m);
       // As text, never with what its tools were asked and returned: the page shows no more of it.

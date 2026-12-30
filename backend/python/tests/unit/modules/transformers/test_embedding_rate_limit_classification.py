@@ -91,3 +91,16 @@ async def test_the_retrieval_service_builds_its_client_again_when_a_limit_is_fir
     second = await service.get_embedding_model_instance()
     assert second is not first and len(built) == 2
     assert service._cached_embedding_is_local is False
+
+
+def test_a_client_cached_before_the_gpu_switch_was_changed_is_built_again() -> None:
+    from app.utils.aimodels import embedding_client_key
+
+    def key(rate_limit: dict[str, Any] | None, **configuration: bool) -> str:
+        [entry] = _entries(rate_limit)
+        return embedding_client_key([{**entry, "configuration": {**entry["configuration"], **configuration}}])
+
+    assert key(None, servedOnGpu=True) != key(None)
+    assert key(None, servedOnGpu=False) == key(None)  # off is as before the switch existed: nothing is rebuilt
+    limit = {"requestsPerMinute": 60}
+    assert key(limit, servedOnGpu=True) != key(limit)

@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 
     from harness_core.logs import HarnessLog
     from harness_core.memories.packet import (
+        Held,
         PacketHost,
         PacketSearch,
         Passage,
@@ -86,6 +87,8 @@ class RecalledPassages:
     # The index vouched for the whole search: only then may the same query be answered as searched already. False
     # for "off" (nothing was searched) and for results the index could not vouch for (lagging, a leg down).
     complete: bool = False
+    # Passages left out because the request held their words: the answer depends on the request, not only the query.
+    echoed: tuple[Passage, ...] = ()
 
 
 class PassageRecall:
@@ -112,10 +115,12 @@ class PassageRecall:
 
     async def find(
         self, query: str, *, said: SaidPeriod | None = None, shown: Sequence[PacketCandidate] = (),
+        held: Held | None = None,
     ) -> RecalledPassages:
-        """``shown``: passages earlier calls of the run gave; they are not given again. Raises ``PacketUnavailable``."""
+        """``shown``: passages earlier calls of the run gave; they are not given again. ``held``: the words the
+        current request holds; a passage they hold is not given. Raises ``PacketUnavailable``."""
         try:
-            return await asyncio.wait_for(self._find(query, said, shown), self._deadline_s)
+            return await asyncio.wait_for(self._find(query, said, shown, held), self._deadline_s)
         except TimeoutError as exc:
             if self._log is not None:
                 self._log.warning("memory.recall_passages_unavailable", reason="deadline")
@@ -126,7 +131,9 @@ class PassageRecall:
                                   errorType=type(exc).__name__)
             raise
 
-    async def _find(self, query: str, said: SaidPeriod | None, shown: Sequence[PacketCandidate]) -> RecalledPassages:
+    async def _find(
+        self, query: str, said: SaidPeriod | None, shown: Sequence[PacketCandidate], held: Held | None,
+    ) -> RecalledPassages:
         seq = await self._host.probe()
         if seq is None:
             return RecalledPassages("off")
@@ -138,6 +145,8 @@ class PassageRecall:
             return RecalledPassages("off")
         order = {c: n for n, c in enumerate(fresh)}
         allowed = sorted((p for p in served if p.candidate in order), key=lambda p: order[p.candidate])
+        echoed = [p for p in allowed if held is not None and held.holds(p)]
+        allowed = [p for p in allowed if p not in echoed]
         ranked = await self._reranked(query, allowed)
         packet = choose(ranked, self._budget, self._zone, header=passages_header(ranked), outside=found.outside)
         if any(p.speaker != "user" for p in ranked) and all(p.speaker == "user" for p in packet.shown):
@@ -154,10 +163,14 @@ class PassageRecall:
             outcome = "none"
         if self._log is not None:
             self._log.info("memory.recall_passages", outcome=outcome, searched=found.outcome,
-                           candidates=len(found.candidates), shown=len(packet.shown), tokens=packet.tokens,
+                           candidates=len(found.candidates), echoed=len(echoed), shown=len(packet.shown),
+                           tokens=packet.tokens,
                            period=said is not None)
-        return RecalledPassages(outcome, packet, found.outside, all_given=bool(found.candidates) and not fresh,
-                                complete=outcome != "incomplete" and found.outcome != "incomplete" and found.complete)
+        # Words the request holds were given too: a search that found only those found nothing new.
+        given_only = not fresh or (bool(echoed) and not allowed)
+        return RecalledPassages(outcome, packet, found.outside, all_given=bool(found.candidates) and given_only,
+                                complete=outcome != "incomplete" and found.outcome != "incomplete" and found.complete,
+                                echoed=tuple(echoed))
 
     async def _reranked(self, query: str, passages: list[Passage]) -> list[Passage]:
         if self._ranker is None or len(passages) < 2:

@@ -91,6 +91,27 @@ def redisearch_any_term_query(query: str) -> str:
     return f"({' | '.join(terms)})"
 
 
+def query_words(query: str) -> list[str]:
+    """The words of :func:`redisearch_any_term_query`, each once (the index compares them without case)."""
+    return list({word.lower(): word for word in query.split()}.values())
+
+
+def weighted_terms_query(weights: dict[str, float], filter_query: str) -> str:
+    """The points holding any of the words, for the ``DISMAX`` scorer: a point scores the sum over the words of weight times the number of
+    times it holds the word, and nothing of the index enters the score.
+
+    How Redis (8.4) reads weights decides the shape, and a wrong one leaks what other points hold:
+
+    - the weight of a word sits on the group around it: on the word itself it is dropped from the stemmed forms Redis adds;
+    - the match lists each word twice: a group left with one word, because no point of the index holds the others, loses its weight of 0;
+    - the filter comes last: a leading group of several conditions takes in everything after it, and its weight of 0 with it.
+    """
+    words = {escape_redisearch_text(word): weight for word, weight in weights.items()}
+    match = " | ".join(f"{word} | {word}" for word in words)
+    scored = " ".join(f"((~({word}))=>{{$weight: {weight:.9f}}})" for word, weight in words.items())
+    return f"(({match})=>{{$weight: 0}}) {scored} (({filter_query})=>{{$weight: 0}})"
+
+
 _FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
@@ -677,6 +698,17 @@ def ft_search_cut(reply: Any) -> str | None:  # noqa: ANN401
     if not warnings:
         return None
     return "timeout" if any(_TIMED_OUT_WARNING in w for w in warnings) else "partial"
+
+
+def ft_search_total(reply: Any) -> int:  # noqa: ANN401
+    """How many documents an ``FT.SEARCH`` matched, from a RESP3 map or a RESP2 list."""
+    if isinstance(reply, dict):
+        total = reply.get("total_results", reply.get(b"total_results"))
+    else:
+        total = reply[0] if isinstance(reply, (list, tuple)) and reply else None
+    if total is None:
+        raise ValueError(f"FT.SEARCH reply has no total: {type(reply).__name__}")
+    return int(total)
 
 
 # Says nothing about the reply it comes with: a scan of the stored documents (``FT.ALTER``) once ran out of memory. Every reply carries it until

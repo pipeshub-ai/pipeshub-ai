@@ -172,8 +172,9 @@ async def test_promoted_queued_copies_each_call_the_hook_and_a_refused_promotion
         return promoted
 
     graph.update_queued_duplicates_status = AsyncMock(side_effect=promote)
+    graph.find_next_queued_duplicate = AsyncMock(return_value={"_key": "waiting"})
     record = {"indexingStatus": "COMPLETED", "virtualRecordId": "v1", "orgId": "o"}
-    steps = ReleaseSteps(reconcile=AsyncMock(), has_copies=AsyncMock(return_value=False), arm_pending=AsyncMock())
+    steps = ReleaseSteps(reconcile=AsyncMock(), has_copies=AsyncMock(return_value=False), arm_pending=AsyncMock(), sink=None, send_next=AsyncMock())
     hook = AsyncMock(return_value=None)
     with patch.object(edition_services, "record_indexed", hook), patch(
         "app.modules.pipeline.duplicates.notify_record_indexed", AsyncMock()

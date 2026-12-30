@@ -17,8 +17,10 @@ from box_behaviour_fakes import (
     FakeBoxRecordsDb,
     FakeCheckpointStore,
     ready_connector,
+    run_may_fail,
 )
 from box_sdk_gen.managers.events import GetEventsEventType
+from box_walk_worlds import differences
 
 from app.connectors.sources.box import connector as box
 
@@ -48,6 +50,18 @@ def item_source(api: FakeBoxApi, item_id: str) -> dict[str, Any]:
     item = api.items[item_id]
     return {"item_type": item["type"], "item_id": item_id, "item_name": item["name"],
             "parent": {"type": "folder", "id": item["parent"]}, "owned_by": mini(api, item["owner"])}
+
+
+def arrives(api: FakeBoxApi, came: str = "a copy", parent: str = "0") -> None:
+    """Whole, with in-1.txt, in-2.txt and Inner, which holds deep.txt, comes to alice. bob has a share on Inner and one on in-2.txt."""
+    api.add_folder("whole", "Whole", ALICE, parent=parent)
+    api.add_folder("inner", "Inner", ALICE, parent="whole")
+    for file, folder in (("in-1", "whole"), ("in-2", "whole"), ("deep", "inner")):
+        api.add_file(file, f"{file}.txt", ALICE, parent=folder)
+    api.collaborate("inner", BOB)
+    api.collaborate("in-2", BOB)
+    kind, by = ("COPY", mini(api, ALICE)) if came == "a copy" else ("UPLOAD", {"type": "user", "id": SERVICE_ACCOUNT_ID})
+    api.add_event(kind, item_source(api, "whole"), created_by=by)
 
 
 def shaped_source(api: FakeBoxApi, event_type: str) -> dict[str, Any]:
@@ -220,7 +234,8 @@ class TestEventsThatChangeSomething:
         assert "doc-1" not in db.records
         assert "img-1" in db.records
 
-    @pytest.mark.parametrize("event_type", ["COLLABORATION_ROLE_CHANGE", "COLLABORATION_EXPIRATION"])
+    @pytest.mark.parametrize("event_type", ["COLLABORATION_ROLE_CHANGE", "COLLABORATION_EXPIRATION",
+                                            "UPDATE_COLLABORATION_EXPIRATION"])
     async def test_a_collaboration_change_on_a_file_reads_the_file_again(self, box_api, db, checkpoints, event_type) -> None:
         connector = await synced(box_api, db, checkpoints)
         collab_id = box_api.collaborate("doc-1", BOB)
@@ -297,3 +312,97 @@ class TestEventOrder:
 
         assert "doc-1" in db.records
         assert [e["created_at"] for e in box_api.events] == sorted(e["created_at"] for e in box_api.events)
+
+    @pytest.mark.parametrize("then", ["a file is added to the copy", "a copied file is edited"])
+    async def test_a_copied_folder_arrives_whole_though_a_file_in_it_changed_in_the_same_hour(
+        self, box_api, db, checkpoints, then,
+    ) -> None:
+        """Alice copies a folder. Box logs one COPY, for that folder, and nothing for what is in it, and a file's id sorts
+        before a folder's. Read first, the file would store the folder alone, which then counts as known."""
+        connector = await synced(box_api, db, checkpoints)
+        copy, inner, a_file, deep, added = "9000000001", "9000000002", "1000000001", "1000000002", "1000000003"
+        box_api.add_folder(copy, "Plans (copy)", ALICE)
+        box_api.add_folder(inner, "Inner", ALICE, parent=copy)
+        box_api.add_file(a_file, "a.txt", ALICE, parent=copy)
+        box_api.add_file(deep, "deep.txt", ALICE, parent=inner)
+        box_api.add_event("COPY", item_source(box_api, copy), created_by=mini(box_api, ALICE))
+        if then.startswith("a file is added"):
+            box_api.add_file(added, "new.txt", ALICE, parent=copy)
+        else:
+            added = a_file
+            box_api.items[a_file].update(version=2, sha1="sha-2")
+        box_api.add_event("UPLOAD", item_source(box_api, added), created_by=mini(box_api, ALICE))
+
+        await connector.run_sync()
+
+        assert {copy, inner, a_file, deep, added} <= set(db.records)
+
+    @pytest.mark.parametrize("then", ["a file is moved into it", "a folder is moved into it", "a share in it is taken away"])
+    @pytest.mark.parametrize("came", ["a copy", "handed over by an admin"])
+    async def test_a_folder_that_comes_with_all_that_is_in_it_arrives_whole_whatever_is_read_first(
+        self, box_api, db, checkpoints, came, then,
+    ) -> None:
+        """Box logs one event for such a folder, and nothing for what is in it. What may take access away, a move too, is read before that:
+        it stores the folder alone, which then counts as known."""
+        box_api.add_folder("y", "Y", ALICE)
+        connector = await synced(box_api, db, checkpoints)
+        arrives(box_api, came)
+        if then == "a share in it is taken away":
+            source = {"file_id": "in-1", "file_name": "in-1.txt", "owned_by": mini(box_api, ALICE), "parent": {"type": "folder", "id": "whole"}}
+            box_api.add_event("COLLABORATION_REMOVE", source | {"user_id": BOB, "user_name": "Bob"}, created_by=mini(box_api, ALICE))
+        else:
+            moved = "doc-1" if then == "a file is moved into it" else "y"
+            box_api.items[moved]["parent"] = "whole"
+            box_api.add_event("MOVE", item_source(box_api, moved), created_by=mini(box_api, ALICE))
+
+        await connector.run_sync()
+
+        assert differences(box_api, db, [ALICE, BOB]) == {}
+
+    async def test_a_folder_made_inside_another_is_not_walked_for_its_event(self, box_api, db, checkpoints) -> None:
+        """Only at the top of somebody's files may an UPLOAD stand for content. One made further down is empty, and what comes into it, a file
+        that is moved there in the same hour, say, has an event of its own."""
+        box_api.add_folder("team", "Team", ALICE)
+        connector = await synced(box_api, db, checkpoints)
+        box_api.add_folder("new", "New", ALICE, parent="team")
+        box_api.add_event("UPLOAD", item_source(box_api, "new"), created_by=mini(box_api, ALICE))
+        box_api.items["doc-1"]["parent"] = "new"
+        box_api.add_event("MOVE", item_source(box_api, "doc-1"), created_by=mini(box_api, ALICE))
+        since = len(box_api.requests)
+
+        await connector.run_sync()
+
+        assert [r for r in box_api.requests[since:] if r.path == "/2.0/folders/new/items"] == []
+        assert differences(box_api, db, [ALICE, BOB]) == {}
+
+
+class TestAFolderThatComesWhileAWalkIsOwed:
+    @pytest.mark.parametrize("then", ["nothing else happens", "a file is moved into it"])
+    async def test_it_is_walked_when_the_walk_is_through_and_not_in_every_run(self, box_api, db, checkpoints, then) -> None:
+        """Slow keeps a full walk open for hours, and each of its runs reads the events since it began. Team is walked already when Whole is copied
+        into it. With doc-1 moved into Whole first, that alone is stored, until the stream goes on from where the walk began."""
+        connector = await synced(box_api, db, checkpoints)
+        for folder in ("team", "slow"):
+            box_api.add_folder(folder, folder.title(), ALICE)
+        box_api.fail("GET", "/2.0/folders/slow/items", 503, times=10**6)
+        checkpoints.sync_points.clear()
+        await run_may_fail(connector.run_sync())
+        arrives(box_api, parent="team")
+        if then == "a file is moved into it":
+            box_api.items["doc-1"]["parent"] = "whole"
+            box_api.add_event("MOVE", item_source(box_api, "doc-1"), created_by=mini(box_api, ALICE))
+        await run_may_fail(connector.run_sync())
+
+        async def listed(runs: int) -> list[int]:
+            """How often each of the next runs lists Whole."""
+            times = []
+            for _ in range(runs):
+                since = len(box_api.requests)
+                await run_may_fail(connector.run_sync())
+                times.append(sum(r.path == "/2.0/folders/whole/items" for r in box_api.requests[since:]))
+            return times
+
+        assert await listed(3) == [0, 0, 0]
+        box_api.faults.clear()
+        assert await listed(4) == [0, 1, 0, 0]
+        assert differences(box_api, db, [ALICE, BOB]) == {}

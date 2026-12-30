@@ -57,9 +57,9 @@ test.describe('Composer filters in the assistant @smoke', () => {
     expect((first.appliedFilters as Record<string, unknown>).people).toEqual([
       { roles: ['author'], ids: [ARJUN.id], labels: [ARJUN.name] },
     ]);
-    // The sent question shows what it was limited to under it. A wide screen opens the right column, which hides the
-    // clauses by design (panelTakesTabs); a narrower window closes it, and the clause must show.
-    if (await page.getByRole('tab', { name: 'Context' }).isVisible()) await page.setViewportSize({ width: 900, height: 860 });
+    // The sent question shows what it was limited to under it. From 1024px the right column takes the clauses, whether it
+    // is open yet or not (panelTakesTabs), so the window is narrowed without looking for the column first.
+    await page.setViewportSize({ width: 900, height: 860 });
     await expect(page.getByTestId('sent-composer-filter').first()).toBeVisible();
 
     // D5: the chips stay for the next question.

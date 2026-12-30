@@ -56,6 +56,64 @@ async def test_no_reason_keeps_legacy_behaviour(steps: dict[str, AsyncMock]) -> 
         steps[name].assert_not_called()
 
 
+def _in_order(svc: entity.EntityEventService, steps: dict[str, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    order: list[str] = []
+    monkeypatch.setattr(entity, "notify_principals_changed", AsyncMock(side_effect=lambda org: order.append(f"read again {org}")))
+    svc.graph_provider.close_push_doors.side_effect = lambda org, users: order.append(f"close {org} {users}")
+    for step in ("_remove_mcp_data", "_remove_personal_toolsets", "_remove_api_toolset_data", "_remove_personal_oauth_apps"):
+        getattr(svc, step).side_effect = lambda *_, step=step: order.append(step)
+    for step in ("stop_user_runs", "disable_personal_connectors", "delete_user_everywhere", "transfer_user_ownership"):
+        done = steps[step].return_value
+        steps[step].side_effect = lambda *_, step=step, done=done, **__: order.append(step) or done
+    return order
+
+
+ACCESS_GOES = [
+    "read again org-1", "stop_user_runs", "read again org-1", "_remove_mcp_data", "_remove_personal_toolsets", "_remove_api_toolset_data",
+    "_remove_personal_oauth_apps", "disable_personal_connectors", "delete_user_everywhere",
+]
+CLOSED = ["close org-1 ['u1']"]
+
+
+async def test_a_removal_takes_access_and_credentials_before_it_closes_custom_sources(
+    steps: dict[str, AsyncMock], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    svc = _service()
+    order = _in_order(svc, steps, monkeypatch)
+    assert await svc._handle_user_deleted(_event(reason="delete", heirUserId="admin1")) is True
+    assert order == [*ACCESS_GOES, *CLOSED, "transfer_user_ownership"]
+    order.clear()
+    await svc._handle_user_deleted(_event(reason="suspend"))
+    assert not [step for step in order if step.startswith("close")]
+
+
+async def test_a_store_too_busy_to_close_holds_nothing_else_up_and_the_repeat_closes(
+    steps: dict[str, AsyncMock], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    svc = _service()
+    order, close = _in_order(svc, steps, monkeypatch), svc.graph_provider.close_push_doors
+    closes, close.side_effect = close.side_effect, TimeoutError("busy")
+    with pytest.raises(TimeoutError, match="busy"):      # so that the event is delivered again
+        await svc._handle_user_deleted(_event(reason="delete", heirUserId="admin1"))
+    assert order == [*ACCESS_GOES, "transfer_user_ownership"]
+    order.clear()
+    close.side_effect = closes
+    assert await svc._handle_user_deleted(_event(reason="delete", heirUserId="admin1")) is True
+    assert order == [*ACCESS_GOES, *CLOSED, "transfer_user_ownership"]
+
+
+@pytest.mark.parametrize("step", ["_remove_mcp_data", "_remove_personal_oauth_apps", "delete_user_everywhere"])
+async def test_a_step_that_fails_before_does_not_leave_custom_sources_open(
+    steps: dict[str, AsyncMock], monkeypatch: pytest.MonkeyPatch, step: str,
+) -> None:
+    svc = _service()
+    order = _in_order(svc, steps, monkeypatch)
+    (steps.get(step) or getattr(svc, step)).side_effect = ConnectionError(step)
+    with pytest.raises(ConnectionError, match=step):
+        await svc._handle_user_deleted(_event(reason="delete", heirUserId="admin1"))
+    assert order == [*ACCESS_GOES[:ACCESS_GOES.index(step)], *CLOSED]
+
+
 async def test_suspend_disables_connectors_without_transfer(steps: dict[str, AsyncMock]) -> None:
     svc = _service()
     assert await svc._handle_user_deleted(_event(reason="suspend")) is True

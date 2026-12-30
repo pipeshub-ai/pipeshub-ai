@@ -181,7 +181,7 @@ matches, only from connectors the asker reads, each labelled with its source.
 `python -m app.scripts.record_index_backfill --org ORG --connector APP [--restart] [--max-pages N]`
 
 It refuses, with exit code 1 and one line saying why, when the vector store has no record index or the graph store does
-not serve record query rows (PostgreSQL today).
+not serve record query rows.
 
 Pages a connector's records by key; per page reads record documents, record query rows and access; writes documents and
 deletes those of deleted records. The checkpoint (`/services/recordIndex/backfill/<org>/<connector>`) moves only after the
@@ -300,6 +300,13 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
   (`values_pass.chunk_token`, `#c<n>`, at most `MAX_VALUE_PASSES`) to `attr_unknown` and `rv_unknown`, for chunks
   holding a filterable key of the connector that the source claims. `values_pass.key_is_unknown` is the only test of
   "unknown" a reader uses: a token speaks only for a source-claimed key the record holds no value for.
+- **A value not read whole is unknown.** A value the source holds that could not be read whole is stored as the
+  unreadable marker `{"$unreadable": <reason>}` (`claims.unreadable`; a cut list, a list longer than
+  `claims.MAX_STORED_VALUES`, a group, a failed read, an incomplete computation), never left out (which reads as empty)
+  and never stored in part. `resolver.resolve` answers it unknown for every type and cardinality, and so is a list
+  holding an item that is not a value of the key's type or longer than the bound; the projection lists the key in
+  `attr_unknown` and `rv_unknown`, the record query counts it apart for `in`, `missing` and group by, and the store-side
+  prune keeps a record holding one.
 - **An org being erased gets no write.** `principal_lifecycle/org_state.org_erasable` (node gone, or `isActive` false) is
   the one predicate. The projector skips such an org and reads it again right before every index, tombstone and `rv`
   write (each connector's tombstones too); erasable or unreadable ends the page unfinished. While a projector serves
@@ -434,6 +441,7 @@ that lands before the pointer is first marked leaves no page and no trace, so no
 | Coverage overlay: marks survive a failed state save and a newer epoch's mark survives an older release | `tests/unit/modules/attributes/test_coverage.py`, `tests/unit/modules/record_index/test_projector.py` |
 | Stored chunk placement; later chunks read in the background, promoted only after a finished pass of a complete sync; a stop, an outage, a quota stop, an unanswered id or a spent budget promotes nothing | `tests/unit/connectors/attributes/test_values_passes.py`, `tests/unit/connectors/sources/test_jira_cloud_claim_writes.py`, `tests/integration/graph_db/test_claim_writes_real_backends.py` |
 | An unclaimed key of a stale chunk reads unknown | `tests/unit/modules/record_index/test_projection.py` |
+| A value not read whole is the unreadable marker, unknown for `in`, `missing`, group by and the index, for every type and every adapter | `tests/unit/modules/attributes/test_unreadable_marker.py`, `tests/unit/connectors/attributes/test_kit_unreadable.py`, `conformance.py` (`unreadable_never_reads_empty`), `test_projection.py`, `tests/unit/modules/retrieval/test_record_query_attributes.py` |
 | No projector write for an org being erased; the erase waits for the projector to quiesce | `test_projector.py`, `tests/unit/services/principal_lifecycle/test_org_purge.py` |
 | A delete that commits after a later one is applied; a replayed purge runs once; no store clock, no deletion | `tests/unit/modules/record_index/test_projector.py` |
 | A trimmed deletion is found as a gap and swept; the trim horizon is stored before the first delete and never lowered | `test_projector.py`, `tests/unit/connectors/services/test_deletion_log_trim.py` |

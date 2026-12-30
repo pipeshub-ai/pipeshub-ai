@@ -1,8 +1,8 @@
 """The simulated GitHub over real HTTP.
 
 ``ApiServer`` is an aiohttp server on 127.0.0.1. ``Internet`` is the httpx transport
-the connector's clients are given: it sends ``api.github.com``, ``github.com`` and
-``private-user-images.githubusercontent.com`` to that server over a real socket and
+the connector's clients are given: it sends ``api.github.com``, ``github.com`` and the
+storage hosts uploads redirect to (``STORAGE_HOSTS``) to that server over a real socket and
 records every request, including whether it carried a token. Any other host is
 recorded and refused, so a request to an unexpected host is visible to the scenario.
 
@@ -29,6 +29,7 @@ from aiohttp import web
 from tests.integration.github_teams.sim import spec
 from tests.integration.github_teams.sim.model import (
     ROLE_PERMISSION,
+    STORAGE_HOSTS,
     Call,
     Fault,
     Issue,
@@ -45,7 +46,7 @@ from tests.integration.github_teams.sim.model import (
 )
 
 API = "https://api.github.com"
-HOSTS = ("api.github.com", "github.com", "private-user-images.githubusercontent.com")
+HOSTS = ("api.github.com", "github.com", *STORAGE_HOSTS)
 
 
 class Reply(Exception):
@@ -195,7 +196,7 @@ class ApiServer:
                 status, body, headers = await self._api(request, path, query, auth, resource)
             elif host == "github.com":
                 status, body, headers = self._attachment(path, auth)
-            elif host == "private-user-images.githubusercontent.com":
+            elif host in STORAGE_HOSTS:
                 status, body, headers = self._signed_download(path, query)
             else:
                 status, body = 404, {"message": "unknown host"}
@@ -319,13 +320,23 @@ class ApiServer:
             viewer = self._authenticate(auth) if (auth and ws.behaviour.attachment_token_accepted) else None
             if not ws.can_read(viewer, upload.repo):
                 return 404, b"Not Found", {}
-        key = uuid.uuid4().hex
-        self._signed[key] = upload
-        return 302, None, {"Location": f"https://private-user-images.githubusercontent.com/{key}?jwt=signed-{key}"}
+        # The shapes github.com answered with (live, 2026-12-28): a file's address names the repository it was
+        # uploaded in and the file; an image's names the person who uploaded it and the image, never the repository.
+        files, images = STORAGE_HOSTS
+        if "/files/" not in path:
+            where = f"{images}/{upload.uploader_id}/{upload.id}-{path.rsplit('/', 1)[-1]}.png"
+        elif ws.behaviour.file_address_names_repository:
+            where = f"{files}/github-production-repository-file-5c1aeb/{upload.repo.id}/{upload.id}"
+        else:
+            where = f"{files}/{uuid.uuid4().hex}"
+        signature = uuid.uuid4().hex
+        self._signed[where.split("/", 1)[1]] = (upload, signature)
+        return 302, None, {"Location": f"https://{where}?X-Amz-Expires=300&X-Amz-Signature={signature}"
+                                       f"&response-content-type={upload.content_type.replace('/', '%2F')}"}
 
     def _signed_download(self, path: str, query: dict[str, str]) -> tuple[int, Any, dict[str, str]]:
-        upload = self._signed.get(path.strip("/"))
-        if upload is None or query.get("jwt") != f"signed-{path.strip('/')}":
+        upload, signature = self._signed.get(path.strip("/"), (None, None))
+        if upload is None or query.get("X-Amz-Signature") != signature:
             return 404, b"Not Found", {}
         return 200, upload.data, {"Content-Type": upload.content_type}
 

@@ -30,6 +30,7 @@ flowchart LR
 | `helpers/mock-logger.ts` | `createMockLogger`, `assertNotLogged`, `assertSnakeCaseLogKeys`, `createSnakeCaseLogKeyGuard` |
 | `helpers/env-guard.ts` | `envGuard()`: snapshot and restore `process.env` |
 | `helpers/env-leak-global.ts` | Loaded last by `.mocharc.yaml`: fails a test file that leaves `process.env` changed when it ends (keys only, never values); `KNOWN_LEAKS` lists files allowed to, with why, and only shrinks |
+| `helpers/plugins-unloaded-hooks.ts` | Loaded by `.mocharc.yaml`: unloads the process's plug-ins when a test file ends, so a file that starts the application leaves none listening for the next file in its worker |
 | `helpers/mock-*.ts`, `fake-*.ts` | Shared fakes: axios, Mongo, Redis, Kafka, BullMQ, mail, sockets, storage, auth tokens, the container |
 | `root-hooks.guard.test.ts` | Fails a serial run when some file has a top-level `afterEach(() => sinon.restore())` |
 | `contract/` | Route-validation and MCP tool contracts, with their fixtures |
@@ -119,6 +120,7 @@ npx cross-env TS_NODE_PROJECT=tsconfig.test.json mocha --no-config --extension t
   --require ./tests/helpers/mock-mcp-global.ts --require ./tests/helpers/keep-worker-coverage.ts \
   --require ./tests/helpers/no-network-global.ts --require ./tests/helpers/journal-history-hooks.ts \
   --require ./tests/helpers/policy-write-observers-hooks.ts --require ./tests/helpers/org-lifecycle-hooks.ts \
+  --require ./tests/helpers/plugins-unloaded-hooks.ts \
   --require ./tests/helpers/session-family-hooks.ts --require ./tests/helpers/telemetry-env-global.ts \
   --require ./tests/helpers/harness-switch-env-global.ts --require ./tests/helpers/logger-isolation-global.ts \
   --require ./tests/helpers/stray-async-errors-global.ts --require ./tests/helpers/conversation-write-guard-global.ts \

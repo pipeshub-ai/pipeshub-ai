@@ -24,6 +24,7 @@ from box_behaviour_fakes import (
 from test_box_account_worlds import replacing_writes
 
 from app.config.constants.arangodb import AppStatus
+from app.connectors.core.base.connector.failure_notices import INCOMPLETE
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.sync import sync_runner
 from app.connectors.core.sync.sync_runner import run_sync_task
@@ -159,6 +160,8 @@ def rewrite_users(api: FakeBoxApi, monkeypatch: pytest.MonkeyPatch, change: Any)
 
 MARKER = f"/services/connectors/{CONNECTOR_ID}/box_owner_edges_complete"
 HOLD_TOLD = f"/services/connectors/{CONNECTOR_ID}/box_withdrawal_hold_told"
+# All a new connector's first full sync keeps in KV: it read the whole sharing history, so it owes no second read of it.
+CAUGHT_UP = {f"/services/connectors/{CONNECTOR_ID}/box/share_history_catch_up": {"state": "done"}}
 
 
 @pytest.fixture(autouse=True)
@@ -1611,7 +1614,10 @@ class TestMassAbsence:
 
         await connector.run_sync()
 
-        assert connector.notify.await_count == 0 and db.withdrawn == []
+        titles = [c.kwargs["title"] for c in connector.notify.await_args_list]
+        assert not [t for t in titles if "held back removing many users" in t] and db.withdrawn == []
+        assert titles == [connector._notification_title(INCOMPLETE)]     # the run's own: the store is down
+        connector.notify.reset_mock()
         connector.config_service.fail_kv = False
         await connector.run_sync()
         assert connector.notify.await_count == 1 and checkpoints.kv[HOLD_TOLD]["told"] is True
@@ -1797,8 +1803,11 @@ class TestTheWalk:
         # refreshes in between carry the As-User header too).
         assert {r.path for r in as_user(box_api, CAROL) if r.path != "/oauth2/token"} == {f"/2.0/folders/{ROOT_ID}"}
         assert "file-a" in db.records
-        assert connector.full_sync_coverage().complete is confirmed
-        assert (checkpoints.cursor() is not None) is confirmed
+        # Not confirmed, Box refuses this account alone: the rest was read, and all it sees is owed a read of its own.
+        assert connector.full_sync_coverage().complete is True
+        assert checkpoints.cursor() is not None
+        marks = (checkpoints.kv.get(f"/services/connectors/{CONNECTOR_ID}/box/marks") or {}).get("marks") or []
+        assert [(m["kind"], m["id"]) for m in marks] == ([] if confirmed else [("owner", CAROL)])
 
     @pytest.mark.parametrize("kept", [True, False], ids=["kept-available", "hidden"])
     async def test_account_found_unable_to_sign_in_mid_run_is_withdrawn_in_that_run(self, box_api, db, checkpoints, kept) -> None:
@@ -1993,11 +2002,11 @@ class TestInactiveOwnersContent:
         await connector.run_sync()                                       # complete, but no unlink follows it
 
         assert checkpoints.cursor() is not None
-        assert checkpoints.kv == {}
+        assert checkpoints.kv == CAUGHT_UP
         assert checkpoints.graph_provider.apps[CONNECTOR_ID] == {ConnectorStateKeys.PENDING_FULL_SYNC: True}
         checkpoints.graph_provider.apps.clear()
         await platform_full_sync_unlinking(connector, checkpoints, db)
-        assert [value.get("complete") for value in checkpoints.kv.values()] == [True]
+        assert [value.get("complete") for key, value in checkpoints.kv.items() if key not in CAUGHT_UP] == [True]
         assert checkpoints.graph_provider.apps == {}
         assert over_shares(box_api, db, everyone) == {}
 
@@ -2110,7 +2119,7 @@ class TestInactiveOwnersContent:
         box_api.collaborate("fold-s", BOB)
         connector = await ready_connector(db, checkpoints)
         await connector.run_sync()
-        assert checkpoints.kv == {}, "a connector full sync unlinks nothing, so it proves nothing of the records it did not see"
+        assert checkpoints.kv == CAUGHT_UP, "a connector full sync unlinks nothing, so it proves nothing of the records it did not see"
         # An install that synced before owners were stored: no owner and no drive on these.
         for external_id in ("fold-s", "file-s"):
             db.records[external_id].owners = []
@@ -2153,3 +2162,753 @@ class TestCoverage:
 
         assert connector.full_sync_coverage().complete is False
         partial.unlink_nodes_missed_by_full_sync.assert_not_awaited()
+
+
+DILLON = "u-dillon"
+
+
+def move_into(api: FakeBoxApi, item_id: str, parent: str) -> None:
+    """Box moves the item, and everything under it, into ``parent``: moved into another user's folder, all of it is then
+    that user's (it takes the owner of the tree it is in)."""
+    owner = api.items[parent]["owner"]
+    api.items[item_id]["parent"] = parent
+    below, grew = {item_id}, True
+    while grew:
+        more = {i for i, it in api.items.items() if it["parent"] in below} - below
+        below |= more
+        grew = bool(more)
+    for i in below:
+        api.items[i]["owner"] = owner
+
+
+def moved(api: FakeBoxApi, item_id: str, by: str, *, parent: bool = True) -> None:
+    """The MOVE event Box logs: only the moved item, owned by its owner after the move and with the folder it is now
+    in, and nothing for what is in it. ``parent=False``: a payload that names no folder (a mark an older build stored)."""
+    item = api.items[item_id]
+    source = {"item_type": item["type"], "item_id": item_id, "item_name": item["name"],
+              "owned_by": {"type": "user", "id": item["owner"]}}
+    if parent:
+        source["parent"] = {"type": "folder", "id": item["parent"] or "0"}
+    api.add_event(
+        "MOVE",
+        source,
+        created_by={"type": "user", "id": by, "login": api.users[by]["login"]},
+    )
+
+
+def deactivated(api: FakeBoxApi, user_id: str, *, keep: bool = False) -> None:
+    """The account is made inactive, and Box logs EDIT_USER for it."""
+    api.set_status(user_id, "inactive", keep_available=keep)
+    user = api.users[user_id]
+    api.add_event("EDIT_USER", {"type": "user", "id": user_id, "login": user["login"], "name": user["name"]})
+
+
+class TestMovesIntoAnInactiveOwnersFolder:
+    """An item moved into a folder of an owner who cannot sign in takes that owner: Box then hides it from everyone
+    unless the owner's content is kept available, and then only that folder's collaborators see it. The connector
+    cannot act as that owner, so what it stored of the item, and the access it had where it was, must not stay."""
+
+    @staticmethod
+    def world(api: FakeBoxApi, db: FakeBoxRecordsDb, *, dillon: str = "inactive", keep: bool = False) -> list[str]:
+        """alice shares her folder Q4 with bob; dillon's folder Board is shared with carol. Everyone is a PipesHub user."""
+        for user_id in (ALICE, BOB, CAROL):
+            add(api, db, user_id)
+        add(api, db, DILLON, status=dillon, keep=keep)
+        api.add_folder("fold-q", "Q4", ALICE)
+        api.collaborate("fold-q", BOB)
+        api.add_file("file-r", "report.pdf", ALICE, parent="fold-q")
+        api.add_folder("fold-board", "Board", DILLON)
+        api.add_folder("fold-contracts", "Contracts", DILLON, parent="fold-board")
+        api.collaborate("fold-board", CAROL, role="editor")
+        return [ALICE, BOB, CAROL, DILLON]
+
+    async def test_a_file_moved_into_a_hidden_owners_folder_is_read_by_nobody(self, box_api, db, checkpoints) -> None:
+        everyone = self.world(box_api, db)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        assert {"fold-q", "file-r"} <= db.readable(EMAIL[BOB])
+        move_into(box_api, "file-r", "fold-contracts")
+        moved(box_api, "file-r", ALICE)
+
+        await connector.run_sync()
+
+        assert box_reads(box_api, BOB) == {"fold-q"}                    # as Box shows it: hidden from everyone
+        assert "file-r" not in db.readable(EMAIL[BOB]) | db.readable(EMAIL[ALICE])
+        assert over_shares(box_api, db, everyone) == {}
+        assert under_shares(box_api, db, everyone) == {}
+        # Kept stored, as the rest of a hidden owner's content is, so it comes back as the same record.
+        record_id = db.records["file-r"].id
+        assert db.live("file-r")
+        box_api.set_status(DILLON, "active")
+        await connector.run_sync()
+        assert db.records["file-r"].id == record_id
+        assert "file-r" in db.readable(EMAIL[CAROL])
+        assert over_shares(box_api, db, everyone) == {}
+
+    async def test_a_folder_moved_into_a_hidden_owners_folder_takes_everything_in_it_out_of_reach(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """Box logs the move of the folder alone; what is in it, shared with others on its own, moves and hides with it."""
+        everyone = self.world(box_api, db)
+        box_api.add_folder("fold-sub", "Drafts", ALICE, parent="fold-q")
+        box_api.add_file("file-s1", "a.txt", ALICE, parent="fold-sub")
+        box_api.collaborate("file-s1", CAROL)
+        box_api.add_folder("fold-deep", "Old", ALICE, parent="fold-sub")
+        box_api.add_file("file-s2", "b.txt", ALICE, parent="fold-deep")
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        assert {"fold-sub", "file-s1", "fold-deep", "file-s2"} <= db.readable(EMAIL[BOB])
+        assert "file-s1" in db.readable(EMAIL[CAROL])
+        move_into(box_api, "fold-sub", "fold-board")
+        moved(box_api, "fold-sub", ALICE)
+
+        await connector.run_sync()
+
+        assert over_shares(box_api, db, everyone) == {}
+        assert under_shares(box_api, db, everyone) == {}
+
+    async def test_a_move_and_the_owner_made_inactive_in_the_same_run_hide_the_moved_file(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """dillon is active at the full sync, so his folder is stored and carol reads it. Then a file is moved into it and
+        dillon is made inactive, both read by the same incremental run."""
+        everyone = self.world(box_api, db, dillon="active")
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        assert "fold-board" in db.readable(EMAIL[CAROL])
+        move_into(box_api, "file-r", "fold-contracts")
+        moved(box_api, "file-r", ALICE)
+        deactivated(box_api, DILLON)
+
+        await connector.run_sync()
+
+        assert over_shares(box_api, db, everyone) == {}
+        assert under_shares(box_api, db, everyone) == {}
+
+    async def test_a_file_moved_while_its_new_owner_was_active_is_hidden_when_the_owner_is_made_inactive(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """The move is read while dillon is active, so the file is stored as his; a later run reads him made inactive."""
+        everyone = self.world(box_api, db, dillon="active")
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        move_into(box_api, "file-r", "fold-contracts")
+        moved(box_api, "file-r", ALICE)
+        await connector.run_sync()
+        assert "file-r" in db.readable(EMAIL[CAROL]) and "file-r" not in db.readable(EMAIL[BOB])
+        deactivated(box_api, DILLON)
+
+        await connector.run_sync()
+
+        assert over_shares(box_api, db, everyone) == {}
+        assert under_shares(box_api, db, everyone) == {}
+
+    @pytest.mark.parametrize("what", ["file", "folder"])
+    async def test_an_item_moved_out_of_a_hidden_owners_folder_is_read_again(self, box_api, db, checkpoints, what) -> None:
+        """What a hidden owner held is moved into alice's shared folder: it is alice's now, and bob reads it again."""
+        everyone = self.world(box_api, db)
+        if what == "file":
+            box_api.add_file("file-h", "minutes.txt", DILLON, parent="fold-contracts")
+            moving = "file-h"
+        else:
+            box_api.add_folder("fold-h", "Minutes", DILLON, parent="fold-board")
+            box_api.add_file("file-h", "minutes.txt", DILLON, parent="fold-h")
+            moving = "fold-h"
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        assert "file-h" not in db.readable(EMAIL[BOB]) | db.readable(EMAIL[CAROL])
+        move_into(box_api, moving, "fold-q")
+        moved(box_api, moving, ALICE)
+
+        await connector.run_sync()
+
+        assert "file-h" in db.readable(EMAIL[BOB])
+        assert over_shares(box_api, db, everyone) == {}
+        assert under_shares(box_api, db, everyone) == {}
+
+    async def test_a_file_moved_into_a_kept_owners_folder_is_read_by_nobody_from_where_it_was(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """dillon's content is kept available, so carol, who collaborates on his folder, reads the moved file in Box, and
+        nobody else does. The run cannot act as dillon and no stored reader of the file reads it now, so nobody from its
+        old folder keeps it; carol's read comes with the next full sync, as the folder's collaborators' walks read it."""
+        everyone = self.world(box_api, db, keep=True)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        assert "fold-board" in db.readable(EMAIL[CAROL])
+        move_into(box_api, "file-r", "fold-contracts")
+        moved(box_api, "file-r", ALICE)
+
+        await connector.run_sync()
+
+        assert box_reads(box_api, CAROL) >= {"file-r"} and "file-r" not in box_reads(box_api, BOB)
+        assert over_shares(box_api, db, everyone) == {}
+        await platform_full_sync_unlinking(connector, checkpoints, db)
+        assert over_shares(box_api, db, everyone) == {}
+        assert under_shares(box_api, db, everyone) == {}
+
+    async def test_a_file_moved_into_a_kept_owners_folder_keeps_only_its_own_collaborators(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """As above, but bob also collaborates on the file itself, so he still reads it in Box and the run reads it as him.
+        It is written from that read away from its old folder and alice's drive: erin, who reads that folder, and alice
+        lose it."""
+        everyone = [*self.world(box_api, db, keep=True), "u-erin"]
+        add(box_api, db, "u-erin")
+        box_api.collaborate("fold-q", "u-erin")
+        box_api.collaborate("file-r", BOB)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        assert "file-r" in db.readable(mail("u-erin"))
+        move_into(box_api, "file-r", "fold-contracts")
+        moved(box_api, "file-r", ALICE)
+
+        await connector.run_sync()
+
+        assert {u for u in everyone if "file-r" in box_reads(box_api, u)} == {BOB, CAROL}
+        assert "file-r" in db.readable(EMAIL[BOB])
+        assert over_shares(box_api, db, everyone) == {}
+        await platform_full_sync_unlinking(connector, checkpoints, db)
+        assert over_shares(box_api, db, everyone) == {}
+        assert under_shares(box_api, db, everyone) == {}
+
+    async def test_a_move_inside_a_hidden_owners_tree_keeps_what_is_stored_for_the_owners_return(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """dillon, outside PipesHub, owns a file carol reads through his folder. Hidden while he is inactive, the file is
+        moved within his own tree: it is still his content, kept as stored, and carol reads it again when he returns."""
+        everyone = self.world(box_api, db, dillon="active")
+        db.active_emails.discard(mail(DILLON))
+        box_api.add_file("file-m", "minutes.txt", DILLON, parent="fold-board")
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        assert "file-m" in db.readable(EMAIL[CAROL])
+        box_api.set_status(DILLON, "inactive")
+        await connector.run_sync()
+        assert "file-m" not in db.readable(EMAIL[CAROL])
+        move_into(box_api, "file-m", "fold-contracts")
+        moved(box_api, "file-m", CAROL)
+        await connector.run_sync()
+        assert "file-m" in db.records
+
+        box_api.set_status(DILLON, "active")
+        await connector.run_sync()
+
+        assert "file-m" in db.readable(EMAIL[CAROL])
+        assert over_shares(box_api, db, everyone) == {}
+        assert under_shares(box_api, db, everyone) == {}
+
+    async def test_a_moved_file_whose_collaborators_cannot_be_read_now_stays_until_they_are(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """bob reads the file moved into the kept owner's folder, but its collaborators cannot be listed now: it stays
+        stored with its own grants and without where it was, and the next run that lists them writes it."""
+        everyone = [*self.world(box_api, db, keep=True), "u-erin"]
+        add(box_api, db, "u-erin")
+        box_api.collaborate("fold-q", "u-erin")
+        box_api.collaborate("file-r", BOB)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        move_into(box_api, "file-r", "fold-contracts")
+        moved(box_api, "file-r", ALICE)
+        box_api.fail("GET", "/2.0/files/file-r/collaborations", 503, times=100, as_user=BOB)
+
+        await connector.run_sync()
+
+        assert "file-r" in db.records and db.live("file-r")
+        assert "file-r" in db.readable(EMAIL[BOB])
+        assert over_shares(box_api, db, everyone) == {}
+        box_api.faults.clear()
+        await connector.run_sync()
+        assert "file-r" in db.readable(EMAIL[BOB])
+        assert over_shares(box_api, db, everyone) == {}
+
+    @pytest.mark.parametrize("by_owner", [False, True], ids=["an admin's move", "the owner's move, then he leaves"])
+    async def test_a_child_shared_on_its_own_stays_with_its_collaborator_when_its_folder_moves_into_a_kept_tree(
+        self, box_api, db, checkpoints, by_owner,
+    ) -> None:
+        """frank collaborates on a.txt alone, inside alice's Drafts under Q4. Drafts moves into dillon's Board, whose
+        content is kept available while he is inactive: Box still shows a.txt to frank (and all of Drafts to carol). The
+        move is an admin's, or dillon's own while he edits Q4, read after he is made inactive."""
+        everyone = [*self.world(box_api, db, dillon="active" if by_owner else "inactive", keep=True), "u-erin", "u-frank"]
+        for user_id in ("u-erin", "u-frank"):
+            add(box_api, db, user_id)
+        box_api.collaborate("fold-q", "u-erin")
+        if by_owner:
+            box_api.collaborate("fold-q", DILLON, role="editor")
+        box_api.add_folder("fold-sub", "Drafts", ALICE, parent="fold-q")
+        box_api.add_file("file-s1", "a.txt", ALICE, parent="fold-sub")
+        box_api.add_folder("fold-deep", "Old", ALICE, parent="fold-sub")
+        box_api.add_file("file-s2", "b.txt", ALICE, parent="fold-deep")
+        box_api.collaborate("file-s1", "u-frank")
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        move_into(box_api, "fold-sub", "fold-board")
+        moved(box_api, "fold-sub", DILLON if by_owner else ALICE)
+        if by_owner:
+            deactivated(box_api, DILLON, keep=True)
+
+        await connector.run_sync()
+
+        assert over_shares(box_api, db, everyone) == {}
+        assert "file-s1" in db.readable(mail("u-frank"))
+        assert {"fold-sub", "file-s1", "fold-deep", "file-s2"} <= set(db.records)
+
+    async def test_a_kept_file_keeps_its_own_collaborator_past_the_grantee_cap(self, box_api, db, checkpoints, monkeypatch) -> None:
+        """Q4 has ten more collaborators whose Box ids sort before zed's, and a run asks ten of a record's grantees at most
+        here, in Box-id order. zed collaborates on report.pdf itself and still reads it in dillon's kept Contracts."""
+        monkeypatch.setattr("app.connectors.sources.box.connector.MOVED_GRANTEES", 10)
+        crowd = [f"u-{n}" for n in range(10)]
+        everyone = [*self.world(box_api, db, keep=True), *crowd, "u-zed"]
+        for user_id in [*crowd, "u-zed"]:
+            add(box_api, db, user_id)
+        for user_id in crowd:
+            box_api.collaborate("fold-q", user_id)
+        box_api.collaborate("file-r", "u-zed")
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        move_into(box_api, "file-r", "fold-contracts")
+        moved(box_api, "file-r", ALICE)
+
+        await connector.run_sync()
+
+        assert over_shares(box_api, db, everyone) == {}
+        assert "file-r" in db.readable(mail("u-zed"))
+
+    @pytest.mark.parametrize("status", [404, 403])
+    async def test_a_kept_file_keeps_its_own_collaborator_after_one_odd_answer(
+        self, box_api, db, checkpoints, status,
+    ) -> None:
+        """bob collaborates on report.pdf itself. Box answers his read of it once with a 404 (or a 403), then normally:
+        two runs later he still reads it, as in Box."""
+        everyone = [*self.world(box_api, db, keep=True), "u-erin"]
+        add(box_api, db, "u-erin")
+        box_api.collaborate("fold-q", "u-erin")
+        box_api.collaborate("file-r", BOB)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        move_into(box_api, "file-r", "fold-contracts")
+        moved(box_api, "file-r", ALICE)
+        box_api.fail("GET", "/2.0/files/file-r", status, times=1, as_user=BOB,
+                     code="not_found" if status == 404 else "access_denied_insufficient_permissions")
+
+        await connector.run_sync()
+        await connector.run_sync()
+
+        assert over_shares(box_api, db, everyone) == {}
+        assert "file-r" in db.readable(EMAIL[BOB])
+
+    async def test_a_kept_file_whose_collaborators_box_will_not_list_keeps_no_old_access(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """bob previews report.pdf itself and reads it in dillon's kept Contracts, but Box answers 403 when the run lists
+        its collaborators as him, a settled answer: alice and erin, who read it only through Q4 and alice's drive, lose
+        it, and bob keeps it."""
+        everyone = [*self.world(box_api, db, keep=True), "u-erin"]
+        add(box_api, db, "u-erin")
+        box_api.collaborate("fold-q", "u-erin")
+        box_api.collaborate("file-r", BOB, role="previewer")
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        move_into(box_api, "file-r", "fold-contracts")
+        moved(box_api, "file-r", ALICE)
+        box_api.fail("GET", "/2.0/files/file-r/collaborations", 403, times=100, as_user=BOB,
+                     code="access_denied_insufficient_permissions")
+
+        await connector.run_sync()
+        await connector.run_sync()
+
+        assert over_shares(box_api, db, everyone) == {}
+        assert "file-r" in db.readable(EMAIL[BOB])
+        # Read again once, then settled: Box gives the same answer every time, so nothing is left to retry.
+        marks = checkpoints.kv.get(f"/services/connectors/{CONNECTOR_ID}/box/marks") or {}
+        assert "file-r" not in {m["id"] for m in marks.get("marks") or []}
+
+    @pytest.mark.parametrize(
+        "owner", ["an external user", "refused As-User", "external, bob reads it", "external, As-User answered 403"],
+    )
+    async def test_a_file_moved_into_the_folder_of_an_owner_the_app_cannot_act_as_keeps_no_old_access(
+        self, box_api, db, checkpoints, owner,
+    ) -> None:
+        """The new owner cannot be acted as for a reason other than his status: xavier is an external user (not a managed
+        user, As-User refused with a 401) and moves report.pdf from Q4, which he edits, into his folder Mine; or
+        dillon is active but Box refuses As-User for him after the full sync. alice and erin read it no more; carol, who
+        edits dillon's Board, reads it under Contracts."""
+        everyone = [*self.world(box_api, db, dillon="active"), "u-erin"]
+        add(box_api, db, "u-erin")
+        box_api.collaborate("fold-q", "u-erin")
+        if owner == "refused As-User":
+            target, mover = "fold-contracts", ALICE
+        else:
+            box_api.add_user("u-xavier", "xavier@partner.test", "Xavier")
+            box_api.external_users.add("u-xavier")
+            if owner == "external, As-User answered 403":
+                box_api.fail("GET", "/2.0/files/file-r", 403, times=100, as_user="u-xavier",
+                             code="access_denied_insufficient_permissions")
+            else:
+                box_api.refuse_as_user.add("u-xavier")
+            box_api.collaborate("fold-q", "u-xavier", role="editor")
+            box_api.add_folder("fold-x", "Mine", "u-xavier")
+            if owner == "external, bob reads it":
+                box_api.collaborate("fold-x", BOB)
+            target, mover = "fold-x", "u-xavier"
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        if owner == "refused As-User":
+            box_api.refuse_as_user.add(DILLON)
+        move_into(box_api, "file-r", target)
+        moved(box_api, "file-r", mover)
+
+        await connector.run_sync()
+        await connector.run_sync()
+
+        assert over_shares(box_api, db, everyone) == {}
+        if owner == "external, bob reads it":
+            assert "file-r" in db.readable(EMAIL[BOB])               # under Mine, which he reads
+        if owner == "refused As-User":
+            assert "file-r" in db.readable(EMAIL[CAROL])             # under Contracts, in Board, which she edits
+
+    async def test_a_kept_file_nobody_read_after_its_move_is_read_again_once(self, box_api, db, checkpoints) -> None:
+        """bob collaborates on report.pdf itself, and Box answers his read of it once with a 404 after its move into
+        dillon's kept Contracts. It leaves Q4 at once with bob's own grant, which is not known to be right, so the move
+        is read again the next run, as bob, and then settled."""
+        everyone = [*self.world(box_api, db, keep=True), "u-erin"]
+        add(box_api, db, "u-erin")
+        box_api.collaborate("fold-q", "u-erin")
+        box_api.collaborate("file-r", BOB)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        move_into(box_api, "file-r", "fold-contracts")
+        moved(box_api, "file-r", ALICE)
+        box_api.fail("GET", "/2.0/files/file-r", 404, times=1, as_user=BOB, code="not_found")
+        key = f"/services/connectors/{CONNECTOR_ID}/box/marks"
+
+        await connector.run_sync()
+        assert over_shares(box_api, db, everyone) == {}
+        assert "file-r" in {m["id"] for m in (checkpoints.kv.get(key) or {}).get("marks") or []}
+        reads = len(box_api.calls("GET", "/2.0/files/file-r"))
+        await connector.run_sync()
+
+        assert len(box_api.calls("GET", "/2.0/files/file-r")) > reads
+        assert "file-r" not in {m["id"] for m in (checkpoints.kv.get(key) or {}).get("marks") or []}
+        assert "file-r" in db.readable(EMAIL[BOB])
+        assert over_shares(box_api, db, everyone) == {}
+
+    async def test_an_odd_answer_on_a_change_that_is_not_a_move_leaves_a_kept_item_where_it_is_stored(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """dillon's content is kept available, and carol reads his minutes through Board. An admin renames the file, and
+        Box answers carol's read of it once with a 404: nothing says it left Board, so it stays there for her."""
+        everyone = self.world(box_api, db, keep=True)
+        box_api.add_file("file-k", "minutes.txt", DILLON, parent="fold-contracts")
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        assert "file-k" in db.readable(EMAIL[CAROL])
+        box_api.items["file-k"]["name"] = "minutes-v2.txt"
+        box_api.add_event(
+            "RENAME",
+            {"item_type": "file", "item_id": "file-k", "item_name": "minutes-v2.txt",
+             "owned_by": {"type": "user", "id": DILLON}},
+            created_by={"type": "user", "id": ALICE, "login": box_api.users[ALICE]["login"]},
+        )
+        box_api.fail("GET", "/2.0/files/file-k", 404, times=1, as_user=CAROL, code="not_found")
+
+        await connector.run_sync()
+
+        assert db.records["file-k"].parent_external_record_id == "fold-contracts"
+        assert "file-k" in db.readable(EMAIL[CAROL])
+        assert over_shares(box_api, db, everyone) == {}
+
+    @staticmethod
+    def drafts(api: FakeBoxApi, db: FakeBoxRecordsDb, *, levels: int = 0) -> str:
+        """alice's Drafts in Q4 holds a.txt, which frank collaborates on alone, under ``levels`` nested folders. The
+        file's id."""
+        add(api, db, "u-frank")
+        api.add_folder("fold-sub", "Drafts", ALICE, parent="fold-q")
+        parent = "fold-sub"
+        for n in range(levels):
+            api.add_folder(f"fold-n{n}", f"Level {n}", ALICE, parent=parent)
+            parent = f"fold-n{n}"
+        api.add_file("file-s1", "a.txt", ALICE, parent=parent)
+        api.collaborate("file-s1", "u-frank")
+        return "file-s1"
+
+    @staticmethod
+    def marks(checkpoints: Any) -> set[str]:  # noqa: ANN401
+        stored = checkpoints.kv.get(f"/services/connectors/{CONNECTOR_ID}/box/marks") or {}
+        return {m["id"] for m in stored.get("marks") or []}
+
+    async def test_a_file_deeper_than_the_detach_reads_is_read_by_nobody(self, box_api, db, checkpoints) -> None:
+        """alice's Drafts holds 64 nested folders and, at the bottom, a.txt, which frank collaborates on. Drafts moves into
+        hidden dillon's Board: Box shows none of it to anyone, however deep."""
+        everyone = [*self.world(box_api, db), "u-frank"]
+        self.drafts(box_api, db, levels=64)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        assert "file-s1" in db.readable(mail("u-frank"))
+        move_into(box_api, "fold-sub", "fold-board")
+        moved(box_api, "fold-sub", ALICE)
+
+        await connector.run_sync()
+
+        assert over_shares(box_api, db, everyone) == {}
+        assert "fold-sub" not in self.marks(checkpoints)
+
+    @pytest.mark.parametrize("keep", [False, True], ids=["hidden", "kept"])
+    async def test_a_folder_257_levels_deep_moved_into_an_inactive_owners_folder_leaves_nothing_readable_below(
+        self, box_api, db, checkpoints, keep: bool,
+    ) -> None:
+        """alice's Drafts holds 257 nested folders and, at the bottom, a.txt (frank collaborates on it); the walk stores
+        all of it. Drafts moves into dillon's Board. Hidden, Box shows a.txt to nobody; kept, to frank only. Everything
+        stored under Drafts goes with it, however deep, in that run and every run after."""
+        everyone = [*self.world(box_api, db, keep=keep), "u-frank"]
+        self.drafts(box_api, db, levels=257)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        assert "file-s1" in db.readable(mail("u-frank"))
+        assert db.records["file-s1"].parent_external_record_id == "fold-n256"
+        move_into(box_api, "fold-sub", "fold-board")
+        moved(box_api, "fold-sub", ALICE)
+
+        for _ in range(3):
+            await connector.run_sync()
+            assert over_shares(box_api, db, everyone) == {}
+        # Kept, Board is stored and names no drive, as dillon was never synced, and so does what is in it.
+        assert {db.records[i].external_record_group_id for i in ("fold-n256", "file-s1")} == {None if keep else DILLON}
+
+    @staticmethod
+    def reactivated(api: FakeBoxApi, user_id: str) -> None:
+        """The account is made active again, and Box logs EDIT_USER for it."""
+        api.set_status(user_id, "active")
+        user = api.users[user_id]
+        api.add_event("EDIT_USER", {"type": "user", "id": user_id, "login": user["login"], "name": user["name"]})
+
+    @pytest.mark.parametrize("gil, names_folder", [
+        ("inactive", True), ("inactive", False), ("active", True),
+    ], ids=["gil hidden", "gil hidden, the move names no folder", "gil active"])
+    async def test_a_detached_file_whose_folder_moves_on_is_not_given_back_to_its_first_owner(
+        self, box_api, db, checkpoints, gil: str, names_folder: bool,
+    ) -> None:
+        """dillon is active at the full sync (his drive is stored), then made inactive, content hidden. a.txt moves into
+        his Contracts and is detached. Then Contracts moves into gil's folder, so Box makes a.txt gil's, and dillon is
+        made active again. Box: with gil inactive nobody reads a.txt, dillon neither; with gil active, gil reads it, and
+        frank through his own collaboration. A move that names no folder leaves a.txt at the top of dillon's drive: his
+        return then must not hand it back to him with his drive."""
+        everyone = [*self.world(box_api, db, dillon="active"), "u-frank", "u-gil"]
+        self.drafts(box_api, db, levels=1)
+        add(box_api, db, "u-gil", status=gil)
+        box_api.add_folder("fold-gil", "Gil's", "u-gil")
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        deactivated(box_api, DILLON)
+        await connector.run_sync()
+        move_into(box_api, "file-s1", "fold-contracts")
+        moved(box_api, "file-s1", ALICE, parent=names_folder)
+        await connector.run_sync()
+        steps = [over_shares(box_api, db, everyone)]
+        if names_folder:
+            assert db.records["file-s1"].parent_external_record_id == "fold-contracts"
+
+        move_into(box_api, "fold-contracts", "fold-gil")
+        moved(box_api, "fold-contracts", CAROL)
+        await connector.run_sync()
+        steps.append(over_shares(box_api, db, everyone))
+        self.reactivated(box_api, DILLON)
+        await connector.run_sync()
+        await connector.run_sync()
+        steps.append(over_shares(box_api, db, everyone))
+
+        assert steps == [{}, {}, {}]
+        assert "file-s1" not in db.readable(mail(DILLON))
+
+    @pytest.mark.parametrize("case", ["hidden", "kept", "hidden, a run between the moves"])
+    async def test_a_file_moved_into_a_folder_that_moves_on_into_an_inactive_owners_folder_keeps_no_old_reader(
+        self, box_api, db, checkpoints, case: str,
+    ) -> None:
+        """dillon is inactive (content hidden, or kept). a.txt moves into carol's own folder Carol's, and Carol's then
+        moves into dillon's Board, both before the next run (or with a run between). Box logs a.txt's MOVE owned by carol
+        and Carol's MOVE owned by dillon. Box: hidden, nobody reads a.txt; kept, carol (who edits Board) and frank (his
+        own collaboration) read it, and alice and bob do not."""
+        everyone = [*self.world(box_api, db, keep=case == "kept"), "u-frank"]
+        self.drafts(box_api, db, levels=1)
+        box_api.add_folder("fold-carol", "Carol's", CAROL)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        move_into(box_api, "file-s1", "fold-carol")
+        moved(box_api, "file-s1", ALICE)
+        if case.endswith("between the moves"):
+            await connector.run_sync()
+        move_into(box_api, "fold-carol", "fold-board")
+        moved(box_api, "fold-carol", CAROL)
+
+        await connector.run_sync()
+        first = over_shares(box_api, db, everyone)
+        await connector.run_sync()
+
+        assert first == over_shares(box_api, db, everyone) == {}
+        assert "file-s1" not in db.readable(EMAIL[ALICE])
+        # Stored under the folder its move names, so it went with that folder.
+        assert db.records["file-s1"].parent_external_record_id == "fold-carol"
+
+    async def test_a_folder_moved_into_a_new_folder_that_moves_on_keeps_nothing_readable_until_it_is_placed(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """dillon is inactive, content hidden. After the full sync carol makes a folder New, Drafts (Level 0 > a.txt,
+        frank on a.txt) moves into it, and New moves into dillon's Board, all before the next run. The graph never held
+        New, and nobody can read Drafts now: Box shows none of it to anyone. Drafts leaves Q4 and inherits nothing, with no
+        grant on anything under it, and its move is read again each run until a walk or a read places it."""
+        everyone = [*self.world(box_api, db), "u-frank"]
+        self.drafts(box_api, db, levels=1)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        box_api.add_folder("fold-new", "New", CAROL)
+        move_into(box_api, "fold-sub", "fold-new")
+        moved(box_api, "fold-sub", ALICE)
+        move_into(box_api, "fold-new", "fold-board")
+        moved(box_api, "fold-new", CAROL)
+
+        for _ in range(2):
+            await connector.run_sync()
+            assert over_shares(box_api, db, everyone) == {}
+            assert "fold-sub" in self.marks(checkpoints)
+        assert db.live("fold-sub") and db.records["fold-sub"].parent_external_record_id is None
+
+    async def test_a_file_moved_twice_before_the_run_is_stored_under_the_folder_the_later_move_names(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """dillon is active at the full sync, then made inactive, content hidden. a.txt moves into carol's folder, then
+        on into dillon's Contracts, before the next run. Box: nobody reads it. It is stored under Contracts, the folder
+        the later move names, so a later move of Contracts takes it along."""
+        everyone = [*self.world(box_api, db, dillon="active"), "u-frank"]
+        self.drafts(box_api, db, levels=1)
+        box_api.add_folder("fold-carol", "Carol's", CAROL)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        deactivated(box_api, DILLON)
+        await connector.run_sync()
+        move_into(box_api, "file-s1", "fold-carol")
+        moved(box_api, "file-s1", ALICE)
+        move_into(box_api, "file-s1", "fold-contracts")
+        moved(box_api, "file-s1", CAROL)
+
+        await connector.run_sync()
+
+        assert over_shares(box_api, db, everyone) == {}
+        assert db.records["file-s1"].parent_external_record_id == "fold-contracts"
+
+    async def test_a_file_detached_at_the_top_of_a_drive_is_put_under_the_folder_a_later_move_names(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """dillon is active at the full sync, then made inactive, content hidden. a.txt moves into his Board by a move
+        that names no folder, and is detached at the top of his drive. A later move puts it into Contracts, in the same
+        drive: it is stored under Contracts, and goes with Contracts when Contracts moves into gil's folder."""
+        everyone = [*self.world(box_api, db, dillon="active"), "u-frank", "u-gil"]
+        self.drafts(box_api, db, levels=1)
+        add(box_api, db, "u-gil", status="inactive")
+        box_api.add_folder("fold-gil", "Gil's", "u-gil")
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        deactivated(box_api, DILLON)
+        await connector.run_sync()
+        move_into(box_api, "file-s1", "fold-board")
+        moved(box_api, "file-s1", ALICE, parent=False)
+        await connector.run_sync()
+        assert db.records["file-s1"].parent_external_record_id is None
+        move_into(box_api, "file-s1", "fold-contracts")
+        moved(box_api, "file-s1", CAROL)
+        await connector.run_sync()
+        assert db.records["file-s1"].parent_external_record_id == "fold-contracts"
+
+        move_into(box_api, "fold-contracts", "fold-gil")
+        moved(box_api, "fold-contracts", CAROL)
+        await connector.run_sync()
+
+        assert over_shares(box_api, db, everyone) == {}
+        assert db.records["file-s1"].external_record_group_id == "u-gil"
+
+    async def test_a_file_whose_folder_moves_on_to_an_owner_the_app_can_act_as_reaches_them_in_that_run(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """a.txt (frank on it) moves into carol's folder, and that folder moves on into bob's folder, before the next
+        run. Box: a.txt is bob's; bob and frank read it. frank's own read says who may read it, and its move where it is:
+        under carol's folder, which takes it to bob's drive in the same run."""
+        everyone = [*self.world(box_api, db), "u-frank"]
+        self.drafts(box_api, db, levels=1)
+        box_api.add_folder("fold-carol", "Carol's", CAROL)
+        box_api.add_folder("fold-bob", "Bob's", BOB)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        move_into(box_api, "file-s1", "fold-carol")
+        moved(box_api, "file-s1", ALICE)
+        move_into(box_api, "fold-carol", "fold-bob")
+        moved(box_api, "fold-carol", CAROL)
+
+        for _ in range(2):
+            await connector.run_sync()
+
+            assert over_shares(box_api, db, everyone) == {} and under_shares(box_api, db, everyone) == {}
+            stored = db.records["file-s1"]
+            assert (stored.external_record_group_id, stored.parent_external_record_id) == (BOB, "fold-carol")
+
+    @pytest.mark.parametrize("keep", [True, False], ids=["kept", "hidden"])
+    async def test_a_file_with_no_collaboration_of_its_own_moved_via_a_folder_that_moves_on_keeps_no_old_reader(
+        self, box_api, db, checkpoints, keep: bool,
+    ) -> None:
+        """dillon is inactive (content kept, or hidden). report.pdf, which only Q4's collaborators read, moves into bob's
+        own folder Bob's, and Bob's then moves into dillon's Board, both before the next run. Box: kept, carol (who edits
+        Board) reads Bob's and report.pdf, and nobody else does; hidden, nobody reads either."""
+        everyone = self.world(box_api, db, keep=keep)
+        box_api.add_folder("fold-bob", "Bob's", BOB)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        move_into(box_api, "file-r", "fold-bob")
+        moved(box_api, "file-r", ALICE)
+        move_into(box_api, "fold-bob", "fold-board")
+        moved(box_api, "fold-bob", BOB)
+
+        await connector.run_sync()
+        first = over_shares(box_api, db, everyone)
+        await connector.run_sync()
+
+        assert first == over_shares(box_api, db, everyone) == {}
+
+    async def test_a_kept_folder_detach_is_read_again_once_and_then_settles(self, box_api, db, checkpoints) -> None:
+        """Drafts (frank on a.txt) is moved into kept dillon's Board and detached: read again the next run, then the mark
+        is gone and later runs read nothing more of it."""
+        everyone = [*self.world(box_api, db, keep=True), "u-frank"]
+        self.drafts(box_api, db)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        move_into(box_api, "fold-sub", "fold-board")
+        moved(box_api, "fold-sub", ALICE)
+        reads, left = [], []
+        for _ in range(4):
+            await connector.run_sync()
+            reads.append(len(box_api.calls("GET", "/2.0/folders/fold-sub")))
+            left.append("fold-sub" in self.marks(checkpoints))
+
+        assert left == [True, False, False, False]
+        assert reads[1] > reads[0] and reads[2] == reads[3]
+        assert over_shares(box_api, db, everyone) == {}
+        assert "file-s1" in db.readable(mail("u-frank"))
+
+    async def test_a_move_then_a_rename_in_one_page_still_detaches(self, box_api, db, checkpoints) -> None:
+        """report.pdf is moved into hidden dillon's Contracts, then renamed by an admin, both in one page of events: the
+        mark merges both, and Box shows the file to nobody."""
+        everyone = self.world(box_api, db)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        move_into(box_api, "file-r", "fold-contracts")
+        moved(box_api, "file-r", ALICE)
+        box_api.items["file-r"]["name"] = "report-v2.pdf"
+        box_api.add_event(
+            "RENAME",
+            {"item_type": "file", "item_id": "file-r", "item_name": "report-v2.pdf",
+             "owned_by": {"type": "user", "id": DILLON}},
+            created_by={"type": "user", "id": ALICE, "login": box_api.users[ALICE]["login"]},
+        )
+
+        await connector.run_sync()
+
+        assert "file-r" not in db.readable(EMAIL[BOB]) | db.readable(EMAIL[ALICE])
+        assert over_shares(box_api, db, everyone) == {}

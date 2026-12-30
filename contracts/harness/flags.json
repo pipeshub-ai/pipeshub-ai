@@ -748,8 +748,8 @@
       "name": "KNOWLEDGE_GRAPH_RECORD_QUERY",
       "kind": "labs",
       "scope": "org",
-      "default": false,
-      "parse": "featureFlags[key] is true; absent: false; a settings read that fails answers the org's last read value, else false",
+      "default": true,
+      "parse": "featureFlags[key] is true; absent: true; a settings read that fails answers the org's last read value, else false",
       "changedBy": "org admin (Labs)",
       "gates": "find_records (exact filters, totals and groups over records) in place of the listing tools, where the graph store serves it; a pin holds it as rollout.KNOWLEDGE_GRAPH_RECORD_QUERY",
       "dimension": "rollout.KNOWLEDGE_GRAPH_RECORD_QUERY",
@@ -2917,7 +2917,7 @@
     {
       "name": "HARNESS_REPO_CACHE_MAX_MB",
       "kind": "env",
-      "reason": "tuning: the most the repository cache holds, in MB (default 2048); past it the least recently used fetches are removed"
+      "reason": "tuning: the most the repository cache holds, in MB (default 2048, never less than HARNESS_REPO_MAX_MB); past it the least recently used fetches are removed"
     },
     {
       "name": "HARNESS_REPO_CACHE_MIN_FREE_MB",
@@ -2927,7 +2927,7 @@
     {
       "name": "HARNESS_REPO_MAX_MB",
       "kind": "env",
-      "reason": "tuning: the most one repository_fetch may bring, in MB (default 500); a clone past it is killed and nothing is kept"
+      "reason": "tuning: the most one repository_fetch may bring, in MB (default 1024, at most 4096; `./install.sh --repo-max-mb`); a clone past it is killed and nothing is kept; the worker and the sandbox broker must have the same value"
     },
     {
       "name": "HARNESS_INPUT_MAX_MB",

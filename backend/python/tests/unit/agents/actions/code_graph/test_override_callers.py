@@ -54,7 +54,9 @@ async def test_the_answer_stands_when_the_overridden_methods_cannot_be_walked(mo
                          "graph_provider": FakeGraphProvider(), "blob_store": object()})
     out = await tool._with_dispatch({"neighbors": []}, CONN, "src/dog.py", None, "method:Dog.speak",
                                     include_tests=False)
-    assert out == {"neighbors": []}
+    # The answer stands; the outage is said (`complete: false`), not read as "no base callers".
+    assert out["neighbors"] == [] and out["through_overridden_methods"]["truncated"] is True
+    assert out["through_overridden_methods"]["by_base"] == {}
 
 
 async def test_a_base_whose_walk_fails_is_left_out_not_reported_empty(monkeypatch) -> None:
@@ -86,4 +88,6 @@ async def test_the_answer_stands_when_the_override_walk_returns_an_error(monkeyp
                          "graph_provider": FakeGraphProvider(), "blob_store": object()})
     out = await tool._with_dispatch({"neighbors": []}, CONN, "src/dog.py", None, "method:Dog.speak",
                                     include_tests=False)
-    assert out == {"neighbors": []}
+    # The answer stands; the outage is said (`complete: false`), not read as "no base callers".
+    assert out["neighbors"] == [] and out["through_overridden_methods"]["truncated"] is True
+    assert out["through_overridden_methods"]["by_base"] == {}

@@ -204,6 +204,34 @@ echo "== Root wrapper: standalone mode downloads every file the compose file bin
   check_exact "and the installer did not run" "$(grep -c INNER_RAN <<<"$out" || true)" "0"
 )
 
+echo "== Root wrapper: standalone mode downloads the store overrides the release's installer names =="
+(
+  work="$TMP_ROOT/standalone-stores"; mkdir -p "$work"
+  cp "$ROOT_INSTALLER" "$work/install.sh"
+  bindir="$TMP_ROOT/bin-stores"; make_fake_curl "$bindir"
+  export FAKE_INNER="$TMP_ROOT/fake_inner_stores.sh"; make_fake_inner "$FAKE_INNER"
+  # As this tree's installer names them.
+  grep '^PG_STORES_OVERRIDES=' "$INNER_INSTALLER" >>"$FAKE_INNER"
+  export CURL_LOG="$TMP_ROOT/curl_stores.log"; : >"$CURL_LOG"
+  export RELEASE_JSON='{"tag_name":"v9.9.9"}'
+  export PIPESHUB_DIR="$work/pipeshub"
+  out="$(PATH="$bindir:$PATH" bash "$work/install.sh" 2>&1)"
+  check "an installer that names store overrides still runs" "$out" "INNER_RAN"
+  for f in docker-compose.postgres-docstore.yml docker-compose.postgres-graph.yml; do
+    [[ -f "$PIPESHUB_DIR/$f" ]] && pass "and $f is downloaded beside it" || fail "and $f is downloaded beside it"
+    check "from the same release" "$(cat "$CURL_LOG")" "/v9.9.9/deployment/docker-compose/$f"
+    [[ -f "$COMPOSE_DIR/$f" ]] && pass "and the release has it" || fail "and the release has it"
+  done
+  export PIPESHUB_DIR="$work/missing"
+  ec=0; out="$(FAIL_URL=postgres-graph.yml PATH="$bindir:$PATH" bash "$work/install.sh" 2>&1)" || ec=$?
+  [[ "$ec" -ne 0 ]] && pass "one the release lacks stops the install" || fail "one the release lacks stops the install"
+  check_exact "before the installer runs" "$(grep -c INNER_RAN <<<"$out" || true)" "0"
+  # A release before PostgreSQL was the default names none.
+  make_fake_inner "$FAKE_INNER"; : >"$CURL_LOG"; export PIPESHUB_DIR="$work/older"
+  PATH="$bindir:$PATH" bash "$work/install.sh" >/dev/null 2>&1
+  check_exact "a release whose installer names no store override downloads none" "$(grep -c postgres "$CURL_LOG" || true)" "0"
+)
+
 echo "== Root wrapper: PIPESHUB_REF override wins =="
 (
   work="$TMP_ROOT/ref"; mkdir -p "$work"
@@ -219,6 +247,41 @@ echo "== Root wrapper: PIPESHUB_REF override wins =="
   check "explicit ref used in URL" "$log" "/my-branch/"
   check "standalone exports PIPESHUB_REF as install ref" "$out" "PIPESHUB_INSTALL_REF=my-branch"
   if [[ "$log" == *"/v9.9.9/"* ]]; then fail "explicit ref must not fall back to release"; else pass "explicit ref overrides release tag"; fi
+)
+
+echo "== Root wrapper: --version on a new install brings that release's files =="
+for named in 1.2.3 1.2.3-slim 2.0.0-rc.4-slim v2.0.0-rc.4-slim; do
+  (
+    work="$TMP_ROOT/new-$named"; mkdir -p "$work"; cp "$ROOT_INSTALLER" "$work/install.sh"
+    bindir="$TMP_ROOT/bin-new-$named"; make_fake_curl "$bindir"; unset PIPESHUB_REF PIPESHUB_DIR
+    export FAKE_INNER="$TMP_ROOT/fake_inner.sh" CURL_LOG="$TMP_ROOT/curl_new-$named.log" RELEASE_JSON='{"tag_name":"v9.9.9"}'
+    out="$(cd "$work" && PATH="$bindir:$PATH" bash ./install.sh --version "$named" 2>&1)"
+    release="${named%-slim}"
+    check "a new install of $named uses its own files" "$out" "PIPESHUB_INSTALL_REF=v${release#v}"
+    check_exact "and none of the latest release's ($named)" "$(grep -c '/v9.9.9/' "$CURL_LOG" || true)" "0"
+  )
+done
+
+echo "== Root wrapper: run inside the install folder =="
+(
+  bindir="$TMP_ROOT/bin-inside"; make_fake_curl "$bindir"; unset PIPESHUB_REF PIPESHUB_DIR
+  export FAKE_INNER="$TMP_ROOT/fake_inner.sh" CURL_LOG="$TMP_ROOT/curl_inside.log" RELEASE_JSON='{"tag_name":"v9.9.9"}'
+  # What the 1.x one-line installer leaves: these three files.
+  work="$TMP_ROOT/inside/pipeshub"; mkdir -p "$work"; echo "IMAGE_TAG=1.3.0" >"$work/.env"; echo old >"$work/docker-compose.yml"
+  make_fake_inner "$work/install.sh"
+  # The release's own installer saves the version it started; without that the old files are put back.
+  FAKE_INNER="$TMP_ROOT/fake_inner_saves.sh"; make_fake_inner "$FAKE_INNER"; echo 'echo "IMAGE_TAG=2.0.0" >"$(dirname "$0")/.env"' >>"$FAKE_INNER"
+  out="$(cd "$work" && PATH="$bindir:$PATH" bash -s -- --upgrade --version 2.0.0 <"$ROOT_INSTALLER" 2>&1)"
+  check "an upgrade run there takes the release it names" "$out" "PIPESHUB_INSTALL_REF=v2.0.0"
+  check_exact "and replaces that install's files" "$(cat "$work/docker-compose.yml")" "fake-compose"
+  [[ ! -e "$work/pipeshub" ]] && pass "and makes no second install below it" || fail "and makes no second install below it"
+  # The same files in a copy of the repository are the operator's to update.
+  work="$TMP_ROOT/inside-clone/deployment/docker-compose"; mkdir -p "$work"; echo "IMAGE_TAG=1.3.0" >"$work/.env"; echo old >"$work/docker-compose.yml"
+  make_fake_inner "$work/install.sh"; cp "$ROOT_INSTALLER" "$TMP_ROOT/inside-clone/install.sh"
+  ec=0; out="$(cd "$work" && PATH="$bindir:$PATH" bash -s -- --upgrade --version 2.0.0 <"$ROOT_INSTALLER" 2>&1)" || ec=$?
+  check "a copy of the repository is refused" "$ec $out" "1 "
+  check "saying what to run instead" "$out" "./install.sh --upgrade here"
+  check_exact "with nothing changed" "$(cat "$work/docker-compose.yml") $(ls "$work" | wc -l | tr -d ' ')" "old 2"
 )
 
 check "an unreadable release names the rate limit" "$(cat "$ROOT_INSTALLER")" "limit of 60 requests"
@@ -290,7 +353,7 @@ check "unset DATA_STORE reuses arango volume" "$inner" "reusing the existing Ara
 check "unset DATA_STORE reuses neo4j volume" "$inner" "reusing the existing Neo4j data volume"
 check "ambiguous both-volumes still errors" "$inner" "data volumes for BOTH graph"
 check "lost graph password guidance" "$inner" "cannot be recovered"
-check "summary graph DB fallback is honest" "$inner" '${DATA_STORE:-(unset)}}"'
+check "summary graph DB fallback is honest" "$inner" '_graph_db="${DATA_STORE:-(unset)}"'
 check ".env locked to owner-only" "$inner" 'chmod 600 "$ENV_FILE"'
 check ".env chmod failure is fatal" "$inner" "Could not restrict permissions"
 check ".env chmod is guarded" "$inner" '&& ! chmod 600 "$ENV_FILE"; then'
@@ -613,6 +676,7 @@ check "the copy is kept in the backups folder" "$(cat "${backups[0]}" 2>/dev/nul
 check "a repair records what it cut and where the copy is" "$(redis_aof_case "$damaged" false "")" "cut=1528 backup=$TMP_ROOT/redis-backups/redis-aof-pipeshub-ai-"
 check "a declined one records nothing" "$(redis_aof_case "$damaged" false "n")" "cut= backup="
 
+eval "$(extract_fn stop_if_interrupted "$INNER_INSTALLER")"
 eval "$(extract_fn compose_up_with_mongo_heal "$INNER_INSTALLER")"
 (
   # MongoDB's tunable is applied and the stack still fails: Redis's repair is offered before giving up.
@@ -634,10 +698,13 @@ echo "== In-tree installer: a start from cached images builds nothing =="
 _pg_policy="$(awk '/^  [A-Za-z0-9_.-]+:/ { cur = $1; sub(":", "", cur) } cur == "postgres" && /^    pull_policy:/ { print FILENAME ": " $0 }' \
   "$COMPOSE_DIR"/docker-compose*.yml)"
 check_exact "the postgres image is built only when its revision's tag is missing (no pull_policy)" "$_pg_policy" ""
-for _fn in no_build_when_images_cached compose_images_and_platforms platforms_match image_on_host compose_up \
+_migrate_policy="$(grep -n 'pull_policy: build' "$COMPOSE_DIR"/docker-compose*.yml)"
+check_exact "no shipped file rebuilds an image on every start: the migration image is the release's" "$_migrate_policy" ""
+for _fn in no_build_when_images_cached compose_images_and_platforms platforms_match image_on_host compose_up _compose_start stop_if_interrupted \
   migrate_image_is_this_checkouts resolved_path; do
   eval "$(extract_fn "$_fn" "$INNER_INSTALLER")"
 done
+with_store_watch() { "$@"; }   # the watch beside a start has its own tests (installer_day2_test.sh)
 # The migration image's source digest: one script, run on the image's /app at build time and by the installer on the
 # same files exported from the build context.
 _digest_sh="$REPO_ROOT/backend/db/source-digest.sh"
@@ -691,7 +758,7 @@ check "and stamps it with the installer's script before anything else writes to 
     [[ -z "${FOLD_CTX:-}" ]] || ctx_lines=("      context: ${CTX% *}" "        ${CTX##* }")
     # WORKER_PLATFORM: a worker on the migration image, set to its own platform by an override. OTHER_REBUILT: a service
     # Compose rebuilds on every up (pull_policy: build) from a recipe that records no source digest.
-    [[ -z "${WORKER_PLATFORM:-}" ]] || extra+=("  worker:" "    image: migrate:1" "    platform: $WORKER_PLATFORM" "    build:" \
+    [[ -z "${WORKER_PLATFORM:-}" ]] || extra+=("  worker:" "    image: migrate:1" "    platform: $WORKER_PLATFORM" "    pull_policy: build" "    build:" \
       "${ctx_lines[@]}" "      dockerfile: backend/db/Dockerfile")
     [[ -z "${OTHER_REBUILT:-}" ]] || extra+=("  rebuilt:" "    image: rebuilt:1" "    pull_policy: build" "    build:" \
       "${ctx_lines[@]}" "      dockerfile: other/Dockerfile")
@@ -708,7 +775,7 @@ check "and stamps it with the installer's script before anything else writes to 
       *" config")
         [[ -z "${CONFIG_FAILS:-}" ]] || return 1
         printf '%s\n' "name: p" "services:" "  app:" "    image: app:1" "  builtonly:" "    build:" "      context: ." \
-          "  migrate:" "    image: migrate:1" ${MIGRATE_PLATFORM:+"    platform: $MIGRATE_PLATFORM"} "    pull_policy: build" \
+          "  migrate:" "    image: migrate:1" ${MIGRATE_PLATFORM:+"    platform: $MIGRATE_PLATFORM"} ${MIGRATE_POLICY-"    pull_policy: build"} \
           "    build:" "${ctx_lines[@]}" "      dockerfile: ${MIGRATE_DF:-backend/db/Dockerfile}" ${extra[@]+"${extra[@]}"} \
           "  postgres:" "    image: pipeshubai/postgres:18-6" "networks:" "  pipeshub:" "    image: not-a-service:1" ;;
       "image inspect --platform "*)
@@ -814,6 +881,11 @@ check "and stamps it with the installer's script before anything else writes to 
   check "and named with its platform" "$(cat "$warned" 2>/dev/null)" "Built from another checkout: migrate:1 (linux/arm64)."
   PRESENT="$all migrate:1@linux/arm64"; WORKER_PLATFORM=linux/arm64 no_build_when_images_cached false
   check_exact "both platforms' images from this checkout: up builds nothing" "${_UP_ARGS[*]-}" "--no-build"
+  # As the shipped files have it: the migration image is the app release's, whatever checkout is here.
+  : >"$warned"; : >"$CALLS"
+  PRESENT="$all"; MIGRATE_POLICY="" STAMP=0000 no_build_when_images_cached false
+  check_exact "a release's migration image is used beside a checkout of another commit" "${_UP_ARGS[*]-}" "--no-build"
+  check_exact "with no warning and no look into it" "$(cat "$warned" "$CALLS")" ""
   PRESENT="$all"; CONFIG_FAILS=1 no_build_when_images_cached false
   check_exact "images that cannot be listed: start as before" "${_UP_ARGS[*]-}" ""
   _UP_ARGS=(); check_exact "a source install's flags still reach up" "$(compose_up --build)" "docker compose --progress plain -f docker-compose.yml -p p --env-file .env up -d --build"
@@ -1204,6 +1276,21 @@ echo "== scripts/pipeshub-compose.sh reads the saved override list as install.sh
   check_exact "an exported COMPOSE_FILE line comes first" "$(env -u COMPOSE_FILE PATH="$work/bin:$PATH" bash "$work/scripts/pipeshub-compose.sh" ps)" ""
   echo 'IMAGE_TAG=x' >"$work/.env"
   check_exact "no saved list keeps the default file" "$(env -u COMPOSE_FILE PATH="$work/bin:$PATH" bash "$work/scripts/pipeshub-compose.sh" ps)" ""
+  touch "$work/docker-compose.ca.yml"
+  check_exact "a custom CA's file is kept" "$(env -u COMPOSE_FILE PATH="$work/bin:$PATH" bash "$work/scripts/pipeshub-compose.sh" ps)" "docker-compose.yml:docker-compose.ca.yml"
+  echo 'PIPESHUB_COMPOSE_OVERRIDES=a.yml' >"$work/.env"
+  check_exact "after the saved files" "$(env -u COMPOSE_FILE PATH="$work/bin:$PATH" bash "$work/scripts/pipeshub-compose.sh" ps)" "docker-compose.yml:a.yml:docker-compose.ca.yml"
+  printf '#!/bin/sh\necho "$COMPOSE_PATH_SEPARATOR $COMPOSE_FILE"\n' >"$work/bin/docker"
+  echo 'COMPOSE_PATH_SEPARATOR=,' >"$work/.env"
+  check_exact "with the separator the list is written with, whatever .env names" "$(env -u COMPOSE_FILE -u COMPOSE_PATH_SEPARATOR PATH="$work/bin:$PATH" bash "$work/scripts/pipeshub-compose.sh" ps)" ": docker-compose.yml:docker-compose.ca.yml"
+)
+echo "== The command that removes etcd keeps the profiles of .env =="
+# --profile replaces COMPOSE_PROFILES, and the project of a PostgreSQL install is then incomplete.
+(
+  info() { echo "$*"; }
+  eval "$(sed -n '/^say_etcd_can_go() {/,/^}/p' "$COMPOSE_DIR/install.sh")"
+  out="$(PROJECT_NAME=proj COMPOSE_FILES_SHOWN='-f docker-compose.yml' say_etcd_can_go)"
+  check_exact "it names the service and no profile" "$(grep 'docker compose' <<<"$out" | sed 's/^ *//')" "docker compose -f docker-compose.yml -p proj rm -sf etcd"
 )
 echo "== In-tree installer: the opt-in postgres profiles =="
 # SANDBOX_MODE=docker without the harness (the compatibility default, R51-COMPAT): broker mode, or the harness on in
@@ -1685,6 +1772,35 @@ STUB
   check_exact "and the key the first got from an export line" "$(grep -E '^(export )?EXPORTED_KEY=' "$work/.env")" "EXPORTED_KEY=fromextra"
 )
 
+# The largest repository an agent may clone: the option or the variable, saved once, kept, and refused when unusable.
+(
+  work="$TMP_ROOT/repo-max"; mkdir -p "$work"
+  cp "$INNER_INSTALLER" "$work/install.sh"; cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n' >"$work/.env"
+  run() { (cd "$work" && bash ./install.sh "$@" --yes --print-env-only 2>&1); }
+  saved() { grep '^HARNESS_REPO_MAX_MB=' "$work/.env" | tr '\n' ' '; }
+  run >/dev/null; check_exact "no repository limit is written unasked" "$(saved)" ""
+  run --repo-max-mb 2048 >/dev/null; check_exact "--repo-max-mb is saved" "$(saved)" "HARNESS_REPO_MAX_MB=2048 "
+  run --reconfigure >/dev/null; check_exact "--reconfigure keeps it" "$(saved)" "HARNESS_REPO_MAX_MB=2048 "
+  HARNESS_REPO_MAX_MB=3000 run >/dev/null; check_exact "an exported value replaces the saved one" "$(saved)" "HARNESS_REPO_MAX_MB=3000 "
+  for bad in 0 5000 2G 1.5 -1; do
+    status=0; out="$(run --repo-max-mb "$bad")" || status=$?
+    check_exact "--repo-max-mb ${bad} is refused" "$((status != 0))" "1"
+    check "and says what is accepted (${bad})" "$out" "from 1 to 4096"
+  done
+  status=0; out="$(cd "$work" && bash ./install.sh --repo-max-mb 100 --enable-engines --yes 2>&1)" || status=$?
+  check_exact "it is refused beside an engine-only run, which would not apply it" "$((status != 0))" "1"
+  for flag in --enable-engines --disable-engines; do
+    status=0; out="$(cd "$work" && HARNESS_REPO_MAX_MB=100 bash ./install.sh "$flag" --yes 2>&1)" || status=$?
+    check_exact "an exported value is refused there too (${flag})" "$((status != 0))" "1"
+    check "and says which runs take it (${flag})" "$out" "exported HARNESS_REPO_MAX_MB"
+  done
+  out="$(cd "$work" && HARNESS_REPO_MAX_MB=100 bash ./install.sh --status 2>&1)" || true
+  [[ "$out" != *"goes with a run that starts the stack"* ]] && pass "an exported value does not stop --status" || fail "an exported value does not stop --status"
+  check_exact "a refused value changes nothing" "$(saved)" "HARNESS_REPO_MAX_MB=3000 "
+  check "the sudo re-exec keeps HARNESS_REPO_MAX_MB" "$(awk '/for _v in PIPESHUB_DEPLOY_TYPE/{g=1} g{print} g&&/; do$/{exit}' "$INNER_INSTALLER")" "HARNESS_REPO_MAX_MB"
+)
+
 # A PostgreSQL install gets the metrics exporters with no setting; off is refused unless on/off, saved, and survives --reconfigure.
 (
   work="$TMP_ROOT/pg-metrics-default"; mkdir -p "$work/postgres"
@@ -1853,7 +1969,7 @@ check "the exporter port check exists" "$port_block" "PG_EXPORTER_PORT:9187 PGBO
   check_exact "and no broker profile" "$(grep '^COMPOSE_PROFILES=' "$work/.env" | grep -c sandbox-broker)" "0"
   check ".env has all ten PG passwords" "$(grep -cE '^PG_(ADMIN|NODE|CONNECTORS|INDEXING|QUERY|JOBS|MIGRATE|BACKUP|KV|MONITOR)_PASSWORD=.+' "$work/.env")" "10"
   if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
-    services="$(cd "$work" && docker compose --env-file .env -f docker-compose.yml -f docker-compose.postgres-only.yml config --services 2>&1)"
+    services="$(cd "$work" && docker compose --env-file .env -f docker-compose.yml -f docker-compose.postgres-only.yml config --services 2>&1)" || fail "the project does not render: ${services:0:200}"
     check_exact "the project renders with no other store" "$(printf '%s\n' "$services" | grep -cE '^(mongodb|qdrant|redis|neo4j|arango|etcd|zookeeper|kafka-1)$')" "0"
     check "the project renders the PostgreSQL stack" "$services" "pipeshub-placement"
     # An override after it that puts two of them back on Redis is what the app gets, so it is what the summary says.
@@ -1876,6 +1992,361 @@ check "the exporter port check exists" "$port_block" "PG_EXPORTER_PORT:9187 PGBO
     (cd "$work" && PIPESHUB_COMPOSE_OVERRIDES=docker-compose.yml bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1)
     check_exact "one already saved is left as it is ${mode:-on reuse}" "$(grep '^PIPESHUB_COMPOSE_OVERRIDES=' "$work/.env")" "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml"
   done
+)
+
+# A new install puts documents and graph on PostgreSQL (the docstore and graph overrides), with Qdrant and Redis kept, built from a
+# checkout or from a release's images; a release with no migration image, eval, PIPESHUB_STORES=classic and an existing .env keep
+# MongoDB and Neo4j.
+(
+  cores="$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || sysctl -n hw.logicalcpu 2>/dev/null || echo 0)"
+  if (( cores > 0 && cores < 4 )); then pass "the store default cases (skipped: ${cores} CPU cores, the installer needs 4)"; exit 0; fi
+  root="$TMP_ROOT/pg-default"; work="$root/deployment/docker-compose"; mkdir -p "$work" "$root/backend/db"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR"/docker-compose.yml "$COMPOSE_DIR"/docker-compose.postgres-*.yml "$COMPOSE_DIR/docker-compose.https.yml" "$COMPOSE_DIR/env.template" "$work/"
+  # A checkout as a local build reads it: the app's and the migration job's Dockerfiles.
+  mkdir -p "$work/postgres"; : >"$root/Dockerfile"; : >"$root/backend/db/Dockerfile"
+  pg_files="docker-compose.postgres-docstore.yml:docker-compose.postgres-graph.yml"
+  # This host's daemon and volumes play no part: VOLUMES names the volumes there are. Only what Compose makes of the files is
+  # asked of the real one, where there is one.
+  mkdir -p "$root/bin"
+  cat >"$root/bin/docker" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  "--version "*) echo "Docker version 27.0.0" ;;
+  "volume inspect") [[ " \${VOLUMES:-} " == *" \$3 "* ]]; exit ;;
+  "image inspect") exit 1 ;;
+  "compose version") echo "2.29.1" ;;
+  "compose "*)
+    [[ " \$* " == *" config "* ]] || exit 0
+    printf '%s\n' "\$*" >>"$root/config.log"
+    $(docker compose version >/dev/null 2>&1 && printf 'exec %q "$@"' "$(command -v docker)" || echo 'exit 1') ;;
+esac
+exit 0
+STUB
+  chmod +x "$root/bin/docker"
+  bare_path="$PATH"
+  fresh() { rm -f "$work/.env"; (cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES -u PIPESHUB_STORES -u PIPESHUB_DEPLOY_TYPE PATH="$root/bin:$bare_path" \
+    PIPESHUB_IMAGE_SOURCE=local "$@" bash ./install.sh --yes --print-env-only 2>&1); }
+  saved() { grep "^$1=" "$work/.env" 2>/dev/null || true; }
+
+  out="$(fresh)"
+  check_exact "a checkout's new install saves the PostgreSQL store overrides" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" "PIPESHUB_COMPOSE_OVERRIDES=${pg_files}"
+  check "and starts PostgreSQL and its migration job" "$(saved COMPOSE_PROFILES)" "postgres,postgres-migrate"
+  check_exact "and no graph server profile" "$(saved COMPOSE_PROFILES | grep -cE 'graph-(neo4j|arango)')" "0"
+  check "the summary names PostgreSQL for documents" "$(printf '%s\n' "$out" | tr -s ' ')" " Documents: postgres (docker-compose.postgres-docstore.yml)"
+  check "and for the graph" "$(printf '%s\n' "$out" | tr -s ' ')" " Graph DB: postgres (docker-compose.postgres-graph.yml)"
+  check "the deployment menu names the PostgreSQL graph" "$out" "Graph: PostgreSQL"
+  check_exact "Redis stays the KV store" "$(saved KV_STORE_TYPE)" "KV_STORE_TYPE=redis"
+  check_exact "and the broker" "$(saved MESSAGE_BROKER)" "MESSAGE_BROKER=redis"
+
+  out="$(fresh PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml)"
+  check_exact "a given override is layered after the store overrides" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" "PIPESHUB_COMPOSE_OVERRIDES=${pg_files}:docker-compose.https.yml"
+
+  # A file of the operator's with a name like the shipped ones' is still the operator's.
+  printf 'services:\n  pipeshub-ai:\n    environment:\n      - DATA_STORE=neo4j\n' >"$work/docker-compose.postgres-mine.yml"
+  fresh PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-mine.yml >/dev/null
+  check_exact "docker-compose.postgres-mine.yml that sets DATA_STORE gets no store override under it" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-mine.yml"
+  check "and its graph server runs (postgres-mine)" "$(saved COMPOSE_PROFILES)" "graph-neo4j"
+  rm "$work/docker-compose.postgres-mine.yml"
+
+  # A file of the operator's that sets the graph itself keeps that layout: no store override of the installer's goes under it.
+  printf 'services:\n  pipeshub-ai:\n    environment:\n      - DATA_STORE=neo4j\n' >"$work/custom-stores.yml"
+  out="$(fresh PIPESHUB_COMPOSE_OVERRIDES=custom-stores.yml)"
+  check_exact "an override that sets DATA_STORE gets no store override under it" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" "PIPESHUB_COMPOSE_OVERRIDES=custom-stores.yml"
+  check "and its graph server runs" "$(saved COMPOSE_PROFILES)" "graph-neo4j"
+  printf 'services:\n  pipeshub-ai:\n    environment:\n      DOC_STORE: "mongo"\n' >"$work/custom-docs.yml"
+  fresh PIPESHUB_COMPOSE_OVERRIDES=custom-docs.yml >/dev/null
+  check_exact "one that sets DOC_STORE as a map entry too" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" "PIPESHUB_COMPOSE_OVERRIDES=custom-docs.yml"
+  fresh PIPESHUB_COMPOSE_OVERRIDES=custom-docs.yml PIPESHUB_GRAPH_DB=arango >/dev/null
+  check "and leaves the graph to PIPESHUB_GRAPH_DB" "$(saved COMPOSE_PROFILES)" "graph-arango"
+  if docker compose version >/dev/null 2>&1; then
+    printf 'services:\n  pipeshub-ai:\n    environment:\n      DOC_STORE: mongo\n      DATA_STORE: ${GRAPH_CHOICE:?choose graph}\n' >"$work/custom-choice.yml"
+    fresh PIPESHUB_COMPOSE_OVERRIDES=custom-choice.yml GRAPH_CHOICE=arangodb PIPESHUB_STORES=classic >/dev/null \
+      && pass "a required variable the caller set is read with its value" || fail "a required variable the caller set is read with its value"
+    rm "$work/custom-choice.yml"
+  else
+    pass "a required variable the caller set is read with its value (skipped: no docker compose here)"
+  fi
+  out="$(fresh PIPESHUB_COMPOSE_OVERRIDES=custom-stores.yml PIPESHUB_STORES=postgres)" \
+    && fail "PIPESHUB_STORES=postgres with an override that sets the stores stops the run" \
+    || check "PIPESHUB_STORES=postgres with an override that sets the stores stops the run" "$out" "PIPESHUB_STORES=postgres cannot be applied: PIPESHUB_COMPOSE_OVERRIDES already says where the stores are"
+  check_exact "and writes no .env" "$(ls "$work/.env" 2>/dev/null)" ""
+  out="$(fresh PIPESHUB_COMPOSE_OVERRIDES="$pg_files" PIPESHUB_STORES=classic)" \
+    && fail "PIPESHUB_STORES=classic with the PostgreSQL store overrides stops the run" \
+    || check "PIPESHUB_STORES=classic with the PostgreSQL store overrides stops the run" "$out" "and they are postgres"
+  fresh PIPESHUB_COMPOSE_OVERRIDES="$pg_files" PIPESHUB_STORES=postgres >/dev/null \
+    && pass "PIPESHUB_STORES=postgres with the PostgreSQL store overrides goes on" \
+    || fail "PIPESHUB_STORES=postgres with the PostgreSQL store overrides goes on"
+
+  # An existing install asked for other stores stops whether or not the run reuses .env, and leaves .env as it was.
+  reuse() { (cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES -u PIPESHUB_STORES PATH="$root/bin:$bare_path" PIPESHUB_IMAGE_SOURCE=local "$@" --yes --print-env-only 2>&1); }
+  fresh PIPESHUB_STORES=classic >/dev/null
+  before="$(cat "$work/.env")"
+  for mode in "" --reconfigure --upgrade; do
+    out="$(reuse PIPESHUB_STORES=postgres bash ./install.sh $mode)" \
+      && fail "PIPESHUB_STORES=postgres on an install with MongoDB and Neo4j stops the run ${mode:-on reuse}" \
+      || check "PIPESHUB_STORES=postgres on an install with MongoDB and Neo4j stops the run ${mode:-on reuse}" "$out" "this install keeps the stores its data is in"
+    check_exact "and leaves .env as it was ${mode:-on reuse}" "$(cat "$work/.env")" "$before"
+  done
+  reuse PIPESHUB_STORES=classic bash ./install.sh >/dev/null && pass "PIPESHUB_STORES=classic on that install goes on" \
+    || fail "PIPESHUB_STORES=classic on that install goes on"
+  fresh >/dev/null
+  reuse PIPESHUB_STORES=postgres bash ./install.sh >/dev/null && pass "PIPESHUB_STORES=postgres on an install on PostgreSQL goes on" \
+    || fail "PIPESHUB_STORES=postgres on an install on PostgreSQL goes on"
+  out="$(reuse PIPESHUB_STORES=classic bash ./install.sh)" && fail "PIPESHUB_STORES=classic on it stops the run" \
+    || check "PIPESHUB_STORES=classic on it stops the run" "$out" "and they are postgres"
+
+  # The summary names the stores the app gets: a later override that puts documents back on MongoDB wins.
+  if docker compose version >/dev/null 2>&1; then
+    fresh >/dev/null
+    printf 'services:\n  pipeshub-ai:\n    environment:\n      - DOC_STORE=mongo\n' >"$work/mongo.yml"
+    out="$(reuse PIPESHUB_COMPOSE_OVERRIDES=mongo.yml bash ./install.sh)"
+    check "a later override's document store is named" "$(printf '%s\n' "$out" | tr -s ' ')" " Documents: mongodb"
+    check "with the graph still on PostgreSQL" "$(printf '%s\n' "$out" | tr -s ' ')" " Graph DB: postgres (docker-compose.postgres-graph.yml)"
+    rm "$work/.env"
+    out="$(cd "$work" && yes '' 2>/dev/null | env -u PIPESHUB_STORES PATH="$root/bin:$bare_path" PIPESHUB_IMAGE_SOURCE=local \
+      PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml:mongo.yml bash ./install.sh --print-env-only 2>&1)" || true
+    check_exact "the component menu names it too" "$(printf '%s\n' "$out" | tr -s ' ' | grep '^ Documents' | tr -d ' ' | tr '\n' ' ')" "Documents:mongodb Documents:mongodb "
+    # The same for the graph: a later file's DATA_STORE wins over the PostgreSQL graph file's name.
+    printf 'services:\n  pipeshub-ai:\n    environment:\n      - DATA_STORE=neo4j\n' >"$work/neo4j.yml"
+    out="$(cd "$work" && rm -f .env && yes '' 2>/dev/null | env -u PIPESHUB_STORES PATH="$root/bin:$bare_path" PIPESHUB_IMAGE_SOURCE=local \
+      PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-graph.yml:neo4j.yml bash ./install.sh --print-env-only 2>&1)" || true
+    check "the component menu names a later file's graph" "$(printf '%s\n' "$out" | tr -s ' ')" " Graph DB : neo4j (PIPESHUB_COMPOSE_OVERRIDES)"
+    rm -f "$work/neo4j.yml"
+  else
+    pass "the component menu names it too (skipped: no docker compose here)"
+    pass "the component menu names a later file's graph (skipped: no docker compose here)"
+    pass "a later override's document store is named (skipped: no docker compose here)"
+    pass "with the graph still on PostgreSQL (skipped: no docker compose here)"
+  fi
+
+  # Another run that saved its list after this one read .env, and before this one took the lock: this one stops rather than
+  # save its own list over it. The stub lock helper stands in for the other run, which finished while this one waited.
+  fresh PIPESHUB_STORES=classic >/dev/null
+  mkdir -p "$work/scripts"
+  printf '#!/usr/bin/env bash\n[[ "$1" != --hold ]] || printf "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml\\n" >>"%s"\nexit 0\n' "$work/.env" >"$work/scripts/pipeshub-updater.sh"
+  out="$(reuse bash ./install.sh)" && fail "a list saved by another run before the lock stops this one" \
+    || check "a list saved by another run before the lock stops this one" "$out" "Another run of the installer changed PIPESHUB_COMPOSE_OVERRIDES"
+  check_exact "and its list is kept" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml"
+
+  rm -rf "$work/scripts" "$work/custom-stores.yml" "$work/custom-docs.yml" "$work/mongo.yml"
+
+  # A flow-style map sets the stores as much as a block entry does.
+  printf 'services:\n  pipeshub-ai:\n    environment: {DATA_STORE: neo4j}\n' >"$work/custom-flow.yml"
+  fresh PIPESHUB_COMPOSE_OVERRIDES=custom-flow.yml >/dev/null
+  check_exact "an override that sets DATA_STORE in a flow map gets no store override under it" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" "PIPESHUB_COMPOSE_OVERRIDES=custom-flow.yml"
+  check "and its graph server runs (flow map)" "$(saved COMPOSE_PROFILES)" "graph-neo4j"
+
+  # An override that sets the stores is judged by what the app gets: the stores asked for go on, others stop the run.
+  if docker compose version >/dev/null 2>&1; then
+    printf 'services:\n  pipeshub-ai:\n    environment:\n      - DOC_STORE=mongo\n      - DATA_STORE=neo4j\n' >"$work/custom-classic.yml"
+    fresh PIPESHUB_COMPOSE_OVERRIDES=custom-classic.yml PIPESHUB_STORES=classic >/dev/null \
+      && pass "PIPESHUB_STORES=classic with an override that sets MongoDB and Neo4j goes on" \
+      || fail "PIPESHUB_STORES=classic with an override that sets MongoDB and Neo4j goes on"
+    out="$(fresh PIPESHUB_COMPOSE_OVERRIDES=custom-classic.yml PIPESHUB_STORES=postgres)" \
+      && fail "PIPESHUB_STORES=postgres with it stops the run" \
+      || check "PIPESHUB_STORES=postgres with it stops the run" "$out" "and they are classic"
+  else
+    pass "PIPESHUB_STORES=classic with an override that sets MongoDB and Neo4j goes on (skipped: no docker compose here)"
+    pass "PIPESHUB_STORES=postgres with it stops the run (skipped: no docker compose here)"
+  fi
+
+  # The caller's request counts, not a PIPESHUB_STORES line in .env, which sourcing it would put over the request.
+  fresh PIPESHUB_STORES=classic >/dev/null
+  printf 'PIPESHUB_STORES=classic\nSTORES_ASKED=classic\n_STORES_ASKED=classic\n' >>"$work/.env"
+  before="$(cat "$work/.env")"
+  for mode in "" --upgrade; do
+    out="$(reuse PIPESHUB_STORES=postgres bash ./install.sh $mode)" \
+      && fail "a PIPESHUB_STORES line in .env does not hide the request ${mode:-on reuse}" \
+      || check "a PIPESHUB_STORES line in .env does not hide the request ${mode:-on reuse}" "$out" "PIPESHUB_STORES=postgres cannot be applied"
+  done
+  check_exact "and .env is left as it was" "$(cat "$work/.env")" "$before"
+  fresh PIPESHUB_STORES=classic >/dev/null
+  printf 'STORES_ASKED=postgres\n_STORES_ASKED=postgres\n' >>"$work/.env"
+  reuse bash ./install.sh >/dev/null && pass "and none is read from .env when nothing was asked" || fail "and none is read from .env when nothing was asked"
+
+  # A refused run leaves the CA settings as they were: --ca-cert writes nothing, --remove-ca-certs removes nothing.
+  printf 'services: {}\n' >"$work/docker-compose.ca.yml"
+  out="$(reuse PIPESHUB_STORES=postgres bash ./install.sh --ca-cert "$work/no-such-ca.pem")" \
+    && fail "a refused run with --ca-cert stops" || check "a refused run with --ca-cert stops" "$out" "cannot be applied"
+  check_exact "and leaves docker-compose.ca.yml as it was" "$(cat "$work/docker-compose.ca.yml")" "services: {}"
+  check_exact "and writes no custom-ca.pem" "$(find "$work" -name custom-ca.pem | wc -l | tr -d ' ')" "0"
+  reuse PIPESHUB_STORES=postgres bash ./install.sh --remove-ca-certs >/dev/null || true
+  check_exact "a refused run with --remove-ca-certs keeps docker-compose.ca.yml" "$(cat "$work/docker-compose.ca.yml" 2>/dev/null)" "services: {}"
+  # A refused run rewrites no CA override either, even one this run would rewrite.
+  out="$(reuse PIPESHUB_STORES=postgres bash ./install.sh)" || true
+  check_exact "a refused run without CA flags leaves docker-compose.ca.yml as it was" "$(cat "$work/docker-compose.ca.yml")" "services: {}"
+  # So does a new install refused because PostgreSQL cannot start here.
+  rm "$work/.env"
+  out="$(reuse PIPESHUB_STORES=postgres VOLUMES=pipeshub-ai_mongodb_data bash ./install.sh --remove-ca-certs)" \
+    && fail "PIPESHUB_STORES=postgres beside a MongoDB volume stops the run" \
+    || check "PIPESHUB_STORES=postgres beside a MongoDB volume stops the run" "$out" "would start on an empty PostgreSQL"
+  check_exact "and removes no CA override" "$(cat "$work/docker-compose.ca.yml" 2>/dev/null)" "services: {}"
+  mv "$work/docker-compose.postgres-graph.yml" "$root/graph.away"
+  out="$(reuse PIPESHUB_STORES=postgres bash ./install.sh --remove-ca-certs)" \
+    && fail "nor without the store overrides" || check "nor without the store overrides" "$out" "beside install.sh"
+  check_exact "and removes no CA override then either" "$(cat "$work/docker-compose.ca.yml" 2>/dev/null)" "services: {}"
+  mv "$root/graph.away" "$work/docker-compose.postgres-graph.yml"
+  fresh VOLUMES=pipeshub-ai_mongodb_data >/dev/null && pass "with nothing asked, a MongoDB volume keeps the classic stores" \
+    || check "with nothing asked, a MongoDB volume keeps the classic stores" "$(fresh VOLUMES=pipeshub-ai_mongodb_data)" "password"
+  check_exact "and saves no store override" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" ""
+  fresh PIPESHUB_STORES=classic >/dev/null
+  rm -f "$work/docker-compose.ca.yml"
+
+  # The CA override covers the services of the files the run uses, read without the override itself: dropping the parsing
+  # file and asking for the CAs again leaves no parsing entry behind, which Compose could not start.
+  if command -v openssl >/dev/null 2>&1 && openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=test-ca -days 1 \
+      -keyout "$work/ca.key" -out "$work/ca.pem" >/dev/null 2>&1; then
+    printf 'services:\n  parsing:\n    image: example/parsing:1\n' >"$work/parsing.yml"
+    reuse PIPESHUB_COMPOSE_OVERRIDES=parsing.yml bash ./install.sh --ca-cert "$work/ca.pem" >/dev/null
+    check "the CA override covers the parsing service while its file is used" "$(cat "$work/docker-compose.ca.yml")" $'\n  parsing:'
+    reuse PIPESHUB_STORES=postgres PIPESHUB_COMPOSE_OVERRIDES= bash ./install.sh --replace-overrides >/dev/null || true
+    check "a refused run keeps it as it was" "$(cat "$work/docker-compose.ca.yml")" $'\n  parsing:'
+    reuse PIPESHUB_COMPOSE_OVERRIDES= bash ./install.sh --replace-overrides --ca-cert "$work/ca.pem" >/dev/null
+    check_exact "without the parsing file, --ca-cert leaves no parsing entry" "$(grep -c '^  parsing:' "$work/docker-compose.ca.yml")" "0"
+    printf 'services:\n  parsing:\n    image: x\n' >"$work/docker-compose.ca.yml"
+    reuse bash ./install.sh >/dev/null
+    check_exact "nor does the next run's rewrite" "$(grep -c '^  parsing:' "$work/docker-compose.ca.yml")" "0"
+    rm -rf "$work/docker-compose.ca.yml" "$work/certs" "$work/ca.pem" "$work/ca.key" "$work/parsing.yml"
+  else
+    for name in "the CA override covers the parsing service while its file is used" "a refused run keeps it as it was" \
+        "without the parsing file, --ca-cert leaves no parsing entry" "nor does the next run's rewrite"; do
+      pass "$name (skipped: no openssl here)"
+    done
+  fi
+
+  # A file of the operator's that puts the graph on ArangoDB: the menu says so, and ArangoDB is the graph server that starts.
+  if docker compose version >/dev/null 2>&1; then
+    printf 'services:\n  pipeshub-ai:\n    environment:\n      - DATA_STORE=arangodb\n' >"$work/custom-arango.yml"
+    out="$(fresh PIPESHUB_COMPOSE_OVERRIDES=custom-arango.yml)"
+    check "an override's ArangoDB graph is named in the menu" "$out" "Graph: ArangoDB"
+    check "and its graph server starts" "$(saved COMPOSE_PROFILES)" "graph-arango"
+    check_exact "and no Neo4j" "$(saved COMPOSE_PROFILES | grep -c graph-neo4j)" "0"
+    check_exact "and .env names it" "$(saved DATA_STORE)" "DATA_STORE=arangodb"
+    rm -f "$work/custom-arango.yml"
+  else
+    for name in "an override's ArangoDB graph is named in the menu" "and its graph server starts" "and no Neo4j" "and .env names it"; do
+      pass "$name (skipped: no docker compose here)"
+    done
+  fi
+  rm -f "$work/docker-compose.ca.yml" "$work/custom-flow.yml" "$work/custom-classic.yml"
+
+  fresh PIPESHUB_STORES=classic >/dev/null
+  check_exact "PIPESHUB_STORES=classic saves no store override" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" ""
+  check "and keeps Neo4j" "$(saved COMPOSE_PROFILES)" "graph-neo4j"
+
+  # A release's images: PostgreSQL when the release has a migration image. The registry and the images on this host are stood in
+  # for (REGISTRY: what it says of the migration image; LOCAL_MIGRATE: it is here); everything else reaches the real docker.
+  mkdir -p "$work/bin"; real_docker="$(command -v docker || true)"
+  cat >"$work/bin/docker" <<STUB
+#!/usr/bin/env bash
+case "\$*" in
+  *"image inspect "*pipeshub-migrate*) [[ -n "\${LOCAL_MIGRATE:-}" ]]; exit ;;
+  "manifest inspect "*) echo "\$*" >>"$work/registry.log"
+    case "\${REGISTRY:-has}" in
+      has) echo '{}'; exit 0 ;;
+      no-tag) echo "no such manifest: docker.io/pipeshubai/pipeshub-migrate:1.3.0" >&2; exit 1 ;;
+      no-repo) printf 'errors:\ndenied: requested access to the resource is denied\nunauthorized: authentication required\n' >&2; exit 1 ;;
+      silent) echo 'failed to configure transport: error pinging v2 registry: dial tcp: i/o timeout' >&2; exit 1 ;;
+    esac ;;
+esac
+exec "$root/bin/docker" "\$@"
+STUB
+  chmod +x "$work/bin/docker"
+  release() { : >"$work/registry.log"; fresh PATH="$work/bin:$PATH" PIPESHUB_IMAGE_SOURCE=prebuilt "$@"; }
+  out="$(release PIPESHUB_VERSION=2.0.0-slim)"
+  check_exact "a release's images: PostgreSQL too" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" "PIPESHUB_COMPOSE_OVERRIDES=${pg_files}"
+  check_exact "after a look for the migration image of the same tag" "$(cat "$work/registry.log")" "manifest inspect pipeshubai/pipeshub-migrate:2.0.0-slim"
+  check "and starts PostgreSQL and its migration job" "$(saved COMPOSE_PROFILES)" "postgres,postgres-migrate"
+  for answer in no-tag no-repo; do
+    out="$(release REGISTRY=$answer PIPESHUB_VERSION=1.3.0)"
+    check_exact "a release with no migration image ($answer) keeps MongoDB and Neo4j" \
+      "$(saved PIPESHUB_COMPOSE_OVERRIDES)$(saved COMPOSE_PROFILES | grep -o graph-neo4j)" "graph-neo4j"
+    check "and the run says why" "$out" "No PostgreSQL migration image goes with pipeshubai/pipeshub-ai:1.3.0"
+    out="$(release REGISTRY=$answer PIPESHUB_VERSION=1.3.0 PIPESHUB_STORES=postgres)" && fail "PIPESHUB_STORES=postgres on it stops the run ($answer)" \
+      || check "PIPESHUB_STORES=postgres on it stops the run ($answer)" "$out" "none was found"
+    [[ ! -f "$work/.env" ]] && pass "with nothing written" || fail "with nothing written"
+  done
+  # Which stores the data goes to is settled for good here, so a registry that does not answer does not settle it: the pull will say.
+  release REGISTRY=silent >/dev/null
+  check_exact "a registry that does not answer is no answer: still PostgreSQL" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" "PIPESHUB_COMPOSE_OVERRIDES=${pg_files}"
+  release PIPESHUB_NO_PULL=1 >/dev/null
+  check_exact "a run that pulls nothing, with no migration image here, keeps MongoDB and Neo4j" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" ""
+  check_exact "and asks no registry" "$(cat "$work/registry.log")" ""
+  release PIPESHUB_NO_PULL=1 LOCAL_MIGRATE=1 >/dev/null
+  check_exact "with the image here it takes PostgreSQL" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" "PIPESHUB_COMPOSE_OVERRIDES=${pg_files}"
+  release PIPESHUB_IMAGE=registry.internal/app >/dev/null
+  check_exact "another repository's app does not get PipesHub's migration image" "$(saved PIPESHUB_COMPOSE_OVERRIDES)$(cat "$work/registry.log")" ""
+  release PIPESHUB_IMAGE=registry.internal/app PIPESHUB_MIGRATE_IMAGE=registry.internal/migrate >/dev/null
+  check_exact "one named with PIPESHUB_MIGRATE_IMAGE is taken" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" "PIPESHUB_COMPOSE_OVERRIDES=${pg_files}"
+  check_exact "and saved" "$(saved PIPESHUB_MIGRATE_IMAGE)" "PIPESHUB_MIGRATE_IMAGE=registry.internal/migrate"
+  release PIPESHUB_STORES=classic >/dev/null
+  check_exact "PIPESHUB_STORES=classic keeps MongoDB and Neo4j on a release's images, and asks no registry" \
+    "$(saved PIPESHUB_COMPOSE_OVERRIDES)$(cat "$work/registry.log")" ""
+
+  fresh PIPESHUB_GRAPH_DB=arango >/dev/null
+  check_exact "PIPESHUB_GRAPH_DB picks the classic stores" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" ""
+  check "with the graph server it names" "$(saved COMPOSE_PROFILES)" "graph-arango"
+
+  out="$(fresh PIPESHUB_DEPLOY_TYPE=eval)"
+  check_exact "eval keeps MongoDB and Neo4j" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" ""
+  check "and says how to ask for PostgreSQL" "$out" "PIPESHUB_STORES=postgres"
+  fresh PIPESHUB_DEPLOY_TYPE=eval PIPESHUB_STORES=postgres >/dev/null
+  check_exact "eval with PIPESHUB_STORES=postgres saves the store overrides" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" "PIPESHUB_COMPOSE_OVERRIDES=${pg_files}"
+
+  # --reconfigure of an install on MongoDB and Neo4j keeps them.
+  fresh PIPESHUB_STORES=classic >/dev/null
+  reuse bash ./install.sh --reconfigure >/dev/null && pass "--reconfigure of an install on MongoDB and Neo4j goes on" \
+    || fail "--reconfigure of an install on MongoDB and Neo4j goes on"
+  check_exact "--reconfigure keeps an install's MongoDB and Neo4j" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" ""
+
+  out="$(fresh PIPESHUB_STORES=mongo)" && fail "an unknown PIPESHUB_STORES stops the run" || pass "an unknown PIPESHUB_STORES stops the run"
+
+  # No checkout: what the one-line installer leaves here is enough.
+  rm -rf "$root/backend" "$root/Dockerfile" "$work/postgres"
+  release >/dev/null
+  check_exact "an install with no checkout takes PostgreSQL from the release's images" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" "PIPESHUB_COMPOSE_OVERRIDES=${pg_files}"
+  # A folder filled before the store overrides were downloaded with a release.
+  rm "$work/docker-compose.postgres-graph.yml"
+  release >/dev/null
+  check_exact "a folder without the store overrides keeps MongoDB and Neo4j" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" ""
+  out="$(release PIPESHUB_STORES=postgres)" && fail "PIPESHUB_STORES=postgres there stops the run" \
+    || check "PIPESHUB_STORES=postgres there stops the run" "$out" "docker-compose.postgres-docstore.yml and docker-compose.postgres-graph.yml beside install.sh"
+)
+
+echo "== In-tree installer: the PostgreSQL images of a prebuilt start =="
+(
+  for _fn in ensure_pg_images runs_migration_job pg_docstore_override pg_only_override app_service_config; do eval "$(extract_fn "$_fn" "$INNER_INSTALLER")"; done
+  # one-line functions, which extract_fn does not end at
+  eval "$(grep -E '^(runs_migration_job|pg_docstore_override|pg_only_override)\(\) \{.*\}$' "$INNER_INSTALLER")"
+  SCRIPT_DIR="$TMP_ROOT/pg-images"; mkdir -p "$SCRIPT_DIR/postgres"; ENV_FILE="$SCRIPT_DIR/.env"; PROJECT_NAME=p; COMPOSE_FILES=(-f c.yml); _PROGRESS=()
+  info() { :; }; refuse_missing_app_image() { echo "refused $2 $1"; exit 1; }
+  env() { "$@"; } # app_service_config runs docker through env, which would pass the function below by
+  docker() {
+    case "$*" in
+      *" config") printf '%s\n' "services:" "  pipeshub-ai:" "    image: app:2" "  pipeshub-migrate:" "    image: migrate:2" "  postgres:" "    image: pg:18-9" ;;
+      "image inspect "*) [[ " ${PRESENT:-} " == *" $3 "* ]] ;;
+      *" pull "*) echo "pull ${!#}"; [[ -z "${PULL_FAILS:-}" ]] ;;
+    esac
+  }
+  COMPOSE_PROFILES=graph-neo4j,sandbox PIPESHUB_COMPOSE_OVERRIDES="" _KEEP_VERSION=false
+  check_exact "an install on MongoDB needs none of them" "$(ensure_pg_images)" ""
+  PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml
+  check_exact "both here: nothing is pulled" "$(PRESENT="migrate:2 pg:18-9" ensure_pg_images)" ""
+  check_exact "one that is absent is pulled before the start" "$(PRESENT="pg:18-9" ensure_pg_images)" "pull pipeshub-migrate"
+  : >"$SCRIPT_DIR/postgres/Dockerfile"
+  check_exact "a migration image that cannot be pulled stops the run, checkout or not: its schema would be the checkout's" \
+    "$(PULL_FAILS=1 PRESENT="pg:18-9" ensure_pg_images)" $'pull pipeshub-migrate\nrefused pipeshub-migrate migrate:2'
+  check_exact "a checkout builds a PostgreSQL revision that is not published" "$(PULL_FAILS=1 PRESENT="migrate:2" ensure_pg_images)" ""
+  rm "$SCRIPT_DIR/postgres/Dockerfile"
+  # A plain restart keeps the installed version, which a rolling tag may have moved past.
+  _KEEP_VERSION=true; die() { echo "died: $1"; exit 1; }; migrate_image() { echo migrate:2; }
+  check "a restart does not fetch a rolling tag's migration image" "$(IMAGE_TAG=slim PRESENT="pg:18-9" ensure_pg_images)" "may give a newer release. Nothing was started."
+  check_exact "it fetches a named release's" "$(IMAGE_TAG=2.0.0 PRESENT="pg:18-9" ensure_pg_images)" "pull pipeshub-migrate"
+  check_exact "and says so, for its signature to be checked" "$(IMAGE_TAG=2.0.0 PRESENT="pg:18-9"; ensure_pg_images >/dev/null; echo "$_PG_PULLED")" "true"
+  check_exact "which nothing else needs" "$(IMAGE_TAG=slim PRESENT="migrate:2 pg:18-9"; ensure_pg_images; echo "$_PG_PULLED")" "false"
+  _KEEP_VERSION=false
+  check_exact "with no checkout to build it from, that stops the run too" "$(PULL_FAILS=1 PRESENT="migrate:2" ensure_pg_images)" $'pull postgres\nrefused postgres pg:18-9'
 )
 
 # A data volume whose password .env does not have (a second directory, a lost .env): a new password would not open it and
@@ -2182,6 +2653,26 @@ check "the sudo re-exec keeps an exported monitoring password" "$_kept" "PG_MONI
   (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/new/app PATH="$work/bin:$PATH" \
     DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1)
   check_exact "the same repository given again changes nothing more" "$(grep -c 'Image repository:' "$work/out.txt")" "0"
+  # The migration image's repository is taken the same way, over none saved, over a pinned old one, and on a plain run.
+  migrate_env=("IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+    "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj")
+  ask_migrate() { (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_MIGRATE_IMAGE="$1" PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --print-env-only "${@:2}" </dev/null >"$work/out.txt" 2>&1); }
+  for how in --upgrade --yes; do
+    printf '%s\n' "${migrate_env[@]}" >"$work/.env"
+    ask_migrate registry.internal:5000/new/migrate "$how"; rc=$?
+    check_exact "$how with a newly given PIPESHUB_MIGRATE_IMAGE exits 0" "$rc" "0"
+    check_exact "it is saved ($how)" "$(grep '^PIPESHUB_MIGRATE_IMAGE=' "$work/.env")" "PIPESHUB_MIGRATE_IMAGE=registry.internal:5000/new/migrate"
+    printf '%s\n' "${migrate_env[@]}" "PIPESHUB_MIGRATE_IMAGE=registry.internal:5000/old/migrate" \
+      "PIPESHUB_MIGRATE_PINNED=registry.internal:5000/old/migrate@sha256:$(printf 'a%.0s' {1..64})" >"$work/.env"
+    ask_migrate registry.internal:5000/new/migrate "$how"
+    check_exact "it replaces the saved one and its pin ($how)" "$(grep '^PIPESHUB_MIGRATE_' "$work/.env" | sort)" \
+      $'PIPESHUB_MIGRATE_IMAGE=registry.internal:5000/new/migrate\nPIPESHUB_MIGRATE_PINNED='
+    ask_migrate registry.internal:5000/new/migrate "$how"
+    check_exact "given again it changes nothing more ($how)" "$(grep -c 'Migration image repository:' "$work/out.txt")" "0"
+    ask_migrate "" "$how"
+    check_exact "and a run that names none keeps it ($how)" "$(grep '^PIPESHUB_MIGRATE_IMAGE=' "$work/.env")" "PIPESHUB_MIGRATE_IMAGE=registry.internal:5000/new/migrate"
+  done
   # An engine-only command restarts the app and exits before the save: a new repository there is refused, not run unsaved.
   printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
     "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" \
@@ -2460,7 +2951,7 @@ check "refresh target honours the pinned tag" "$inner" '_APP_IMAGE="${APP_IMAGE_
 check "app image repository defaults to pipeshubai/pipeshub-ai" "$inner" 'DEFAULT_APP_IMAGE_REPO="pipeshubai/pipeshub-ai"'
 check "and PIPESHUB_IMAGE replaces the default" "$inner" 'APP_IMAGE_REPO="${PIPESHUB_IMAGE:-$DEFAULT_APP_IMAGE_REPO}"'
 check "compose app image follows PIPESHUB_IMAGE" "$(cat "$REPO_ROOT/deployment/docker-compose/docker-compose.yml")" 'image: ${PIPESHUB_APP_PINNED:-${PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai}:${IMAGE_TAG:-latest}}'
-check "extra compose files are read from PIPESHUB_COMPOSE_OVERRIDES" "$inner" 'read -r -a _compose_overrides <<< "$PIPESHUB_COMPOSE_OVERRIDES"'
+check "extra compose files are read from PIPESHUB_COMPOSE_OVERRIDES" "$inner" 'read -r -a overrides <<< "$PIPESHUB_COMPOSE_OVERRIDES"'
 check "image and overrides are saved in .env" "$inner" 'printf '"'"'PIPESHUB_COMPOSE_OVERRIDES=%s\n'"'"' "$PIPESHUB_COMPOSE_OVERRIDES" >> "$_ENV_STAGE"'
 check "later runs read the saved image" "$inner" 'PIPESHUB_IMAGE="${PIPESHUB_IMAGE:-$(_unquote "$(_saved_env_val PIPESHUB_IMAGE)")}"'
 check "an extra env file may not repeat an installer key" "$inner" 'which the installer already writes'
@@ -2727,7 +3218,8 @@ check "CA compose file is included while it exists" "$inner" 'COMPOSE_FILES+=(-f
 forced="$(grep -c -- 'up -d --force-recreate --no-deps pipeshub-ai; then' <<<"$inner")"
 [[ "$forced" == 1 && "$inner" != *_CA_CHANGED* ]] && pass "only rotated signing secrets force a recreate" \
   || fail "only rotated signing secrets force a recreate (${forced})"
-check "bundle is built after the signature check, before the prebuilt start" "$inner" $'require true >/dev/null || exit 1\n  fi\n  # After the signature check, so the bundle is never cut from an image that failed it.\n  ensure_ca_bundle "${PIPESHUB_APP_PINNED:-$_APP_IMAGE}"\n  # After the images are verified'
+check "a start that keeps its images checks the app's signature under require" "$inner" 'pin_release_image app "$_app_pin_before" require true >/dev/null || exit 1'
+check "bundle is built after the signature check, before the prebuilt start" "$inner" $'require true >/dev/null || exit 1\n    if runs_migration_job && { $_PG_PULLED || [[ "$_verify_mode" == require ]]; }; then\n      _migrate_pin="$(check_pg_images "$_verify_mode" true)" || exit 1\n      _REQUESTED_SOURCE_VARS+=("PIPESHUB_MIGRATE_PINNED=$_migrate_pin")\n      export_requested_image_source\n    fi\n  fi\n  # After the signature check, so the bundle is never cut from an image that failed it.\n  ensure_ca_bundle "${PIPESHUB_APP_PINNED:-$_APP_IMAGE}"\n  # After the images are verified'
 (
   # The installer's own call, run with and without a pin.
   call="$TMP_ROOT/ca-bundle-call.sh"
@@ -2742,7 +3234,7 @@ check "bundle is built after the signature check, before the prebuilt start" "$i
   check_exact "and from the tag when the image has no digest" "$(PIPESHUB_APP_PINNED=""; . "$call")" "registry.example/app:slim"
 )
 check "a local build builds the image and the bundle before anything starts" "$inner" $'if [[ "$SANDBOX_PLAN" == "migrate" || -f "$CA_COMPOSE_FILE" ]]; then\n    docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" build pipeshub-ai \\\n      || die "Fix the build error above and re-run install.sh."\n    ensure_ca_bundle "$_APP_IMAGE"\n  fi'
-check "--remove-ca-certs drops only the override before the restart" "$inner" $'elif $FLAG_REMOVE_CA_CERTS; then\n  # The running app still has the certificates mounted; they are deleted once\n  # it has been recreated without the override (remove_ca_files).\n  rm -f "$CA_COMPOSE_FILE"\n  success'
+check "--remove-ca-certs drops only the override before the restart" "$inner" $'elif $FLAG_REMOVE_CA_CERTS; then\n    # The running app still has the certificates mounted; they are deleted once\n    # it has been recreated without the override (remove_ca_files).\n    rm -f "$CA_COMPOSE_FILE"\n    success'
 check "the mounted certificates go once the app is back without them" "$inner" $'fi\nif $FLAG_REMOVE_CA_CERTS; then\n  remove_ca_files\nfi\nrecord_qdrant_storage_version\n\n# ==============================================================================\n# 16. HEALTH WAIT'
 check "--print-env-only says the bundle command comes before up" "$inner" 'Run the CA bundle command before'
 check "--print-env-only builds the bundle only from an image on this host" "$inner" $'if docker image inspect "$_ca_image" >/dev/null 2>&1; then\n      ensure_ca_bundle "$_ca_image"'
@@ -3903,6 +4395,7 @@ echo "== A project without a mongodb service leaves an old MongoDB volume alone;
     check_exact "$fn: with one, the volume is opened" "$(SERVICES="mongodb pipeshub-ai" run "$fn")" "probe mongo:test"
     check_exact "$fn: a Compose error is not silent" "$(BROKEN=1 run "$fn")" "x Could not resolve the MongoDB image from c.yml."
   done
+  with_store_watch() { "$@"; }   # the watch beside a start has its own tests (installer_day2_test.sh)
   check_exact "the hardened check of a reused .env passes too" "$(SERVICES="postgres pipeshub-ai" run mongo_root_user_state)" "$(printf 'none\nreturned')"
 )
 
@@ -4183,7 +4676,15 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
           ${KEEP_BASELINE:-false} || rm -f "$BASELINE"
           (walk) 2>&1; }
 
+  # mark_started is where .env gets PIPESHUB_DATA_2X, which rollback.sh reads.
+  MARKED="$TMP_ROOT/qdrant.marked"; mark_started() { : >"$MARKED"; }
+  out="$(FAIL_STEP=1.16.3; run "" "")"
+  check_exact "a walk that fails at its first step has marked the data" "$([[ -e "$MARKED" ]] && echo marked)" marked
+  rm -f "$MARKED"; out="$(NO_QDRANT=1; run "" "")" || true
+  check_exact "one that ends before it converts anything has not" "$([[ -e "$MARKED" ]] && echo marked)" ""
+
   out="$(run "" "")"
+  check "a volume from 1.x: says first that there is no way back without a backup" "$out" "cannot go back to 1.x without a backup"
   check_exact "an unrecorded volume walks from 1.15.5 through every minor" "$(tr '\n' ' ' <"$OPENED")" "1.15.5 1.16.3 1.17.1 1.18.3 1.19.2 1.20.2 "
   check_exact "and records the pinned release" "$(cat "$RECORD") $(cat "$ENV_FILE")" "1.20.2 QDRANT_STORAGE_VERSION=1.20.2"
 
@@ -4204,6 +4705,7 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   check_exact "missing images that can be pulled do not stop the walk" "$(tr '\n' ' ' <"$OPENED")" "1.17.1 1.18.3 1.19.2 1.20.2 "
 
   out="$(run 1.17.1 1.15.5)"
+  check_exact "one that 2.0 or later wrote: says nothing of it" "$(grep -c 'cannot go back to 1.x' <<<"$out")" 0
   check_exact "a rerun resumes from the volume's record, not .env" "$(tr '\n' ' ' <"$OPENED")" "1.17.1 1.18.3 1.19.2 1.20.2 "
 
   out="$(run "" 1.20.2)"
@@ -5752,6 +6254,9 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   # holding its model in memory.
   check "moving off the bundled server removes it before the start" "$(cat "$work/rm.log" 2>/dev/null)" \
     "--profile local-ai rm -f -s local-llm"
+  # --profile replaces COMPOSE_PROFILES: without the saved ones the app's stores are missing and Compose refuses the file.
+  check "with the saved profiles, which Compose needs to read the project" "$(cat "$work/rm.log" 2>/dev/null)" \
+    "--profile graph-neo4j "
   # A re-run of a bundled install whose .env names the other pinned model (no memory limit: its floor is more than the
   # default): that file reaches the download and Compose.
   : >"$work/up.log"; : >"$work/rm.log"
@@ -5802,6 +6307,23 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   (cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --yes </dev/null >/dev/null 2>&1)
   [[ ! -s "$work/rm.log" ]] && pass "a cloud install that never ran the bundled server removes nothing" \
     || fail "a cloud install that never ran the bundled server removes nothing"
+)
+
+# Free disk: a path this machine cannot see is unknown, never 0 GB.
+(
+  for fn in free_disk_kb docker_is_local; do eval "$(extract_fn "$fn" "$INNER_INSTALLER")"; done
+  docker() { echo "$D_ENDPOINT"; }
+  for D_ENDPOINT in unix:///var/run/docker.sock ""; do
+    docker_is_local && pass "Docker at '$D_ENDPOINT' is here" || fail "Docker at '$D_ENDPOINT' is here"
+  done
+  for D_ENDPOINT in ssh://server tcp://10.0.0.5:2376; do
+    docker_is_local && fail "Docker at $D_ENDPOINT is elsewhere" || pass "Docker at $D_ENDPOINT is elsewhere"
+  done
+  check_exact "a path df cannot read has no figure" "$(free_disk_kb /nonexistent/docker)" ""
+  kb="$(free_disk_kb "$TMP_ROOT")"
+  [[ "$kb" =~ ^[0-9]+$ ]] && pass "a path on this machine has one" || fail "a path on this machine has one (got: $kb)"
+  df() { printf 'Filesystem 1024-blocks Used Available Capacity Mounted\n/dev/x 100 100 0 100%% /\n'; }
+  check_exact "a full disk is 0, not unknown" "$(free_disk_kb /)" "0"
 )
 
 # The model directory and key file a launch used are saved, so a later run without them in the shell uses the same

@@ -6454,6 +6454,10 @@ class ZendeskDataSource:
         self,
         locale: Optional[str] = None,
         creator_id: Optional[int] = None,
+        page: Optional[int] = None,
+        per_page: Optional[int] = None,
+        page_size: Optional[int] = None,
+        page_after: Optional[str] = None,
         headers: Optional[Dict[str, Any]] = None
     ) -> ZendeskResponse:
         """List all ticket fields
@@ -6461,6 +6465,10 @@ class ZendeskDataSource:
         Args:
             locale (Optional[str], optional): Locale for field names
             creator_id (Optional[int], optional): Filter by creator ID
+            page (Optional[int], optional): Page number for offset pagination
+            per_page (Optional[int], optional): Number of results per page (max 100)
+            page_size (Optional[int], optional): Page size for cursor pagination
+            page_after (Optional[str], optional): Cursor to resume cursor pagination from
 
         Returns:
             ZendeskResponse: Standardized response object
@@ -6475,6 +6483,14 @@ class ZendeskDataSource:
                 _params["locale"] = locale
             if creator_id is not None:
                 _params["creator_id"] = creator_id
+            if page is not None:
+                _params["page"] = page
+            if per_page is not None:
+                _params["per_page"] = per_page
+            if page_size is not None:
+                _params["page[size]"] = page_size
+            if page_after is not None:
+                _params["page[after]"] = page_after
 
             request = HTTPRequest(
                 method="GET",

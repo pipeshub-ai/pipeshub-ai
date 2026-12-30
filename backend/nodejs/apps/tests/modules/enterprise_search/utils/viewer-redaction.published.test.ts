@@ -15,6 +15,7 @@ import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation'
 import { FakeAIBackend } from '../controller/chat-test-harness'
+import { answersWithoutLabels } from '../helpers/unlabelled-store'
 
 /**
  * A record published to a person counts for the answers they asked for themselves, while the publication holds: their
@@ -48,7 +49,7 @@ const ownerOf = (m: ViewerMessage): string | undefined =>
 const cited = { citations: [cite('rec-1')], sourcesRead: FROM_1, sourcesGiven: NONE }
 
 describe('an answer made from a record published to its asker', () => {
-  beforeEach(() => setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]) } as never))
+  beforeEach(() => setConversationRepository({ listLabelledAnswers: answersWithoutLabels, listRedactedRecordIds: sinon.stub().resolves([]) } as never))
   afterEach(() => {
     setConversationRepository()
     registerUpstreams({})

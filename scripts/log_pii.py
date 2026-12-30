@@ -46,6 +46,7 @@ from log_emoji import LOG_METHODS
 CODE = "LOG-PII"
 CODE_OK = "LOG-PII-OK"
 HELPERS = frozenset({"log_event", "log_failure"})
+SKIPPED = frozenset({"log_skipped_part", "log_skipped_failure"})  # (logger, exc, message, *args) and (logger, event, exc, **fields)
 LOGGER_WORDS = frozenset({"log", "logger", "logging"})  # self._log, state_logger, auditLogger; not catalogService
 GATED = frozenset({"email", "person-name", "user-object"})
 # `{ user }`, `{ ...user }` and `req.user` are the usual Node dump shapes; in Python bare `user` is mostly a DB login or an id.
@@ -263,15 +264,17 @@ def _match(leaf: ast.expr) -> tuple[str, str | None] | None:
 def is_log_call(node: ast.Call) -> str | None:
     """The level name of a log call, or None."""
     f = node.func
-    if isinstance(f, ast.Name) and f.id in HELPERS:
+    if isinstance(f, ast.Name) and f.id in HELPERS | SKIPPED:
         return f.id
+    if isinstance(f, ast.Attribute) and f.attr in HELPERS | SKIPPED:  # error_class.log_failure(...)
+        return f.attr
     if isinstance(f, ast.Attribute) and f.attr in LOG_METHODS and LOGGER_WORDS & set(words(re.sub(r"\W+", "_", ast.unparse(f.value)))):
         return f.attr
     return None
 
 
 def _args(node: ast.Call, level: str) -> Iterator[ast.expr]:
-    if level in HELPERS:  # log_event(logger, "event", **fields): the fields are the payload
+    if level in HELPERS or level == "log_skipped_failure":  # log_event(logger, "event", **fields): the fields are the payload
         for k in node.keywords:
             if k.arg is None:  # **{"email": ...}: its keys and values are fields
                 yield k.value

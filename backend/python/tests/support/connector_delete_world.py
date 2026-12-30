@@ -33,7 +33,7 @@ from app.services.messaging.kafka.handlers.entity import _superseded_by_a_newer_
 from app.services.notification.notification_service import NotificationService
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
     import pytest
 
@@ -114,10 +114,11 @@ class World:
 
     # -- what people and the service do -----------------------------------------------------------------------------------
 
-    async def ask(self) -> bool | None:
+    async def ask(self, recheck: Callable[[], Awaitable[None]] | None = None) -> bool | None:
         with for_org(ORG, job="test"):
             return await connector_delete_request.request_connector_delete(
                 self.graph, self.broker, ORG, CONNECTOR, dict(self.app or {}), config_service=self.settings, actor=USER, logger=logger,
+                recheck=recheck,
             )
 
     async def delete(self) -> None:
@@ -264,9 +265,14 @@ class Graph:
         self._read()
         return [SimpleNamespace(id=r) for r in sorted(self.w.records) if after_key is None or r > after_key]
 
-    async def get_existing_keys(self, _collection: str, keys: list[str], **_: Any) -> set[str]:  # noqa: ANN401
+    async def get_documents_paginated(self, collection: str, *, after_key: str = "", **_: Any) -> list[dict[str, Any]]:  # noqa: ANN401
         self._read()
-        return self.w.records & set(keys)
+        return [{"_key": g} for g in sorted(self.w.groups) if g > after_key] if collection == CollectionNames.RECORD_GROUPS.value else []
+
+    async def get_existing_keys(self, collection: str, keys: list[str], **_: Any) -> set[str]:  # noqa: ANN401
+        self._read()
+        held = {CollectionNames.RECORD_GROUPS.value: self.w.groups, CollectionNames.APPS.value: {CONNECTOR} if self.w.app else set()}
+        return set(held.get(collection, self.w.records)) & set(keys)
 
     async def update_node(self, key: str, collection: str, updates: dict[str, Any], **_: Any) -> bool:  # noqa: ANN401
         self._read()

@@ -45,7 +45,7 @@ from app.sources.client.notion.notion import NotionRESTClientViaOAuth
 from app.utils.logger import log_record_fields
 from app.utils.public_http import PublicFetchResponse
 from tests.support.data_store import runs_in_its_transaction
-from tests.support.log_capture import logged_line, warnings_of
+from tests.support.log_capture import assert_not_logged, logged_line, warnings_of
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -946,7 +946,7 @@ class TestNotionReindexKnowsTheBots:
         connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
         seen: list[set] = []
 
-        async def fetch(_record: object) -> None:
+        async def fetch(_record: object, *_: object) -> None:
             seen.append(set(connector._bot_user_ids))  # what the page's authorship would be judged by
 
         connector._check_and_fetch_updated_record = AsyncMock(side_effect=fetch)
@@ -1064,6 +1064,40 @@ class TestNotionSyncUsersWorkspace:
         connector._add_users_to_workspace_permissions.assert_awaited_once_with(
             ["alice@example.com"]
         )
+
+    @pytest.mark.asyncio
+    async def test_sync_users_logs_ids_and_no_workspace_or_member_name(self, caplog: pytest.LogCaptureFixture) -> None:
+        connector = _make_connector()
+        connector.logger = logging.getLogger("test.notion.sync_users_names")
+        caplog.set_level(logging.DEBUG, logger=connector.logger.name)
+        tx_store = connector.data_store_provider.transaction.return_value.__aenter__.return_value
+        tx_store.get_record_group_by_external_id = AsyncMock(return_value=None)
+        connector._add_users_to_workspace_permissions = AsyncMock()
+        no_email = {"id": "person-2", "type": "person", "name": "Omar Haddad", "person": {}}
+        mock_ds = MagicMock()
+        mock_ds.list_users = AsyncMock(return_value=_make_api_response(success=True, data={
+            "results": [
+                {"id": "person-1", "type": "person", "name": "Alice", "person": {"email": "alice@example.com"}},
+                no_email,
+                {"id": "partial-1", "name": "Priya Nair"},
+                {"id": "bot-1", "type": "bot",
+                 "bot": {"workspace_id": "ws-1", "workspace_name": "Dana Reyes's Notion"}},
+            ],
+            "has_more": False,
+            "next_cursor": None,
+        }))
+        mock_ds.retrieve_user = AsyncMock(return_value=_make_api_response(success=True, data=no_email))
+        connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
+
+        await connector._sync_users()
+
+        assert_not_logged(caplog.records, "Dana", "Reyes", "Omar", "Haddad", "Priya", "Nair")
+        logged_line(caplog.records, logging.INFO, "Extracted workspace info", "ws-1")
+        logged_line(caplog.records, logging.INFO, "Created workspace record group", "ws-1")
+        logged_line(caplog.records, logging.WARNING, "no email address", "person-2")
+        logged_line(caplog.records, logging.DEBUG, "Skipping user", "partial-1")
+        group = connector.data_entities_processor.on_new_record_groups.await_args.args[0][0][0]
+        assert group.name == "Dana Reyes's Notion"
 
     @pytest.mark.asyncio
     async def test_sync_users_grants_workspace_perms_after_bot_page(self):
@@ -6927,7 +6961,7 @@ class TestReindexSuppressesGoneRecords:
         same = _make_webpage_record(external_record_id="same")
         updated = _make_webpage_record(external_record_id="stale", external_revision_id="new")
 
-        async def check(record):
+        async def check(record, *_):
             if record.external_record_id == "gone":
                 return RECORD_GONE
             if record.external_record_id == "stale":

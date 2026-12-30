@@ -18,6 +18,7 @@ so a new admin route cannot skip this suite.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import uuid
@@ -39,6 +40,7 @@ from helper.admin_route_table import (
     SWITCHED_OFF,
     TOOL_RULES_HANDLERS,
     AdminRoute,
+    member_refusal,
     served,
 )
 from helper.feature_flags import feature_flag
@@ -53,6 +55,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.permissions]
 
 ALL_ROUTES = NODE_ADMIN_ROUTES + PYTHON_ADMIN_ROUTES
 ADMIN_CALLABLE = [r for r in ALL_ROUTES if r.admin is not None]
+GRAPH_DB = os.getenv("TEST_GRAPH_DB_TYPE", "neo4j").lower()
 
 # Enough of a body to read an error message; an admin read of a stream route
 # never reads past the headers.
@@ -133,9 +136,13 @@ def _admin_request(route: AdminRoute) -> tuple[str, Any]:
 
 
 @pytest.fixture(scope="module", autouse=True)
-def api_actions_on(pipeshub_client: PipeshubClient) -> Iterator[None]:
-    """API actions are off by default, and while off their routes answer before the admin check."""
-    with feature_flag(pipeshub_client, "ENABLE_API_TOOLSETS", True):
+def features_on(pipeshub_client: PipeshubClient) -> Iterator[None]:
+    """API actions and custom sources are off by default, and while off routes of theirs answer before the admin check.
+    On ArangoDB custom sources cannot be turned on."""
+    custom_sources = (
+        contextlib.nullcontext() if GRAPH_DB == "arango" else feature_flag(pipeshub_client, "ENABLE_CUSTOM_SOURCES", True)
+    )
+    with feature_flag(pipeshub_client, "ENABLE_API_TOOLSETS", True), custom_sources:
         yield
 
 
@@ -158,9 +165,10 @@ class TestMembersAreRefused:
         )
         _skip_if_feature_is_off(route, status, text)
         _skip_if_switched_off(route, status, text)
-        assert status == route.refusal_status and route.refusal_words.lower() in text.lower(), (
+        refusal_status, refusal_words = member_refusal(route, GRAPH_DB)
+        assert status == refusal_status and refusal_words.lower() in text.lower(), (
             f"A member calling {route.id} got HTTP {status}, not the admin refusal "
-            f"({route.refusal_status} mentioning {route.refusal_words!r}). "
+            f"({refusal_status} mentioning {refusal_words!r}). "
             + _error_excerpt(status, text)
         )
 
