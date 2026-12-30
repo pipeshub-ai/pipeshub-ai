@@ -39,6 +39,7 @@ from app.modules.agents.privacy.ledger import note_named
 from app.modules.agents.qna.chat_state import (
     ChatState,
     remember_record_ids,
+    remember_shown_nodes,
 )
 from app.modules.retrieval.selection_scope import resolve_user_key
 from app.utils.record_access import knowledge_user_id_of
@@ -397,8 +398,10 @@ class KnowledgeHub:
                 self.state, fetchable, names={item.id: item.name for item in response.items or []},
             )
             # Containers are named too: record groups, collections, apps.
-            shown = [*(i.id for i in response.items or []), *(p.id for p in places if p.id not in own_apps)]
-            note_named(self.state, nodes=[i for i in dict.fromkeys(shown) if i and i not in {*fetchable, *placeholders}])
+            shown = {i.id: i.name for i in (*(p for p in places if p.id not in own_apps), *(response.items or []))}
+            containers = {i: name for i, name in shown.items() if i and i not in {*fetchable, *placeholders}}
+            note_named(self.state, nodes=list(containers))
+            remember_shown_nodes(self.state, containers)
             return _format_browse_response(response)
 
         except Exception as e:
