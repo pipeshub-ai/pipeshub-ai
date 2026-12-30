@@ -16,12 +16,27 @@ import hashlib
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
+from app.connectors.core.base.data_processor.record_people import MAX_LINKED_PEOPLE
 from app.models.entities import MessageRecord, RecordType
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Sequence
 
     from app.models.entities import Record
+
+
+def joins_burst(writers: set[str], msg: dict[str, Any]) -> bool:
+    """Whether ``msg`` may join the burst whose writers are ``writers``, noting its writer when it does.
+
+    A record links at most ``MAX_LINKED_PEOPLE`` people: a burst with more writers would leave some with no author edge,
+    and nothing stored would tell that record from one whose writers are all linked. A new writer past that starts a
+    new burst instead."""
+    uid = msg.get("user")
+    if uid and uid not in writers:
+        if len(writers) >= MAX_LINKED_PEOPLE:
+            return False
+        writers.add(uid)
+    return True
 
 
 def channel_burst_id(channel_id: str, first_ts: str) -> str:
