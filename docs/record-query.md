@@ -162,9 +162,17 @@ they read a ticket, so a condition on one of them that names no record type coun
 pull requests too (before, a pull request was unknown for `labels` and a miss for
 the other two). `status`, `priority`, `item_type`, `due`, `points` and
 `resolution_days` stay ticket fields: a pull request's state is `state_category`.
-The record index document holds none of the three for a pull request (documents
-projected before held none, and an index-served filter would read that as no
-value), so they are answered from the graph.
+The record index document holds none of the three for a pull request, from the
+projection or the backfill (documents projected before held none, and an
+index-served filter would read that as no value), so they are answered from the
+graph.
+
+A pull request without a value it may hold is unknown, never empty: a milestone
+on a connector that stores none (GitLab merge requests), labels on a node written
+before they were stored, and a resolved date on a closed pull request with neither
+date, or on one whose state category is not known. A `missing` condition on these
+is unknown too, and a grouping puts them under `unknown (<field> not stored)`, not
+under `(no <field>)`. An open pull request has no resolved date.
 
 **Fields we do not keep for a type.** For these four fields and the state category,
 `carried_fields.py` says of every record type whether its records can hold a
@@ -381,8 +389,10 @@ limit:      rows per page (default 20, max 50); cursor
 ```
 
 **`missing`** (`{"field": name, "missing": true}`) holds when a record
-carries no value for the field: no property, or an empty list. It is never
-unknown, and it is decided by the engine, never pushed into the scan.
+carries no value for the field: no property, or an empty list. It is decided by
+the engine, never pushed into the scan. It is unknown only for a pull request
+whose value may not be written ("Pull requests" above); unknown never says the
+field has a value.
 
 **Ids, not names.** `container`, `parent`, `inside`, `linked_to` and
 `attached_to` take ids. A name, a key or a link would match nothing, and its
