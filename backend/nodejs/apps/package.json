@@ -122,7 +122,7 @@
     "mongodb": "^7.9.0",
     "mongoose": "^9.13.6",
     "multer": "^2.5.0",
-    "nodemailer": "^10.2.1",
+    "nodemailer": "^11.4.1",
     "passport": "^0.7.0",
     "pg": "^8.23.1",
     "prom-client": "^15.1.3",
