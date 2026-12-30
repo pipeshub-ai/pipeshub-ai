@@ -24,6 +24,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, TypedDict
 
 from app.modules.attributes.canonical import Case, keyword_set
+from app.modules.attributes.claims import UNREADABLE_NEEDLE
 from app.modules.attributes.definition import ClaimMethod
 from app.modules.retrieval.record_fields import CHAT_FIELDS, CHAT_TYPES, field, role_edges
 from app.modules.retrieval.record_query.model import (
@@ -216,11 +217,12 @@ def _hold_to_turn(out: dict[str, Any], window: Mapping[str, int] | None) -> None
 
 def _value_needles(values: list[str]) -> list[str]:
     """The values as a claim map's text holds them, lower case; empty (prune by the key alone) when one of them may be
-    stored escaped or in another normal form: non-ASCII text, a quote or a backslash."""
+    stored escaped or in another normal form: non-ASCII text, a quote or a backslash. A record holding an unreadable
+    marker is kept too: its value is unknown, never a known miss."""
     needles = [v.strip().lower() for v in values]
     if any(not n or not n.isascii() or not n.isprintable() or '"' in n or "\\" in n for n in needles):
         return []
-    return sorted(set(needles))
+    return sorted({*needles, UNREADABLE_NEEDLE})
 
 
 def _push_attribute(

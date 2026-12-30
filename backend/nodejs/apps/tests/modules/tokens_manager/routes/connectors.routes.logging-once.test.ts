@@ -177,6 +177,17 @@ describe('Connector routes: a request is logged once, with its connector', funct
     expect(mine().filter((r) => CONTROLLER_LOGGERS.has(r.service))).to.deep.equal([])
   })
 
+  it('a connector-service 500 on a progress read is a 502 with one WARN middleware line, and no ERROR', async () => {
+    backend.on('GET', '/api/v1/progress', { status: 500, body: { detail: 'Internal error' } })
+
+    const status = await send('GET', `/api/v1/connectors/${CONNECTOR}/progress`)
+
+    expect(status).to.equal(502)
+    const failure = byMessage('http.request.error')
+    expect(failure.map((r) => [level(r), r.error_class, r.connector_id])).to.deep.equal([['warn', 'upstream_5xx', CONNECTOR]])
+    expect(mine().filter((r) => level(r) === 'error')).to.deep.equal([])
+  })
+
   // A save also writes its settings audit line, on the `audit` logger.
   for (const [name, method, path, backendMethod, backendPath, body, auditEvent] of [
     ['a read', 'GET', '/active', 'GET', '/api/v1/connectors/active', undefined, null],
@@ -289,6 +300,7 @@ describe('Connector routes: a request is logged once, with its connector', funct
     ['GET', `/api/v1/connectors/${CONNECTOR}/filters/labels/options`, undefined],
     ['POST', `/api/v1/connectors/${CONNECTOR}/toggle`, { type: 'agent' }],
     ['GET', `/api/v1/connectors/${CONNECTOR}/stats`, undefined],
+    ['GET', `/api/v1/connectors/${CONNECTOR}/progress`, undefined],
     ['GET', '/api/v1/connectors/record/rec-1/content', undefined],
     ['GET', '/api/v1/connectors/navigate?nodeId=n-1&nodeType=record', undefined],
     ['GET', '/api/v1/connectors/record/lookup?identifiers=abc', undefined],

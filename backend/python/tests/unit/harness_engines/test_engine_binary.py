@@ -13,14 +13,18 @@ from typing import TYPE_CHECKING
 import pytest
 
 from harness_core.access.types import AccessRouteRef, ModelApi
+from harness_core.engines.binary import verify_binary
 from harness_core.engines.errors import EngineBinaryMismatch
 from harness_core.engines.events import turn_id_for
+from harness_core.engines.registry import AllowlistEngineRegistry
 from harness_core.engines.types import (
     EngineMode,
     EngineProfile,
     EngineTask,
+    EngineVersion,
     GatewayEndpoints,
 )
+from harness_core.logs import HarnessLog
 from harness_core.sandbox import LeaseRef, MountSpec, RuntimeMode, SandboxSpec
 from harness_core.testing.clock import ManualClock
 from harness_core.testing.engines.binary import sha256sum_program
@@ -37,7 +41,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from harness_core.engines.ports import EngineAdapter
-    from harness_core.engines.types import EngineLaunch, EngineVersion
+    from harness_core.engines.types import EngineLaunch
     from harness_core.testing.sandbox.fake import (
         FakeProcessContext,
         FakeProgram,
@@ -233,3 +237,36 @@ async def test_eh2_17_a_binary_not_vouched_for_is_hashed_in_the_sandbox(engine: 
     with pytest.raises(EngineBinaryMismatch):
         await engine.adapter().open(sandbox, launch, None)
     assert _hashes(sandbox) == [("sha256sum", launch.argv[0])]
+
+
+def test_a_binary_of_another_listed_architecture_is_the_engine_and_any_other_is_not() -> None:
+    """ARM64: a run's pin names the version by its x86_64 digest; the registry adds the reviewed digests of the other
+    architectures, and only those pass the check of the bytes."""
+    arm = "sha256:" + "a" * 64
+    listed = EngineVersion("opencode", "1.0.0", "sha256:" + "b" * 64, frozenset({arm}))
+    wire = EngineVersion("opencode", "1.0.0", listed.binary_digest)
+    registry = AllowlistEngineRegistry((), (listed,))
+    assert wire == listed and hash(wire) == hash(listed)
+    assert wire.accepted_digests == {wire.binary_digest}
+    assert registry.pinned(wire).accepted_digests == {arm, listed.binary_digest}
+    # A pin that names the version by another digest, the arm64 one included, gains nothing.
+    for digest in (arm, "sha256:" + "c" * 64):
+        other = EngineVersion("opencode", "1.0.0", digest)
+        assert registry.pinned(other).accepted_digests == {digest}
+    with pytest.raises(ValueError, match="sha256"):
+        _ = EngineVersion("opencode", "1.0.0", listed.binary_digest, frozenset({"latest"}))
+
+
+@pytest.mark.parametrize("kind", ["opencode", "codex"])
+async def test_the_arm64_binary_opens_only_with_the_registrys_digests(kind: str) -> None:
+    """ARM64: the broker vouches for the arm64 binary of the release; a launch the registry did not complete refuses it."""
+    engine = BY_KIND[kind]
+    [arm] = engine.pin.platform_digests
+    launch = engine.launch()
+    sandbox = await _sandbox()
+    sandbox.install("sha256sum", sha256sum_program(lambda _path: arm))
+    log = HarnessLog(logging.getLogger(__name__))
+    await verify_binary(sandbox, launch.argv[0], launch.engine, log)
+    bare = EngineVersion(engine.pin.kind, engine.pin.version, engine.pin.binary_digest)
+    with pytest.raises(EngineBinaryMismatch):
+        await verify_binary(sandbox, launch.argv[0], bare, log)

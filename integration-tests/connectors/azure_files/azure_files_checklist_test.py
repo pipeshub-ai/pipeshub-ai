@@ -5,7 +5,7 @@ Azure Files connector – connector checklist integration tests
 =============================================================
 
 Each case creates its own short-lived shares (deleted afterwards) and its own
-connector, against the real storage account.
+connector, against the storage account the run uses (the simulator, or a real one: conftest.py).
 
   TC-SAS-EXPIRED      — a SAS that expires after the first sync: the next sync deletes
                         nothing, the owner is told the credentials were rejected, and
@@ -54,6 +54,12 @@ from pipeshub_client import PipeshubClient, PipeshubClientError  # type: ignore[
 from connectors.azure_files.azure_files_storage_helper import (  # type: ignore[import-not-found]
     AzureFilesStorageHelper,
 )
+from connectors.azure_files.conftest import (
+    connector_connection_string,
+    connector_endpoint_for,
+    connector_scope,
+    storage_connection_string,
+)
 from helper.clients.agents_client import AgentsClient
 from helper.graph_provider import GraphProviderProtocol
 from helper.graph_provider_utils import wait_until_graph_condition
@@ -74,7 +80,7 @@ def _share_name(tag: str) -> str:
 
 
 def _connection_parts() -> dict[str, str]:
-    raw = os.environ["AZURE_FILES_CONNECTION_STRING"]
+    raw = connector_connection_string() or ""
     return dict(part.split("=", 1) for part in raw.split(";") if "=" in part)
 
 
@@ -87,7 +93,7 @@ def _sas_connection_string(permission: str, expiry: datetime | None = None) -> s
         generate_account_sas,
     )
 
-    service = ShareServiceClient.from_connection_string(os.environ["AZURE_FILES_CONNECTION_STRING"])
+    service = ShareServiceClient.from_connection_string(storage_connection_string())
     token = generate_account_sas(
         service.account_name,
         service.credential.account_key,
@@ -95,17 +101,18 @@ def _sas_connection_string(permission: str, expiry: datetime | None = None) -> s
         permission=AccountSasPermissions(read="r" in permission, list="l" in permission),
         expiry=expiry or datetime.now(UTC) + timedelta(hours=2),
     )
-    return f"FileEndpoint={service.primary_endpoint};SharedAccessSignature={token}"
+    return f"FileEndpoint={connector_endpoint_for(service)};SharedAccessSignature={token}"
 
 
 def _wrong_key_connection_string() -> str:
     parts = _connection_parts()
     # A well-formed key that is not the account's.
     wrong = "d3JvbmdrZXk" + "A" * 77 + "=="
-    return (
-        f"DefaultEndpointsProtocol=https;AccountName={parts['AccountName']};AccountKey={wrong};"
-        f"EndpointSuffix={parts.get('EndpointSuffix', 'core.windows.net')}"
+    endpoint = (
+        f"FileEndpoint={parts['FileEndpoint']}" if "FileEndpoint" in parts
+        else f"EndpointSuffix={parts.get('EndpointSuffix', 'core.windows.net')}"
     )
+    return f"DefaultEndpointsProtocol=https;AccountName={parts['AccountName']};AccountKey={wrong};{endpoint}"
 
 
 def _endpoint_connection_string(endpoint: str) -> str:
@@ -120,7 +127,7 @@ def _config(
     shares: list[str] | None, connection_string: str | None = None, folders: list[str] | None = None,
 ) -> dict[str, Any]:
     config: dict[str, Any] = {"auth": {
-        "connectionString": connection_string or os.getenv("AZURE_FILES_CONNECTION_STRING"),
+        "connectionString": connection_string or connector_connection_string(),
     }}
     values: dict[str, Any] = {}
     if shares is not None:
@@ -169,7 +176,7 @@ async def scratch(
     def connector(
         shares: list[str] | None,
         *,
-        scope: str = "personal",
+        scope: str | None = None,
         connection_string: str | None = None,
         folders: list[str] | None = None,
         enable: bool = True,
@@ -178,7 +185,7 @@ async def scratch(
         instance = pipeshub_client.create_connector(
             connector_type="Azure Files",
             instance_name=name,
-            scope=scope,
+            scope=scope or connector_scope(),
             config=_config(shares, connection_string, folders),
         )
         made["connectors"].append(instance.connector_id)

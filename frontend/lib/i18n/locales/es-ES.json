@@ -5238,6 +5238,16 @@
             "label": "Respetar robots.txt",
             "help": "Omitir las páginas que el sitio pide a los rastreadores no visitar ni indexar."
           }
+        },
+        "notion": {
+          "accessMode": {
+            "label": "Quién puede ver las páginas sincronizadas",
+            "help": "Miembros del espacio de trabajo de Notion de tu organización: las personas cuyo correo coincide con un miembro del espacio de trabajo de Notion pueden buscar en todas las páginas que este conector puede leer. Los invitados de Notion no se incluyen. Solo las personas que conecten su cuenta de Notion: cada persona encuentra solo las páginas que comparte desde esa cuenta, y quien no se haya conectado no encuentra nada. Tras un cambio, los resultados de búsqueda se actualizan en la próxima sincronización. Al cambiar a solo personas conectadas, algunas páginas pueden dejar de abrirse de inmediato.",
+            "options": {
+              "workspace": "Miembros del espacio de trabajo de Notion de tu organización",
+              "per_user": "Solo las personas que conecten su cuenta de Notion"
+            }
+          }
         }
       },
       "fieldGroups": {
@@ -5259,7 +5269,12 @@
         "summaryOn": "{{label}} activado",
         "summaryOff": "{{label}} desactivado",
         "summaryValue": "{{label}}: {{value}}",
-        "number": "{{value, number}}"
+        "number": "{{value, number}}",
+        "notion": {
+          "access": {
+            "title": "Acceso"
+          }
+        }
       },
       "presets": {
         "title": "Empezar desde",
@@ -5331,6 +5346,7 @@
           "content": "Leyendo de {{source}} · encontrados: {{found, number}} · nuevos o modificados: {{changed, number}}",
           "finishing": "Terminando: eliminando lo que {{source}} ya no tiene",
           "units": "Leyendo de {{source}} · {{unitName}}: {{done, number}} de {{total, number}} · encontrados: {{found, number}}",
+          "leftOut": "excluidos por filtros: {{n, number}}",
           "ofTotal": "Leyendo de {{source}} · {{found, number}} de {{total, number}}",
           "throttled": "En pausa: {{source}} nos pidió ir más despacio · se reanuda aproximadamente {{time}}",
           "stalled": "Sin progreso desde hace {{n, number}} min. Puede que el origen sea lento o no esté accesible."
@@ -5635,7 +5651,8 @@
           "signInHint": "{{source}} solo muestra las páginas a las que tienes acceso completo. Las subpáginas de una página que elijas se incluyen, también las nuevas. Para añadir más páginas después, vuelve a iniciar sesión.",
           "signingIn": "Esperando a {{source}}…",
           "signInFailed": "El inicio de sesión no se completó. Inténtalo de nuevo.",
-          "popupBlocked": "Tu navegador bloqueó la ventana de inicio de sesión. Permite las ventanas emergentes para este sitio e inténtalo de nuevo."
+          "popupBlocked": "Tu navegador bloqueó la ventana de inicio de sesión. Permite las ventanas emergentes para este sitio e inténtalo de nuevo.",
+          "signInHintInApp": "{{source}} muestra solo las páginas a las que tienes acceso completo. Solo se sincronizan las páginas que elijas, con sus subpáginas, incluidas las que se añadan después."
         },
         "admin": {
           "title": "Usuarios conectados",

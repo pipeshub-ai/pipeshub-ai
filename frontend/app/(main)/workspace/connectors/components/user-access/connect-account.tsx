@@ -139,6 +139,7 @@ export function ConnectAccountAction({
   const [tokenFor, setTokenFor] = useState<UserAccessConnector | null>(null);
   const [signingIn, setSigningIn] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const hintId = useId();
   const popupRef = useRef<Window | null>(null);
   // Bumped by each sign-in, so a sign-in URL that arrives after a newer start (or a failure) is dropped.
   const signInAttempt = useRef(0);
@@ -247,11 +248,17 @@ export function ConnectAccountAction({
         loading={signingIn}
         loadingLabel={t('workspace.connectors.userAccess.connectDialog.signingIn', { source })}
         onClick={() => void start()}
+        aria-describedby={connector.signInAvailable ? hintId : undefined}
       >
         {connector.connection
           ? t('workspace.connectors.userAccess.reconnect')
           : t('workspace.connectors.userAccess.connect')}
       </LoadingButton>
+      {connector.signInAvailable ? (
+        <Text id={hintId} size="1" color="gray">
+          {t('workspace.connectors.userAccess.connectDialog.signInHintInApp', { source })}
+        </Text>
+      ) : null}
       {error ? (
         <Text size="1" color="red" role="alert">
           {error}

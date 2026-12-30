@@ -27,6 +27,8 @@ from app.models.entities import RecordType, TicketRecord
 
 def linked_issue(num: int, updated: str, to: int) -> dict[str, Any]:
     found = issue(num, updated)
+    # The search asks for ``comment``, so Jira returns it even when there is none; without it the links are unknown.
+    found["fields"]["comment"] = {"comments": [], "maxResults": 0, "total": 0, "startAt": 0}
     found["fields"]["issuelinks"] = [{
         "id": "77",
         "type": {"name": "Blocks", "inward": "is blocked by", "outward": "blocks"},

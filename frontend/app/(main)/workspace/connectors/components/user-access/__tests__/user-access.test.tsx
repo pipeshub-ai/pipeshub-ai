@@ -85,6 +85,31 @@ describe('ConnectAccountAction (the Connect button on a notification)', () => {
     expect(container.querySelector('button')).toBeNull();
   });
 
+  it.each([
+    ['Connect', notion],
+    ['Reconnect', { ...notion, connection: connection({ status: 'revoked' }) }],
+  ])('says before %s that only the pages picked at sign-in are synced', async (name, item) => {
+    api.getMyUserAccessConnectors.mockResolvedValue([item]);
+    renderInTheme(<ConnectAccountAction connectorId="c-1" />);
+
+    const button = await screen.findByRole('button', { name });
+    const hint = screen.getByText(/Only the pages you pick are synced/);
+    expect(button.getAttribute('aria-describedby')).toBe(hint.id);
+    // There is no in-app way to sign in again once connected, so the hint does not promise one.
+    expect(hint.textContent).not.toMatch(/sign in again/);
+  });
+
+  it.each([
+    ['a token connector', { ...notion, signInAvailable: false }, 'Connect'],
+    ['a connected account', { ...notion, connected: true, connection: connection() }, 'Connected as dana@example.com'],
+  ])('shows no page-picker hint for %s', async (_name, item, shown) => {
+    api.getMyUserAccessConnectors.mockResolvedValue([item]);
+    renderInTheme(<ConnectAccountAction connectorId="c-1" />);
+
+    expect(await screen.findByText(shown)).toBeTruthy();
+    expect(screen.queryByText(/Only the pages you pick are synced/)).toBeNull();
+  });
+
   it('opens the sign-in window straight from the button and shows Connected when it reports back', async () => {
     api.getMyUserAccessConnectors
       .mockResolvedValueOnce([notion])
