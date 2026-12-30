@@ -35,7 +35,7 @@ jobs:
     uses: ./.github/workflows/rerun-gate.yml
 
   scan:
-    name: Licence scan (${{ matrix.engine }})
+    name: Licence scan (${{ matrix.engine }}, ${{ matrix.arch }})
     needs: rerun-gate
     if: ${{ !contains(needs.rerun-gate.outputs.passed, '"scan"') }}
     runs-on: ubuntu-latest
@@ -44,6 +44,7 @@ jobs:
       fail-fast: false
       matrix:
         engine: [codex, opencode]
+        arch: [x86_64, aarch64]
         exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['scan'] || fromJSON('[]') }}
     steps:
       - name: Checkout code
@@ -64,12 +65,13 @@ jobs:
       - name: Download the pinned release asset and its signature bundle
         env:
           ENGINE: ${{ matrix.engine }}
+          ARCH: ${{ matrix.arch }}
         run: |
           mkdir -p scan
           python3 - <<'EOF' > scan/pin.env
           import json, os
           entry = next(e for e in json.load(open("backend/python/harness_engines/allowlist.json"))["engines"] if e["kind"] == os.environ["ENGINE"])
-          asset = entry["asset"]
+          asset = entry["asset"] if os.environ["ARCH"] == "x86_64" else entry["platforms"]["arm64"]["asset"]
           print(f"VERSION={entry['version']}")
           print(f"ASSET={asset['name']}")
           print(f"URL={asset['url']}")
@@ -88,14 +90,16 @@ jobs:
       - name: Scan as the upgrade gate runs it
         env:
           ENGINE: ${{ matrix.engine }}
+          ARCH: ${{ matrix.arch }}
           # The release lookup calls the GitHub API, which rate-limits unauthenticated calls per runner address.
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           . scan/pin.env
-          set -- "$ENGINE" "$VERSION" --asset "scan/$ASSET" --out scan/out
+          set -- "$ENGINE" "$VERSION" --arch "$ARCH" --asset "scan/$ASSET" --out scan/out
           if [ -n "${BUNDLE:-}" ]; then set -- "$@" --signature-bundle "$BUNDLE"; fi
           if [ "$ENGINE" = codex ]; then
-            # The cargo tree of codex-app-server for x86_64-unknown-linux-musl at the tag (R5): no cargo needed.
+            # The cargo tree of codex-app-server for x86_64-unknown-linux-musl at the tag (R5): no cargo needed. arm64 is
+            # scanned against the same tree; its binary's licence markers and signature are its own.
             python3 scripts/engines/licence_scan.py "$@" --sha256 "$SHA256" \
               --deps "backend/python/tests/unit/harness_engines/fixtures/licence/codex-rust-v$VERSION.cargo-tree.txt"
           else
@@ -106,6 +110,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: engine-licence-scan-${{ matrix.engine }}
+          name: engine-licence-scan-${{ matrix.engine }}-${{ matrix.arch }}
           path: scan/out
           if-no-files-found: warn

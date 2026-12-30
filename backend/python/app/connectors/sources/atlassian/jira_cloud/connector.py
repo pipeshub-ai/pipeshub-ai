@@ -5807,11 +5807,16 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
     # Issue Processing
     # ============================================================================
 
-    def _related_records(self, issue: dict[str, Any]) -> list[RelatedExternalRecord]:
-        """Issue links, then the addresses and issue keys in the summary and
-        description, which join the issue to those records in any connector."""
+    def _related_records(
+        self, issue: dict[str, Any], shown_comments: list[dict[str, Any]] | tuple[()] = (),
+    ) -> list[RelatedExternalRecord]:
+        """Issue links, then the addresses and issue keys in the summary, the
+        description and the bodies of ``shown_comments``, which join the issue to those records in
+        any connector. ``shown_comments`` is ``_comments_the_text_shows``'s answer and nothing else:
+        a link edge is seen by everyone who can open the issue, so a restricted comment names no target."""
         fields = (issue or {}).get("fields") or {}
-        return self._parse_issue_links(issue) + mentions_in(fields.get("summary"), fields.get("description"))
+        return self._parse_issue_links(issue) + mentions_in(
+            fields.get("summary"), fields.get("description"), *(c.get("body") for c in shown_comments))
 
     def _parse_issue_links(self, issue: dict[str, Any]) -> list[RelatedExternalRecord]:
         """
@@ -6479,8 +6484,15 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             )
             if existing_record is not None:
                 delete_ids.extend(await self._with_their_files(await self._stored_comment_records(issue_id)))
+                # The links its comments name are unknown: the stored ones stay until the retry reads them.
+                issue_record.related_external_records = None
             self._leave_changed(issue_record, existing_record, retry=True)
             return records, delete_ids, False
+        shown_comments = self._comments_the_text_shows(fields)
+        if shown_comments is not None:
+            issue_record.related_external_records = self._related_records(issue, shown_comments)
+        elif existing_record is not None:
+            issue_record.related_external_records = None
         # Not returned: the stored comment records stay. A personal connector's one reader is the
         # account the comments were read as, so it has no restricted comment to write.
         comment_records: dict[str, Record] = {}
@@ -6626,19 +6638,22 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         return fields
 
     @staticmethod
-    def _comments_the_text_shows(fields: dict[str, Any]) -> list[dict[str, Any]]:
-        """The comments the issue's text shows: those every reader of the issue can see. The text builder and the
-        commenters both take this list and nothing else, so an edge never names someone the text does not."""
+    def _comments_the_text_shows(fields: dict[str, Any]) -> list[dict[str, Any]] | None:
+        """The comments the issue's text shows: those every reader of the issue can see, from ``fields`` holding
+        every comment (``_with_every_comment``). The text builder, the commenters and the comment links all take
+        this list and nothing else, so an edge never names someone or something the text does not. None when
+        ``fields`` carries no comment list, which is not the same as one with no comments."""
         comment_field = fields.get("comment")
-        comments = comment_field.get("comments") or [] if isinstance(comment_field, dict) else []
-        return public_comments(comments)
+        if not isinstance(comment_field, dict):
+            return None
+        return public_comments(comment_field.get("comments") or [])
 
     def _commenters_shown(self, fields: dict[str, Any]) -> tuple[list[Commenter] | None, int]:
-        """``(commenters, unlinked)`` of the issue, from ``fields`` holding every comment (``_with_every_comment``);
-        None when ``fields`` carries no comment list, which is not the same as one with no comments."""
-        if not isinstance(fields.get("comment"), dict):
+        """``(commenters, unlinked)`` of the issue; None when ``fields`` carries no comment list."""
+        shown = self._comments_the_text_shows(fields)
+        if shown is None:
             return None, 0
-        return jira_commenters(self._comments_the_text_shows(fields), self._parse_jira_timestamp)
+        return jira_commenters(shown, self._parse_jira_timestamp)
 
     @staticmethod
     def _stored_revision(stored: Record | None) -> str | None:
@@ -6659,7 +6674,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             return base
         if not comments_read:
             return held if held and held.startswith(f"{base}:") else base
-        return f"{base}:{comment_set_digest(self._comments_the_text_shows(fields))}"
+        return f"{base}:{comment_set_digest(self._comments_the_text_shows(fields) or [])}"
 
     async def _stamp_commenters_if_first_sync(self) -> None:
         """A connector with nothing stored yet owes no commenter backfill. A failed check only leaves the stamp for
@@ -7879,7 +7894,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 a for a in attachments_data
                 if not (isinstance(a, dict) and str(a.get("id")) in hidden_attachment_ids)
             ]
-        comments_data = self._comments_the_text_shows(fields)
+        comments_data = self._comments_the_text_shows(fields) or []
 
         # Resolve project for new attachment FileRecords (see DC streaming path).
         project_id = record.external_record_group_id or ""
@@ -8497,10 +8512,13 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             comments_read = isinstance(fields.get("comment"), dict)
             try:
                 fields = await self._with_every_comment(issue_id, fields)
-            except Exception:
+            except Exception as e:
                 if self._enforces_issue_security:
                     raise
                 comments_read = False
+                error_class.log_failure(self.logger, "jira.reindex.comments_unread", e, level=logging.INFO,
+                                        include_error_text=False, connector_id=self.connector_id, record_id=record.id)
+            shown_comments = self._comments_the_text_shows(fields) if comments_read else None
             commenters, commenters_unlinked = self._commenters_shown(fields) if comments_read else (None, 0)
             if self._enforces_issue_security:
                 comment_field = fields.get("comment")
@@ -8614,7 +8632,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
             # Refresh issue links: _process_record deletes-and-recreates ALL link edges from
             # related_external_records, so omitting this on reindex wipes the ticket's links.
-            issue_record.related_external_records = self._related_records(issue)
+            # The links its comments name are read with them; comments not read keep the stored links.
+            issue_record.related_external_records = (
+                self._related_records(issue, shown_comments) if shown_comments is not None else None)
 
             permissions, skipped_holders, settled = apply_issue_access_settled(
                 issue_record,

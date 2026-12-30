@@ -281,11 +281,39 @@ def test_the_commenters_are_taken_only_from_the_comments_the_text_shows() -> Non
     authors from ``fields["comment"]`` itself fails here."""
     calls = [n for n in ast.walk(_module_tree()) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "jira_commenters"]
     assert len(calls) == 1
-    first = calls[0].args[0]
-    assert isinstance(first, ast.Call) and getattr(first.func, "attr", None) == "_comments_the_text_shows"
+    assert _assigned_only_from_shown_comments(_function("_commenters_shown"), calls[0].args[0])
     assert ast.unparse(_function("_comments_the_text_shows")).count("public_comments(") == 1
     stream = ast.unparse(_function("_process_issue_blockgroups_for_streaming"))
     assert "comments_data = self._comments_the_text_shows(fields)" in stream
+
+
+def _assigned_only_from_shown_comments(func: ast.AST, value: ast.expr) -> bool:
+    """``value`` is a name every assignment of which in ``func`` takes ``self._comments_the_text_shows(fields)``."""
+    if not isinstance(value, ast.Name):
+        return False
+    sources = [
+        ast.unparse(a.value) for a in ast.walk(func) if isinstance(a, ast.Assign)
+        and any(value.id in {getattr(e, "id", None) for e in ast.walk(t)} for t in a.targets)
+    ]
+    return bool(sources) and all("self._comments_the_text_shows(fields)" in s for s in sources)
+
+
+def test_comment_links_are_taken_only_from_the_comments_the_text_shows() -> None:
+    """The link targets a comment names come from the same list as the text and the commenters: every caller that
+    hands ``_related_records`` comments hands it a name taken from ``_comments_the_text_shows``, and
+    ``_related_records`` reads bodies from that argument alone, never from ``fields["comment"]``."""
+    callers = 0
+    for func in (n for n in ast.walk(_module_tree()) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
+        for call in (n for n in ast.walk(func) if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "_related_records"):
+            assert not call.keywords, ast.unparse(call)
+            if len(call.args) < 2:
+                continue
+            callers += 1
+            assert _assigned_only_from_shown_comments(func, call.args[1]), (func.name, ast.unparse(call))
+    assert callers == 2  # the sync and the reindex
+    related = ast.unparse(_function("_related_records"))
+    assert '"comment"' not in related and "'comment'" not in related
+    assert "public_comments(" not in related
 
 
 def test_every_commenters_value_on_a_ticket_comes_from_the_shown_comments() -> None:

@@ -2395,7 +2395,7 @@ class IGraphDBProvider(ABC):
         raise_on_error: bool = False,
         return_fields: list[str] | None = None,
     ) -> list[dict]:
-        """Get nodes whose field starts with a prefix; only *return_fields* when given."""
+        """Get nodes whose field starts with a prefix; only *return_fields* when given. A filter value of None matches a field that is absent or null."""
         pass
 
     @abstractmethod
@@ -4624,7 +4624,7 @@ class IGraphDBProvider(ABC):
         self, record_group_id: str, connector_id: str, org_id: str, record_type: str, limit: int,
     ) -> list[str]:
         """Up to ``limit`` ids of live records of ``record_type`` filed directly in a record group: a sample for an access check, in no
-        particular order. An override raises on a failed read rather than answering ``[]``.
+        particular order. It raises on a failed read rather than answering ``[]``, as every override must.
 
         This default samples the first ``limit`` direct records of any type (``get_records_by_record_group``, raising on a failed
         read so a caller never takes an outage for "no readable record") and keeps the ones of ``record_type``. PostgreSQL

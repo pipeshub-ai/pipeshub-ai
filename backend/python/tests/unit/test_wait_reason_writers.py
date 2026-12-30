@@ -117,6 +117,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/sources/local_repo/store.py', 'dict', "'too_many_files'"): 1,
     ('connectors/sources/local_repo/store.py', 'dict', 'exc.reason'): 4,
     ('connectors/sources/local_repo/store.py', 'dict', 'reason'): 1,
+    ('connectors/sources/notion/connector.py', 'keyword', 'reason'): 1,  # a log field: why a sync left part of Notion unread; never a record's
     ('connectors/sources/s3/base_connector.py', 'keyword', '_skip_reason(code)'): 1,  # a log field: why init skipped a bucket
     ('connectors/sources/s3/base_connector.py', 'keyword', 'reason'): 1,  # a log field: why a sync skipped a bucket or folder
     ('connectors/sources/salesforce/connector.py', 'keyword', "'describe_malformed'"): 2,  # a log field: why a sync registered no custom field; never a record's

@@ -52,6 +52,9 @@ updates:
       # 1.13 stopped setting request.options, so msgraph-core's 429/503 retry stopped running.
       - dependency-name: "microsoft-kiota-http"
         versions: [">=1.13"]
+      # dumps() in these two writes past its buffer (GHSA-gxwc-9pfr-x84p).
+      - dependency-name: "orjson"
+        versions: [">=3.12,<=3.13.0"]
       - dependency-name: "Pillow"
         versions: [">=14"]
       - dependency-name: "reportlab"
