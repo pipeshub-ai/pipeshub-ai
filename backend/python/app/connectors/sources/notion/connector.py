@@ -6317,9 +6317,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         """
         left: list[Record] = []
         for record_type in GRANTED_TYPES:
-            listed = await self._list_visible_objects(self._PLACEHOLDER_OBJECT_TYPES[record_type])
-            if listed is None:
-                raise _WorkspaceNotCleared("Notion's list of pages stopped before the end.")
+            # A list cut short vouches for nothing: every page is then asked for by its id. Notion may cut a large workspace's
+            # list each time, so waiting for a whole one could keep the workspace closed for good.
+            listed = await self._list_visible_objects(self._PLACEHOLDER_OBJECT_TYPES[record_type]) or {}
             live = {i for i, obj in listed.items() if not (obj.get("archived") or obj.get("in_trash"))}
             unlisted = [
                 r for r in await self.data_entities_processor.get_records_by_record_type(self.connector_id, record_type)

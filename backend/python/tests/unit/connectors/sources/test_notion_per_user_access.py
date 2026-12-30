@@ -63,7 +63,11 @@ from app.services.graph_db.conditions import holds
 from app.services.graph_db.interface.graph_db_provider import REVISION_BOUND_FIELDS
 from app.utils.encryption.encryption_service import SecretUnavailable
 from tests.support.config_double import bridge_cas
-from tests.support.log_capture import assert_not_logged, assert_not_logged_mock
+from tests.support.log_capture import (
+    assert_not_logged,
+    assert_not_logged_mock,
+    logged_line,
+)
 
 _MOD = "app.connectors.sources.notion.connector"
 
@@ -1062,9 +1066,17 @@ class TestWorkspaceGroup:
         await connector._create_workspace_record_group()
         assert [entry[0] for entry in order[:-1]] == ["r-p1"]
 
-    @pytest.mark.parametrize("trouble", ["cut list", "unclear answer", "no answer", "failed delete"])
+    async def test_a_cut_list_vouches_for_nothing_so_each_page_is_asked_for_by_its_id(self) -> None:
+        connector, _, order = self._back_in_workspace_mode([_record("private"), _record("shared")], None)
+        connector._fetch_placeholder_object = AsyncMock(
+            side_effect=lambda r: ("gone", None) if r.external_record_id == "private" else ("in_scope", {}))
+        await connector._create_workspace_record_group()
+        assert order[0] == ("deleted", ["r-private"])
+        assert order[1][0] == "r-shared" and order[2].permission_model == PermissionModel.RECORD_GROUP_LEVEL
+
+    @pytest.mark.parametrize("trouble", ["unclear answer", "no answer", "failed delete"])
     async def test_the_workspace_stays_closed_while_a_private_page_may_still_be_stored(self, trouble: str) -> None:
-        connector, dep, order = self._back_in_workspace_mode([_record("private")], None if trouble == "cut list" else {})
+        connector, dep, order = self._back_in_workspace_mode([_record("private")], {})
         if trouble == "unclear answer":
             connector._fetch_placeholder_object = AsyncMock(return_value=("unknown", None))
         elif trouble == "no answer":
@@ -1085,14 +1097,15 @@ class TestWorkspaceGroup:
         assert "cannot see its pages" in connector.last_sync_summary["skipped"]
         assert not connector.full_sync_coverage().complete  # and nothing is unlinked for not being seen
 
-    async def test_the_pages_notion_did_answer_for_go_while_one_keeps_the_workspace_closed(self) -> None:
+    async def test_the_pages_notion_did_answer_for_go_while_one_keeps_the_workspace_closed(self, caplog) -> None:
         connector, dep, order = self._back_in_workspace_mode([_record("private"), _record("unclear")], {})
         connector._fetch_placeholder_object = AsyncMock(
             side_effect=lambda r: ("gone" if r.external_record_id == "private" else "unknown", None))
-        with pytest.raises(_WorkspaceNotCleared, match="^1 pages"):
+        connector.logger = logging.getLogger("notion-workspace-closed")
+        with caplog.at_level(logging.WARNING, logger=connector.logger.name), pytest.raises(_WorkspaceNotCleared, match="^1 pages"):
             await connector._create_workspace_record_group()
         assert order == [("deleted", ["r-private"])]
-        assert "unclear" in str(connector.logger.warning.call_args)  # the log names the page that blocks
+        logged_line(caplog.records, logging.WARNING, "stays closed", "unclear")  # the log names the page that blocks
 
     async def test_a_deleted_rows_table_is_saved_again(self) -> None:
         connector, _, _ = self._back_in_workspace_mode([_record("row", parent="db-1", parent_type=RecordType.DATASOURCE)], {})
