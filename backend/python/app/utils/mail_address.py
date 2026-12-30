@@ -13,6 +13,7 @@ Every stored value, index and backfill depends on this form, so a change to it r
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from email.utils import getaddresses
 from typing import TYPE_CHECKING
@@ -97,27 +98,90 @@ def _bare_address(bare: str) -> str | None:
     return f"{unicodedata.normalize('NFC', local).lower()}@{normal_domain}"
 
 
+_QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"')
+# Whitespace next to "@" or "." is folding the RFC allows; whitespace anywhere else in an address is not.
+_FOLDING = re.compile(r"\s*([@.])\s*")
+
+
+def _unquoted(text: str) -> list[tuple[str, bool]]:
+    """``text`` cut into (segment, is_quoted) pieces."""
+    pieces: list[tuple[str, bool]] = []
+    last = 0
+    for match in _QUOTED.finditer(text):
+        pieces.append((text[last:match.start()], False))
+        pieces.append((match.group(0), True))
+        last = match.end()
+    pieces.append((text[last:], False))
+    return pieces
+
+
+def _without_comments(text: str) -> str:
+    out: list[str] = []
+    for segment, quoted in _unquoted(text):
+        if quoted:
+            out.append(segment)
+            continue
+        depth = 0
+        for char in segment:
+            if char == "(":
+                depth += 1
+            elif char == ")" and depth:
+                depth -= 1
+            elif not depth:
+                out.append(char)
+    return "".join(out)
+
+
+def _mailbox_text(entry: str) -> str:
+    """The address as written in one entry: inside the angle brackets when there are any, else the entry less its
+    group name, comments and folding."""
+    text = _without_comments(entry).strip()
+    plain = "".join(segment if not quoted else '"' * len(segment) for segment, quoted in _unquoted(text))
+    opening = plain.rfind("<")
+    if opening >= 0:
+        closing = plain.find(">", opening)
+        text = text[opening + 1:closing if closing >= 0 else len(text)]
+    else:
+        colon, at = plain.find(":"), plain.find("@")
+        if 0 <= colon < at:  # "Team: a@x.com" opens a group
+            text = text[colon + 1:]
+    return "".join(
+        segment if quoted else _FOLDING.sub(r"\1", segment) for segment, quoted in _unquoted(text.strip())
+    ).strip()
+
+
+def _entry_address(entry: str) -> str | None:
+    """The address one header entry holds, or ``None``. The parser joins words split by spaces
+    (``a@exa mple.com`` gives ``a@example.com``), so what it returns must be what the entry writes, less comments
+    and folding: a display name or a neighbouring entry never vouches for it."""
+    entry = entry.strip()
+    if entry.endswith(";"):  # the end of a group
+        entry = entry[:-1]
+    written = _mailbox_text(entry)
+    for _name, bare in getaddresses([entry]):
+        if bare and bare == written:
+            return _bare_address(bare)
+    return None
+
+
 def mail_addresses(raw: str | Iterable[str] | None) -> list[str]:
     """Every address in ``raw`` in stored form, in order, deduplicated and cut at ``MAIL_RECIPIENTS_STORED_MAX``.
 
     ``raw`` is a header value (Gmail: ``Name <a@b.com>, c@d.com``), a bare address (Graph's
     ``emailAddress.address``) or a list of either. A list is read as one header, so a list that an older parser
-    split inside a quoted display name joins back exactly. Entries that are not addresses are left out."""
+    split inside a quoted display name joins back exactly. Each entry is then parsed on its own: the parser gives
+    nothing at all for a header with one malformed entry, so a whole-header parse would lose the good ones.
+    Entries that are not addresses are left out."""
     if raw is None:
         return []
     header = raw if isinstance(raw, str) else ", ".join(entry for entry in raw if entry)
-    # A legacy DN entry is dropped before parsing: the parser reads its "(...)" as a comment and its words as an address.
-    entries = [e for e in split_address_header(unicodedata.normalize("NFC", header)) if not e.startswith("/")]
-    header = ", ".join(entries)
-    if not header:
-        return []
     found: list[str] = []
     seen: set[str] = set()
-    for _name, bare in getaddresses([header]):
-        # The parser joins words split by spaces ("a@exa mple.com" -> "a@example.com"): a guess, so left out.
-        if bare not in header:
+    for entry in split_address_header(unicodedata.normalize("NFC", header)):
+        # A legacy DN: the parser would read its "(...)" as a comment and its words as an address.
+        if entry.startswith("/"):
             continue
-        address = _bare_address(bare)
+        address = _entry_address(entry)
         if address is None or address in seen:
             continue
         seen.add(address)

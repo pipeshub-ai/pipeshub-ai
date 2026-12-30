@@ -11527,6 +11527,47 @@ components:
                   type: string
                   nullable: true
                   description: The thread position Outlook gives a mail.
+                fromAddress:
+                  type: string
+                  description: >-
+                    The sender's address in stored form (lower-cased; a non-ASCII domain as its A-label).
+                    Absent when the sender is not known or is not an address.
+                fromDomain:
+                  type: string
+                  description: The domain of `fromAddress`. Absent when that is absent.
+                toAddresses:
+                  type: array
+                  maxItems: 500
+                  items:
+                    type: string
+                  description: >-
+                    The To addresses in stored form, deduplicated. A list of 500 is cut, so a recipient it
+                    does not hold is not known. Absent when not read.
+                ccAddresses:
+                  type: array
+                  maxItems: 500
+                  items:
+                    type: string
+                  description: The Cc addresses, as `toAddresses`.
+                recipientDomains:
+                  type: array
+                  maxItems: 500
+                  items:
+                    type: string
+                  description: The domains of the To and Cc addresses together, deduplicated.
+                hasAttachments:
+                  type: boolean
+                  description: Whether the mail has an attachment, inline pictures excluded. Absent when not known.
+                isDraft:
+                  type: boolean
+                  description: Whether the mail is an unsent draft. Absent when not known.
+                receivedAtTimestamp:
+                  type: integer
+                  format: int64
+                  description: When the mailbox received the mail, epoch milliseconds. Absent when not known.
+                mailboxId:
+                  type: string
+                  description: The source's own id of the mailbox this copy was synced from. Absent when not known.
             ticketRecord:
               type: object
               nullable: true

@@ -237,11 +237,11 @@ class TestParseEmailList:
     def test_none_returns_empty(self, connector):
         assert connector._parse_email_list(None) == []
 
-    def test_a_quoted_name_with_a_comma_stays_one_address(self, connector):
+    def test_a_quoted_name_with_a_comma_stays_one_address(self, connector) -> None:
         result = connector._parse_email_list('"Doe, John" <j@x.com>, b@y.com')
         assert result == ['"Doe, John" <j@x.com>', "b@y.com"]
 
-    def test_a_comment_with_a_comma_stays_with_its_address(self, connector):
+    def test_a_comment_with_a_comma_stays_with_its_address(self, connector) -> None:
         result = connector._parse_email_list("(Ops, night) ops@x.com, c@y.com")
         assert result == ["(Ops, night) ops@x.com", "c@y.com"]
 

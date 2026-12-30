@@ -49,6 +49,9 @@ ADDRESS_CORPUS = [
     ('"Doe, John" <John.Doe@Example.com>', "john.doe@example.com"),
     ("=?UTF-8?B?w4lsb2TDrWU=?= <elodie@example.org>", "elodie@example.org"),
     ("alice@example.com (Alice)", "alice@example.com"),
+    # A comment inside the address and folding next to "@" are allowed by the RFC; the address is what is left.
+    ("a(comment)@x.com", "a@x.com"),
+    ("Team: a @ x.com;", "a@x.com"),
     # Several From mailboxes: the first.
     ("a@one.example, b@two.example", "a@one.example"),
     # Graph-shaped: emailAddress.address as Graph returns it.
@@ -63,6 +66,8 @@ ADDRESS_CORPUS = [
     ("a@", None),
     ("a@.", None),
     ("a@exa mple.com", None),
+    # A display name that reads like the joined guess does not vouch for it.
+    ('"a@example.com" <a@exa mple.com>', None),
     ("a@-bad-.dé", None),
     ("", None),
     (None, None),
@@ -117,6 +122,17 @@ def test_a_list_an_older_parser_split_inside_a_quoted_name_joins_back() -> None:
 def test_group_syntax_gives_only_its_members() -> None:
     assert mail_addresses("undisclosed-recipients:;") == []
     assert mail_addresses("Team: a@x.com, b@x.com;") == ["a@x.com", "b@x.com"]
+
+
+def test_a_malformed_entry_drops_only_itself() -> None:
+    # Parsed as one header, the malformed entry made the parser return nothing for the whole list.
+    assert mail_addresses(["a@x.com", "bad@@x.com", "b@y.com"]) == ["a@x.com", "b@y.com"]
+    assert mail_addresses("a@x.com, bad@@x.com, b@y.com") == ["a@x.com", "b@y.com"]
+
+
+def test_another_entry_does_not_vouch_for_a_guessed_address() -> None:
+    assert mail_addresses('"b@example.com" <b@exa mple.com>, c@y.com') == ["c@y.com"]
+    assert mail_addresses("b@example.com (b@example.com), b@exa mple.com") == ["b@example.com"]
 
 
 def test_non_addresses_are_left_out_of_a_list() -> None:

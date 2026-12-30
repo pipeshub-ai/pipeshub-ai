@@ -518,30 +518,30 @@ class TestMailCoreFields:
     def _validator() -> Draft4Validator:
         return Draft4Validator(adapt_schema(documents.mail_record_schema))
 
-    def test_a_mail_with_all_the_fields_is_valid(self):
+    def test_a_mail_with_all_the_fields_is_valid(self) -> None:
         self._validator().validate({**self.BASE, **self.FULL})
 
-    def test_a_mail_with_none_of_them_is_still_valid(self):
+    def test_a_mail_with_none_of_them_is_still_valid(self) -> None:
         self._validator().validate(self.BASE)
 
     @pytest.mark.parametrize("field", sorted(FULL))
-    def test_a_null_is_refused_since_absent_means_unknown(self, field):
+    def test_a_null_is_refused_since_absent_means_unknown(self, field) -> None:
         assert not self._validator().is_valid({**self.BASE, field: None})
 
     @pytest.mark.parametrize("field", ["toAddresses", "ccAddresses", "recipientDomains"])
-    def test_a_list_is_capped_at_the_stored_maximum(self, field):
+    def test_a_list_is_capped_at_the_stored_maximum(self, field) -> None:
         from app.utils.mail_address import MAIL_RECIPIENTS_STORED_MAX
 
         at_cap = [f"u{i}@x.com" for i in range(MAIL_RECIPIENTS_STORED_MAX)]
         assert self._validator().is_valid({**self.BASE, field: at_cap})
         assert not self._validator().is_valid({**self.BASE, field: [*at_cap, "one-more@x.com"]})
 
-    def test_the_schema_stays_strict_and_closed(self):
+    def test_the_schema_stays_strict_and_closed(self) -> None:
         assert documents.mail_record_schema["level"] == "strict"
         assert documents.mail_record_schema["rule"]["additionalProperties"] is False
         assert not self._validator().is_valid({**self.BASE, "conversation": "m:t"})
 
-    def test_the_node_validator_accepts_the_fields(self):
+    def test_the_node_validator_accepts_the_fields(self) -> None:
         from app.schema.node_validator import NodeSchemaValidator
 
         NodeSchemaValidator().validate_node_update(CollectionNames.MAILS.value, self.FULL)
