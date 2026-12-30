@@ -1681,7 +1681,6 @@ class KnowledgeGraph:
             "[\"HIGHEST\"]}, {\"field\": \"created\", \"from\": \"2026-03-01\", \"to\": \"2026-03-31\"}]. "
             "Won deal value by month: where=[{\"field\": \"deal_outcome\", \"in\": [\"WON\"]}], "
             "aggregate={\"op\": \"sum\", \"field\": \"amount\"}, group_by={\"month\": \"close_date\"}.\n\n"
-            "A record that does not carry a field is reported as not counted, never as a non-match.\n\n"
             "text: the words no field covers. A word goes in where only if it names a field and value, a person, an "
             "organisation, a container, a date window on the field meant, or a record type; topics, symptoms and wording go "
             "in text.about, and exact strings the user typed (quoted text, error codes, ids) in text.phrases. Never drop a "

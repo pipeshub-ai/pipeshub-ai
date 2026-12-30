@@ -90,11 +90,13 @@ from app.modules.retrieval.record_query.evaluate import (
 from app.modules.retrieval.record_query.extensions import registry
 from app.modules.retrieval.record_query.judge import Candidate, JudgeOutcome, Verdict
 from app.modules.retrieval.record_query.model import (
+    Aggregate,
     AllOf,
     Condition,
     EntityCondition,
     ExtensionCondition,
     FieldCondition,
+    GroupBy,
     LinkCondition,
     MentionCondition,
     OrganizationCondition,
@@ -109,11 +111,13 @@ from app.modules.retrieval.record_query.number_class import label as number_labe
 from app.modules.retrieval.record_query.paging import NEWEST
 from app.modules.retrieval.record_query.policy import (
     HIERARCHY_GUIDE,
+    OPEN_LEFT_OUT,
     ROLE_NOT_WRITTEN,
     STOPPED_BEFORE_ANY_MSG,
     TOP_GROUPS_CAPPED,
     WORDS_ONLY_RANKING,
     archived_not_listed,
+    count_text,
 )
 from app.modules.retrieval.record_query.recall import (
     MAX_POSSIBLE_SHOWN,
@@ -269,6 +273,10 @@ NO_STATE_CATEGORY_NOTE = (
 )
 
 
+# What people mean by "open": every state of work that is not done.
+_NOT_DONE = (StateCategory.NOT_STARTED.value, StateCategory.IN_PROGRESS.value, StateCategory.OPEN.value)
+
+
 def field_guide() -> str:
     """Field names only, for the tool description: values come from ``describe``."""
     by_kind: dict[str, list[str]] = {}
@@ -283,7 +291,8 @@ def work_guide() -> str:
     return (
         "record_type TICKET is an issue, ticket, task or story from a tracker or help desk; "
         "item_type is the type the source stores (EPIC, FEATURE, STORY, ...). state_category is the source's "
-        f"status mapped to one category: {', '.join(c.value for c in StateCategory)}. {', '.join(LIST_FIELDS)} "
+        f"status mapped to one category: {', '.join(c.value for c in StateCategory)}; everyday \"open\" (not done) is "
+        f"{', '.join(_NOT_DONE)} together. {', '.join(LIST_FIELDS)} "
         "hold several values: \"in\" matches any. PROJECT, RELEASE and ITERATION records carry project_status, "
         "health, progress (0-1), start_date, target_date, completed."
     )
@@ -417,6 +426,9 @@ async def execute_find_records(
                                             deadline_seconds=max(0.0, deadline - clock.monotonic()))
             caller_note = await _caller_note(state, context, query, result, apps=apps or None, correlation_id=qid,
                                              people_and_companies=policy.people_and_companies)
+            left_out = await _open_left_out(state, context, query, result, apps=apps or None, correlation_id=qid,
+                                            people_and_companies=policy.people_and_companies, attributes=binding,
+                                            anchor=anchor, deadline=deadline)
             if catalog is not None:
                 attribute_lines += await _attribute_lines(state, context, catalog, binding, query, result,
                                                           apps=apps or None, anchor=anchor, qid=qid, deadline=deadline)
@@ -492,7 +504,7 @@ async def execute_find_records(
     )
     return True, render(query, result, shortener=get_record_id_shortener_if_enabled(state), cite_refs=cite_refs,
                         scope_note=limited_scope_note(context), people=people, recall=recall, possible=possible,
-                        judged=judged, caller_note=caller_note, attribute_lines=attribute_lines,
+                        judged=judged, caller_note=caller_note, left_out=left_out, attribute_lines=attribute_lines,
                         attributes=binding, anchor=anchor if attr.relative_bounds(query) else None)
 
 
@@ -755,6 +767,43 @@ async def _caller_note(
     if not held.total:
         return CALLER_HOLDS_NONE_MSG
     return (CALLER_HOLDS_AT_LEAST_MSG if held.approximate else CALLER_HOLDS_OTHER_MSG).format(n=held.total)
+
+
+def _states_left_out(cond: Condition) -> list[str]:
+    """The states of work not done that ``cond`` leaves out, where it reads as asking for all of them: it names ``open`` alone,
+    or two of the three. One that names not_started or in_progress alone means just that."""
+    if not isinstance(cond, FieldCondition) or cond.field != STATE_CATEGORY:
+        return []
+    named = [s for s in _NOT_DONE if s in (cond.in_ or ())]
+    return [s for s in _NOT_DONE if s not in named] if len(named) == 2 or named == [StateCategory.OPEN.value] else []
+
+
+async def _open_left_out(
+    state: ChatState, context: EntityAccessContext, query: RecordQuery, result: RecordQueryResult, *,
+    apps: list[str] | None, correlation_id: str, people_and_companies: bool, attributes: attr.AttributeBinding | None,
+    anchor: TimeAnchor, deadline: float,
+) -> str:
+    """How many records meet the question's other conditions in a state of work not done that it leaves out
+    (``_states_left_out``): counted by the engine, so through the same access check."""
+    asked = next((c for c in query.where if _states_left_out(c)), None)
+    if asked is None or query.cursor or result.approximate or clock.monotonic() >= deadline:
+        return ""
+    others = query.model_copy(update={
+        "where": [FieldCondition.model_validate({"field": STATE_CATEGORY, "in": _states_left_out(c)}) if c is asked else c
+                  for c in query.where],
+        "group_by": GroupBy(field=STATE_CATEGORY), "aggregate": Aggregate(), "limit": 0, "describe": [], "text": None,
+    })
+    try:
+        found = await run_record_query(
+            state["graph_provider"], context, others, apps=apps, correlation_id=correlation_id,
+            user_id=knowledge_user_id_of(state), people_and_companies=people_and_companies, attributes=attributes,
+            anchor=anchor, deadline_seconds=deadline - clock.monotonic(), pointers=False,
+        )
+    except (EntityAccessError, QueryNotRunnable):  # advice: it never turns a finished count into a failed lookup
+        logger.warning("record query %s states left out: did not run", correlation_id)
+        return ""
+    counts = [f"{count_text(g.count, complete=not found.approximate)} {g.key}" for g in found.groups]
+    return OPEN_LEFT_OUT.format(counts=", ".join(counts)) if counts else ""
 
 
 def _names_by_id(conditions: list[Any]) -> bool:
@@ -1062,7 +1111,7 @@ def render(
     query: RecordQuery, result: RecordQueryResult, *, shortener: Any = None,  # noqa: ANN401
     cite_refs: Mapping[str, str] | None = None, scope_note: str = "", people: Mapping[str, str] | None = None,
     recall: RecallCheck | None = None, possible: list[dict[str, Any]] | None = None,
-    judged: JudgeOutcome | None = None, caller_note: str = "", attribute_lines: list[str] | None = None,
+    judged: JudgeOutcome | None = None, caller_note: str = "", left_out: str = "", attribute_lines: list[str] | None = None,
     attributes: attr.AttributeBinding | None = None, anchor: TimeAnchor | None = None,
 ) -> str:
     """Totals first, then what was computed, then a page of rows to cite."""
@@ -1078,6 +1127,8 @@ def render(
             _APPROXIMATE_NOTE[result.stopped or "limit"] if result.approximate
             else f" ({'; '.join(result.not_exact)})" if result.not_exact else f" ({exact})"
         )]
+    if left_out:
+        lines.append(left_out)
     unsearchable = result.no_searchable_text
     if unsearchable and query.text is None:
         lines.append(NOT_SEARCHABLE_YET.format(n=unsearchable, m=total, why=_not_searchable_why(result)))

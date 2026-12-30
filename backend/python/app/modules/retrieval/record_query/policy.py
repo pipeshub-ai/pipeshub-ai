@@ -46,6 +46,12 @@ NOT_A_CARRIER_MSG = ("attached_to reads the files a ticket, page, mail, message,
 PERSON_NOT_MEMBER_ZERO = ("Person {person_id} is not a member's id, and this query matched nothing: if the id came "
                           "from an earlier answer, find the person again with search_entities.")
 
+# --- states of work ---------------------------------------------------------------------------------------------------
+
+# People say "open" for all that is not done; the state ``open`` holds only what its source calls neither started nor not
+# started. Said when a question names some of those states and reads as asking for all; counts of records the asker can open.
+OPEN_LEFT_OUT = 'Left out: {counts} (not done either: for everyday "open" ask for not_started, in_progress and open together).'
+
 # --- links ------------------------------------------------------------------------------------------------------------
 
 # The row read and the scan match a link of a relation in either direction, so the number counts both sides: the
@@ -150,6 +156,7 @@ __all__ = [
     "PERSON_NOT_MEMBER_ZERO",
     "NOT_A_CARRIER_MSG",
     "NO_READABLE_PARENT",
+    "OPEN_LEFT_OUT",
     "EITHER_DIRECTION",
     "OTHER_GROUP",
     "ROLE_NOT_WRITTEN",
