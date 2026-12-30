@@ -505,6 +505,8 @@ class TestStoredButNotRewritten:
         await _full_sync(conn, store)
 
         assert conn.full_sync_coverage().complete is True
+        assert conn.full_sync_coverage().read_failed is False
+        assert conn.last_sync_summary is None
 
     @pytest.mark.asyncio
     async def test_a_legacy_database_container_whose_retire_fails_stays_linked(self) -> None:
@@ -521,7 +523,12 @@ class TestStoredButNotRewritten:
         with patch.object(type(conn), "_get_database_parent_ref", parent_ref):
             unlinked = await _full_sync(conn, store)
 
-        assert conn.full_sync_coverage().complete is True
+        coverage = conn.full_sync_coverage()
+        assert coverage.complete is True
+        # The failed retire is still a read failure: the run is shown as partial, with its reason.
+        assert coverage.read_failed is True
+        assert conn.last_sync_summary == {
+            "skipped": "Removing some Notion databases that no longer exist failed; the next sync tries again."}
         wrongly, gone = _removed(store, notion, before, unlinked)
         assert gone == ["gone-page"]
         assert wrongly == []
