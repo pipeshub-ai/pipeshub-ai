@@ -2122,8 +2122,8 @@ class GoogleDriveWorkspacePermissionsMixin:
                 # (`_read_as_drive_manager`): its members are not taken to reach it through the drive only.
                 self.logger.warning(
                     f"A member group of shared drive {drive_id} could not be listed, so whether an active member can "
-                    "read its items' sharing is unknown. Items that need one keep their stored access and are read "
-                    "again next run. Adding an active Manager to the drive directly, not through a group, lets their "
+                    "read its items' sharing is unknown. Items that need one keep the access given on "
+                    "them directly and are read again in later runs. Adding an active Manager to the drive directly, not through a group, lets their "
                     "sharing be read"
                 )
             elif not managers and not writers:

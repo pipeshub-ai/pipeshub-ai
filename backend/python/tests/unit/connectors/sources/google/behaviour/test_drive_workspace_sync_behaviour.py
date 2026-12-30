@@ -39,7 +39,7 @@ from app.connectors.sources.google.common.connector_google_exceptions import (
 from app.connectors.sources.google.drive.team.connector import GoogleDriveTeamConnector
 from app.models.entities import FileRecord, User
 from app.models.permission import EntityType, Permission, PermissionType
-from tests.support.log_capture import logged_line
+from tests.support.log_capture import assert_not_logged, logged_line
 
 CONNECTOR_ID = "drive-workspace-1"
 ADMIN = "admin@example.com"
@@ -5572,9 +5572,8 @@ async def test_a_manager_group_the_directory_will_not_list_keeps_a_members_store
     assert BOB in ws.records.perm_emails("f")
     assert ws.incomplete
     # The log says so too, and does not state that the drive has no such member.
-    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
-    assert any("A member group of shared drive sd-1 could not be listed, so whether" in m for m in warnings)
-    assert not any("has no active member who can read" in m for m in warnings)
+    logged_line(caplog.records, logging.WARNING, "A member group of shared drive sd-1 could not be listed, so whether")
+    assert_not_logged(caplog.records, "has no active member who can read")
 
 
 async def test_a_member_group_that_holds_a_whole_domain_leaves_its_people_unknown(ws: Workspace) -> None:
