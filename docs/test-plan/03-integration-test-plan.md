@@ -257,7 +257,7 @@ Reading guide:
 |---|---|---|---|---|---|---|
 | E-ERA-JRN (Journal, execution store, outbox and sweepers) | Erasure steps delete journal, runs, receipts, data keys (crypto-shred) | see §2.19 | — | — | `session-erasure.mongo.itest.ts` | see §2.19 |
 | E-ERA-WSP (Workspace store, snapshots and warm pool) | Workspaces and objects erased | — | — | — | `session-erasure.test.ts` | see §2.19 |
-| E-ERA-SBX (Sandbox broker and run_code) | Broker `POST /v1/erase-session` removes sandbox folders | Broker down → step retried, erasure not marked done | — | — | `tests/unit/harness/sandbox_broker/test_docker_session_erase.py`, `sandbox-folder-erasure.test.ts` | see §2.19 |
+| E-ERA-SBX (Sandbox broker and run_code) | Broker `POST /v1/erase-session` removes sandbox folders | Broker down → step retried, erasure not marked done; every run records that it needed no engine → broker not asked | — | — | `tests/unit/harness/sandbox_broker/test_docker_session_erase.py`, `sandbox-folder-erasure.test.ts` | see §2.19 |
 | E-ERA-AUD (Audit chain and config audit) | `session.erased` and backfill batches recorded on the audit chain | — | — | — | `erasure-backfill.mongo.itest.ts` | — |
 
 ### LAB Labs, flags and rollout

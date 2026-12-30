@@ -6,11 +6,13 @@ import inspect
 import json
 import logging
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
 import pytest
 
 from app.migrations.graph_to_pg import __main__ as cli
+from app.migrations.graph_to_pg import model
 from app.migrations.graph_to_pg import stage as stage_mod
 from app.migrations.graph_to_pg.__main__ import Usage, main, parse, read_accept
 from app.migrations.graph_to_pg.checkpoints import (
@@ -22,6 +24,7 @@ from app.migrations.graph_to_pg.model import (
     EDGE,
     NODE,
     Fold,
+    access_digest,
     bucket,
     canonical,
     collapsed,
@@ -31,8 +34,20 @@ from app.migrations.graph_to_pg.model import (
     node_row,
 )
 from app.migrations.graph_to_pg.oracle import _classify, verify
-from app.migrations.graph_to_pg.ports import Page, Stream
-from app.migrations.graph_to_pg.stage import REFUSED_KEPT, GraphStage, Stores
+from app.migrations.graph_to_pg.pg import PgGraphWriter, refusal
+from app.migrations.graph_to_pg.ports import Page, Problem, Stream, UnknownShape
+from app.migrations.graph_to_pg.stage import (
+    KEYS_SHOWN,
+    PAGE,
+    REASONS_SHOWN,
+    REFUSED_KEPT,
+    GraphStage,
+    Stores,
+)
+from app.services.graph_db.postgres.graph_import import _bad_text
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def test_a_node_is_kept_as_the_provider_stores_it() -> None:
@@ -47,6 +62,92 @@ def test_a_node_without_a_string_key_is_refused(key: object) -> None:
         node_row("records", {"_key": key, "recordName": "Q3"})
 
 
+@pytest.mark.parametrize(("field", "opened", "closed"), [
+    ("accessRule", "OPEN", "RESTRICTED"), ("accessOnly", False, True), ("isDeletedAtSource", False, True), ("isInternal", False, True), ("hideWeburl", False, True)])
+def test_a_record_group_field_left_on_an_app_goes_only_while_it_closes_nothing(field: str, opened: object, closed: object) -> None:
+    app = {"_key": "kb", "name": "n", "type": "KB", "appGroup": "g", "scope": "personal", "isActive": True, "createdAtTimestamp": 1}
+    for value in (opened, None):
+        row = node_row("apps", {**app, field: value})
+        assert field not in row.doc and refusal(row) is None
+    reason = refusal(node_row("apps", {**app, field: closed}))
+    assert reason is not None and f"'{field}'" in reason and "RESTRICTED" not in reason
+    assert node_row("recordGroups", {"_key": "g", field: opened}).doc == {"id": "g", field: opened}      # only an app loses it
+
+
+@pytest.mark.parametrize("value", [float("nan"), "a\x00b", "\ud800"])
+def test_a_value_postgresql_cannot_store_is_a_refusal_too(value: object) -> None:
+    assert "cannot store" in (refusal(node_row("groups", {"_key": "g", "v": value})) or "")
+
+
+@pytest.mark.parametrize("bad", [{"v": float("nan")}, {"v": "a\x00b"}, {"v": "\ud800"}, {"relationshipType": "\ud800"}, {"_to": "records/\ud800"}])
+async def test_an_edge_postgresql_cannot_store_is_refused_alone(bad: dict) -> None:
+    good = {"_from": "records/a", "_to": "records/b", "relationshipType": "PARENT_CHILD"}
+    provider = SimpleNamespace(batch_create_edges=AsyncMock())
+    odd = edge_row("nodeRelations", {**good, **bad})
+    [(ident, why)] = await PgGraphWriter(provider, "o1").write([edge_row("nodeRelations", good), odd])
+    assert ident == odd.ident and "cannot store" in why and isinstance(bucket(odd), int)
+    [(edges, _)] = [c.args for c in provider.batch_create_edges.await_args_list]
+    assert [e["to_id"] for e in edges] == ["b"]      # the rest of the page is written
+
+
+@pytest.mark.parametrize(("kind", "coll", "accepted"), [
+    (EDGE, "mentionsEntity", True), (EDGE, "isOfType", True), (NODE, "records", True), (NODE, "topics", True),
+    *((EDGE, c, False) for c in ("authenticatedAs", "belongsTo", "inheritPermissions", "nodeRelations", "permission")),
+    *((NODE, c, False) for c in ("groups", "recordGroups", "roles", "sourceAccounts", "teams"))])
+@pytest.mark.parametrize("key", ["b", "\ud800"])
+async def test_a_refused_row_counts_and_one_the_access_check_reads_is_never_accepted(
+        kind: str, coll: str, accepted: bool, key: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    stage, jobs = _stage(1, 1, monkeypatch)
+    row = edge_row(coll, {"_from": "records/a", "_to": f"records/{key}", "v": "\x00"}) if kind == EDGE else node_row(coll, {"_key": key, "v": "\x00"})
+    stream = Stream(kind, coll)
+    jobs._written.add(stream.name)
+    monkeypatch.setattr(stage.s.reader, "page", AsyncMock(return_value=Page([row], None)))
+    monkeypatch.setattr(stage.s.reader, "streams", AsyncMock(return_value=[stream]))
+    monkeypatch.setattr(stage.s.reader, "count", AsyncMock(return_value=1))
+    monkeypatch.setattr(stage_mod.PgGraphWriter, "write", AsyncMock(return_value=[(row.ident, "no")]))
+    code, report = await stage.bulk()
+    assert (code, report["ok"], report["refused"], report["unaccepted"]) == (3, False, 1, 1)
+    assert ("instead" in report["refused_rows"][0]) is not accepted
+    (tmp_path / "a.json").write_text(json.dumps(report["refused_rows"]))
+    accept = read_accept(str(tmp_path / "a.json"))
+    code, report = await stage.bulk(accept=accept)
+    assert (code, report["unaccepted"]) == ((0, 0) if accepted else (3, 1))
+    pg = SimpleNamespace(census=AsyncMock(return_value={}))
+    assert not (await verify(stage.s.reader, pg))["ok"]
+    report = await verify(stage.s.reader, pg, accept=accept)
+    assert report["ok"] is accepted and report["unexplained"] == (0 if accepted else 1)
+    assert [(d["diff"], d["accepted"], "instead" in d) for d in report["diffs"]] == [("missing", accepted, not accepted)]
+    if kind == NODE:
+        code, report, _ = await stage.preflight(accept, nodes=True)
+        assert (code, [("cannot be accepted" in p["detail"], p["accepted"]) for p in report["problems"]]) == (0 if accepted else 3, [(not accepted, accepted)])
+
+
+@pytest.mark.parametrize(("other", "acceptable"), [
+    ({"type": "GROUP"}, False), ({"role": "WRITER"}, False), ({"someField": 1}, False), ({"updatedAtTimestamp": 5}, True)])
+async def test_a_kept_grant_stands_for_a_lost_one_of_its_pair_only_when_it_gives_the_same_access(
+        other: dict, acceptable: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    stage, jobs = _stage(1, 0, monkeypatch)
+    grant = {"_from": "users/u", "_to": "records/r", "type": "USER", "role": "READER"}
+    kept, lost = edge_row("permission", grant), edge_row("permission", {**grant, **other})
+    assert kept.ident == lost.ident
+    stream = Stream(EDGE, "permission")
+    jobs._written.add(stream.name)
+    monkeypatch.setattr(stage.s.reader, "page", AsyncMock(return_value=Page([kept, lost], None)))
+    monkeypatch.setattr(stage.s.reader, "streams", AsyncMock(return_value=[stream]))
+    monkeypatch.setattr(stage_mod.PgGraphWriter, "write", AsyncMock(return_value=[(lost.ident, "no")]))
+    code, report = await stage.bulk()
+    assert (code, report["unaccepted"]) == (3, 1)
+    monkeypatch.setattr(stage_mod.PgGraphReader, "census", AsyncMock(return_value={(EDGE, "permission"): 1}))
+    monkeypatch.setattr(stage_mod.PgGraphReader, "page", AsyncMock(return_value=([kept], None)))
+    everything = frozenset(entry(kept.ident, d, digest(r)) for d in ("missing", "collapsed") for r in (kept, lost))
+    code, report = await stage.verify(accept=everything)
+    assert (code, report["refused_unaccepted"]) == (3, 1)      # bulk refused it: red while the copy runs, whatever the compare says
+    jobs.progress = None      # as after ``reset --yes``: only the rows can tell now
+    code, report = await stage.verify(accept=everything)
+    assert (code, [(d["diff"], d["accepted"], "instead" in d) for d in report["diffs"]]) == (
+        (0, [("collapsed", True, False)]) if acceptable else (3, [("missing", False, True)]))
+
+
 def test_an_edge_takes_the_key_the_postgres_writer_gives_it() -> None:
     grant = edge_row("permission", {"_key": "k", "_from": "users/u1", "_to": "records/r1", "type": "USER", "role": "READER"})
     assert (grant.kind, grant.coll, grant.key) == (EDGE, "permission", ("users", "u1", "records", "r1", "USER"))
@@ -55,6 +156,16 @@ def test_an_edge_takes_the_key_the_postgres_writer_gives_it() -> None:
     assert (link.coll, link.key[-1]) == ("nodeRelations", "LINKED_TO")         # a link is a nodeRelations row keyed by its type
     child = edge_row("nodeRelations", {"_from": "records/a", "_to": "records/b", "relationshipType": "PARENT_CHILD"})
     assert child.key[-1] == ""
+
+
+def test_a_link_reference_takes_the_key_the_link_writer_gives_it_and_an_unknown_kind_none() -> None:
+    def key(**doc: object) -> str:
+        return edge_row("linkRefs", {"_from": "records/r1", "_to": "linkKeys/k1", **doc}).key[4]
+    assert key(kind="LIVES_AT", dependent=False) == key(kind="LIVED_AT", dependent=False) == "at"
+    assert key(kind="REFERS_TO", relation="LINKED_TO", matchedBy="url", part="p1") == "REFERS_TO\x1fLINKED_TO\x1fp1"
+    for doc in ({}, {"kind": "SOMETHING_NEW"}, {"kind": "REFERS_TO", "part": "p1"}, {"kind": "REFERS_TO", "relation": "LINKED_TO"}):
+        with pytest.raises(ValueError, match="linkRefs edge of kind"):
+            key(**doc)
 
 
 def test_the_fold_is_order_free_and_sees_any_change() -> None:
@@ -102,7 +213,7 @@ async def test_a_usage_error_exits_2_before_any_store_is_opened(tmp_path) -> Non
         bad.write_text(text)       # a bare row name, or an entry without its digest, accepts nothing: it is refused
         assert await main(["verify", "--accept", str(bad)], build) == 2
     good = tmp_path / "ok.json"
-    good.write_text(json.dumps([{"row": "r", "diff": "missing", "digest": "00"}]))
+    good.write_text(json.dumps([{"row": "r", "diff": "missing", "digest": "00", "refused_because": "as bulk prints it"}]))
     assert read_accept(str(good)) == frozenset({("r", "missing", "00")})
 
 
@@ -197,10 +308,63 @@ async def test_the_progress_stays_in_its_budget_and_is_saved_after_each_write(mo
     assert jobs.saves >= 60 and all(st["done"] for st in jobs.progress["streams"].values())
 
 
+async def test_a_job_whose_refusals_have_no_reason_yet_goes_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    stage, jobs = _stage(3, 2, monkeypatch)
+    await stage.bulk()
+    jobs.progress["refused"] = [e[:2] for e in jobs.progress["refused"]]      # as an earlier build kept them
+    code, report = await stage.bulk()
+    assert (code, report["unaccepted"], [e["refused_because"] for e in report["refused_rows"]]) == (3, 2, [None, None])
+
+
+def test_the_digest_of_a_row_with_text_utf8_cannot_carry_and_of_an_ordinary_one() -> None:
+    good = {"_key": "a", "name": "é \"q\"", "n": 1.0}
+    assert f"{digest(node_row('apps', good)):064x}" == "48a836f1703ce3cb6b868300f6ef87d3377ff364effce4351b87d49b53795511"      # accept files and saved jobs hold it
+    odd = [digest(node_row("apps", {**good, "name": name})) for name in ("\ud800", "\ud801", "\\ud800")]
+    assert len({*odd, digest(node_row("apps", good))}) == 4
+
+
+async def test_a_node_with_text_utf8_cannot_carry_is_named_by_preflight_and_by_bulk(monkeypatch: pytest.MonkeyPatch) -> None:
+    stage, _ = _stage(1, 1, monkeypatch)
+    row = node_row("apps", {"_key": "a", "name": "\ud800"})
+    monkeypatch.setattr(stage.s.reader, "page", AsyncMock(return_value=Page([row], None)))
+    monkeypatch.setattr(stage.s.reader, "streams", AsyncMock(return_value=[Stream(NODE, "apps")]))
+    code, report, _ = await stage.preflight(nodes=True)
+    [named] = report["problems"][0]["keys"]
+    assert code == 3 and named["row"] == row.ident
+    code, report = await stage.bulk()
+    assert code == 3 and {k: report["refused_rows"][0][k] for k in named} == named      # one accept entry covers both
+
+
+@pytest.mark.parametrize(("char", "shown"), [("é", "é"), ("😀", "😀"), ('"', '"'), ("\x01", "\x01"), ("\x00", "\\0"), ("\ud800", "\\ud800")])
+async def test_reasons_that_grow_when_escaped_still_fit_the_saved_progress(char: str, shown: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    stage, jobs = _stage(60, 0, monkeypatch)
+
+    async def write(_self: object, rows: list) -> list:
+        jobs._written.add(f"{NODE}:{rows[0].coll}")
+        return [(r.ident, char * 400) for r in rows]
+    monkeypatch.setattr(stage_mod.PgGraphWriter, "write", write)
+    code, report = await stage.bulk()      # the fake store refuses a progress over the limit, as the real one does
+    rows = report["refused_rows"]
+    assert not _bad_text(jobs.progress)      # the job state is jsonb
+    assert (code, len(rows)) == (3, REFUSED_KEPT) and all(r["row"] and len(r["digest"]) == 64 for r in rows)
+    assert all(r["refused_because"].startswith(shown) for r in rows)
+
+
+async def test_an_unknown_shape_is_a_problem_no_accept_list_covers(monkeypatch: pytest.MonkeyPatch) -> None:
+    stage, _ = _stage(2, 0, monkeypatch)
+    held = entry("r", "collapsed", 1)
+    monkeypatch.setattr(stage.s.reader, "preflight", AsyncMock(return_value=[Problem("collapsed", "two rows become one", (held,))]))
+    monkeypatch.setattr(stage.s.reader, "page", AsyncMock(side_effect=[UnknownShape("a node in 2 collections"), Page([], None)]))
+    code, report, _ = await stage.preflight(frozenset({held}), nodes=True)
+    assert code == 3 and [(p["code"], p["accepted"]) for p in report["problems"]] == [("collapsed", True), ("unknown_shape", False)]
+    assert stage.s.reader.page.await_count == 2      # the other collections are still checked
+
+
 async def test_a_later_accept_list_judges_the_refusals_again(monkeypatch: pytest.MonkeyPatch) -> None:
     stage, _ = _stage(3, 2, monkeypatch)
     code, report = await stage.bulk()
     assert (code, report["unaccepted"]) == (3, 2)
+    assert {e["refused_because"] for e in report["refused_rows"]} == {"refused"}
     accept = frozenset((e["row"], e["diff"], e["digest"]) for e in report["refused_rows"])
     code, report = await stage.bulk(accept=accept)      # every stream is done: nothing is read again, the refusals are judged again
     assert (code, report["unaccepted"], report["refused"]) == (0, 0, 2)
@@ -208,12 +372,39 @@ async def test_a_later_accept_list_judges_the_refusals_again(monkeypatch: pytest
     assert (code, report["unaccepted"]) == (3, 2)
 
 
+async def test_preflight_names_the_nodes_a_schema_refuses_by_reason_and_reads_each_page_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    stage, _ = _stage(1, 0, monkeypatch)
+    asked = []
+    pages = {None: [{"createdAtTimestamp": "sk-live-1"}] * 30, "30": [{"odd": 1}], "31": [{f"odd{n}": 1} for n in range(REASONS_SHOWN)]}
+    good = {"name": "n", "type": "t", "appGroup": "g", "scope": "team", "isActive": True, "createdAtTimestamp": 1}
+
+    async def page(_stream: Stream, after: str | None, limit: int) -> Page:
+        asked.append((after, limit))
+        start = int(after or 0)
+        rows = [node_row("apps", {"_key": f"a{start + i}", **good, **bad}) for i, bad in enumerate(pages[after])]
+        return Page([*rows, node_row("apps", {"_key": f"ok{start}", **good})], {None: "30", "30": "31"}.get(after))
+    monkeypatch.setattr(stage.s.reader, "page", page)
+    code, report, _ = await stage.preflight(nodes=True)
+    assert code == 3 and asked == [(None, PAGE[NODE]), ("30", PAGE[NODE]), ("31", PAGE[NODE])]
+    first, second, *rest = report["problems"]
+    assert first["detail"].startswith("30 nodes: ") and all(x in first["detail"] for x in ("'apps'", "createdAtTimestamp"))
+    assert len(first["keys"]) == KEYS_SHOWN and "'odd'" in second["detail"] and "sk-live" not in json.dumps(report)
+    assert len(rest) == REASONS_SHOWN - 1 and rest[-1]["detail"] == "2 nodes: other reasons"
+    accept = frozenset((k["row"], k["diff"], k["digest"]) for p in report["problems"] for k in p["keys"])
+    accepted = [p["accepted"] for p in (await stage.preflight(accept, nodes=True))[1]["problems"]]
+    assert accepted == [False] + [True] * REASONS_SHOWN      # more rows than it names: never accepted
+    assert (await stage.preflight())[0] == 0 and len(asked) == 6      # as bulk calls it: no node is read
+
+
 def test_two_grants_on_one_pair_are_one_row_and_a_preflight_problem_verify_names_alike() -> None:
     a = edge_row("permission", {"_from": "users/u1", "_to": "records/r1", "type": "USER", "role": "READER"})
     b = edge_row("permission", {"_from": "users/u1", "_to": "records/r1", "type": "GROUP", "role": "WRITER"})
     assert (a.ident, bucket(a)) == (b.ident, bucket(b)) and a.key != b.key      # PostgreSQL keeps one grant per pair
     [problem] = collapsed([a, b, a])
-    assert sorted(problem.keys) == sorted({entry(a.ident, "collapsed", digest(a)), entry(b.ident, "collapsed", digest(b))})
+    assert sorted(problem.keys) == sorted({entry(a.ident, "missing", digest(a)), entry(b.ident, "missing", digest(b))})      # another access
+    later = edge_row("permission", {"_from": "users/u1", "_to": "records/r1", "type": "USER", "role": "READER", "updatedAtTimestamp": 5})
+    [problem] = collapsed([a, later])
+    assert sorted(problem.keys) == sorted({entry(a.ident, "collapsed", digest(a)), entry(a.ident, "collapsed", digest(later))})
     assert collapsed([a, a]) == []                                                # the same row twice loses nothing
     link = edge_row("recordLinks", {"_from": "records/a", "_to": "records/b", "relationshipType": "LINKED_TO", "x": 1})
     legacy = edge_row("nodeRelations", {"_from": "records/a", "_to": "records/b", "relationshipType": "LINKED_TO", "x": 2})
@@ -246,8 +437,31 @@ async def test_the_deployment_closes_the_source_through_its_provider(monkeypatch
 def test_a_row_is_judged_by_its_digests_in_any_order() -> None:
     assert _classify("r", [1, 2], [2, 1]) is None                       # two grants of a pair written in one call both stand: equal
     assert _classify("r", [3, 3], [3]) == ("collapsed_equal", [])
+    assert _classify("r", [1, 1, 2], [1, 2], same_access=False) == ("collapsed_equal", [])       # a repeated grant is gone, no different one
+    assert _classify("r", [1, 1, 2], [1], same_access=False) == ("missing", [entry("r", "missing", 2)])
+    assert _classify("r", [1, 1, 2], [1, 2])[0] == "collapsed"
     assert _classify("r", [1, 2], [2])[0] == "collapsed"
     assert _classify("r", [1], [])[0] == "missing" and _classify("r", [], [1])[0] == "extra" and _classify("r", [1], [2])[0] == "changed"
+
+
+async def test_verify_tells_a_repeated_grant_from_a_lost_one() -> None:
+    grant = {"_from": "users/u", "_to": "records/r", "type": "USER", "role": "READER"}
+    a, b = edge_row("permission", grant), edge_row("permission", {**grant, "role": "WRITER"})
+    everything = frozenset(entry(a.ident, d, digest(r)) for d in ("missing", "collapsed") for r in (a, b))
+    stream = Stream(EDGE, "permission")
+    reader = SimpleNamespace(streams=AsyncMock(return_value=[stream]), page=AsyncMock(return_value=Page([a, a, b], None)), count=AsyncMock(return_value=3))
+    for kept, ok, diff in (([a, b], True, "collapsed_equal"), ([a], False, "missing")):
+        pg = SimpleNamespace(census=AsyncMock(return_value={(EDGE, "permission"): len(kept)}), page=AsyncMock(return_value=(kept, None)))
+        report = await verify(reader, pg, accept=everything)
+        assert (report["ok"], [(d["diff"], d["accepted"]) for d in report["diffs"]]) == (ok, [(diff, ok)])
+
+
+def test_a_large_group_reads_the_access_of_each_row_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[object] = []
+    monkeypatch.setattr(model, "access_digest", lambda r: seen.append(r) or access_digest(r))
+    grant = {"_from": "users/u", "_to": "records/r", "type": "USER", "role": "READER"}
+    [problem] = collapsed([edge_row("permission", {**grant, "n": n}) for n in range(500)])
+    assert len(seen) == 500 and len(problem.keys) == 500 and {k[1] for k in problem.keys} == {"missing"}
 
 
 def test_an_accepted_collapse_covers_only_postgres_keeping_the_sources_own_rows() -> None:

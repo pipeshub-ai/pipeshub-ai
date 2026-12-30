@@ -16,7 +16,7 @@ info:
     ## Behaviour common to every route
     App-level middleware runs before any router, so the following applies to every operation below, before authentication, unless an exception is named.
 
-    **Markup filter.** A query value, or any string in a JSON or form-encoded body, that looks like markup is refused with `400 HTTP_BAD_REQUEST`. The message names where the value was, for example `HTML tags, scripts, and XSS content are not allowed in the field "name".` or `... in the query parameter "search".` (a field name that is not a plain identifier path reads `the request`), and says what counted: text in angle brackets such as `<id>` counts as an HTML tag, an encoded script tag counts, or script content such as `onclick=`, `javascript:` or `data:text/html` counts. A string over 100,000 characters is refused as too long instead: `The value of the field "name" is too long: it has more than 100,000 characters, the most a value may have. Please shorten it and try again.` It looks for an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), and any string longer than 100,000 characters. A string the filter lets through is rewritten before the route sees it: the filter trims surrounding whitespace, drops a lone `<` together with everything after it (`a < b` arrives as `a`), and escapes `>` as `&gt;`, except in the name of a team, collection, folder or file, or a search for one, that holds no `<`: that `>` is kept. POST and PUT under `/agents/`, `/conversations/`, `/connectors` and `/api-toolsets`, and POST, PUT and PATCH under `/skills`, skip the filter. So does the question of a search: the `query` string of a JSON body sent to `POST /search` or `POST /retrieve` is neither checked nor rewritten, unless it is longer than 100,000 characters. Nor is the `search` of `GET /agents`, which is only compared with names, descriptions and tags. On `POST /mcp`, the same holds for the free-text argument of a chat or search tool call, for the source-text fields of the code tools (`pipeshub_code_search`'s `pattern` and `path`, `pipeshub_code_semantic_search`'s `query`, `pipeshub_code_read`'s `qualified_name` and `file_path`, `pipeshub_code_outline`'s `file_path`), and for each `citations[].quote` of a `pipeshub_show_citations` call, which is text copied from a record (a Slack message's `<!here>` included).
+    **Markup filter.** A query value, or any string in a JSON or form-encoded body, that looks like markup is refused with `400 HTTP_BAD_REQUEST`. The message names where the value was, for example `HTML tags, scripts, and XSS content are not allowed in the field "name".` or `... in the query parameter "search".` (a field name that is not a plain identifier path reads `the request`), and says what counted: text in angle brackets such as `<id>` counts as an HTML tag, an encoded script tag counts, or script content such as `onclick=`, `javascript:` or `data:text/html` counts. A string over 100,000 characters is refused as too long instead: `The value of the field "name" is too long: it has more than 100,000 characters, the most a value may have. Please shorten it and try again.` It looks for an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), and any string longer than 100,000 characters. A string the filter lets through is rewritten before the route sees it: the filter trims surrounding whitespace, drops a lone `<` together with everything after it (`a < b` arrives as `a`), and escapes `>` as `&gt;`, except in the name of a team, collection, folder or file, or a search for one, in which every `<` is followed by a space, a digit, `=` or another `<`: that name is kept as typed, without the whitespace around it. In such a name or search a comparison with both `<` and `>`, such as `x <5 & y> 3`, is not read as an HTML tag when a digit or `=` follows every `<`, with or without spaces between. POST and PUT under `/agents/`, `/conversations/`, `/connectors` and `/api-toolsets`, and POST, PUT and PATCH under `/skills`, skip the filter. So does the question of a search: the `query` string of a JSON body sent to `POST /search` or `POST /retrieve` is neither checked nor rewritten, unless it is longer than 100,000 characters. Nor is the `search` of `GET /agents`, which is only compared with names, descriptions and tags. On `POST /mcp`, the same holds for the free-text argument of a chat or search tool call, for the source-text fields of the code tools (`pipeshub_code_search`'s `pattern` and `path`, `pipeshub_code_semantic_search`'s `query`, `pipeshub_code_read`'s `qualified_name` and `file_path`, `pipeshub_code_outline`'s `file_path`), and for each `citations[].quote` of a `pipeshub_show_citations` call, which is text copied from a record (a Slack message's `<!here>` included).
 
     **Body parsers.** `application/json` bodies (up to 10 MB, 5 MB on `/mcp`) and `application/x-www-form-urlencoded` bodies (up to 100 KB and 1000 fields) are parsed for every method. A JSON body that does not parse or whose top level is not an object or an array (a bare string, number, `true`, `false` or `null`), or a body shorter or longer than its `Content-Length`, is answered `400 HTTP_BAD_REQUEST` (`The request body is not valid JSON.`, `The request body does not match its Content-Length.`), a body past these limits `413 HTTP_PAYLOAD_TOO_LARGE`, and an unsupported content encoding or character set `415 HTTP_UNSUPPORTED_MEDIA_TYPE`; a JSON body over 5 MB on `/mcp` gets its `413` as a JSON-RPC error (see `POST /mcp`). Form values arrive as text and the request validators do not convert them, so a number, a boolean or a free-form object sent form-encoded is refused (`400 VALIDATION_ERROR`) or read as a string. A list sent form-encoded is read as a list only when its key repeats, so a single value or an empty list cannot be sent. The form media type is therefore listed only on operations whose body is a flat object of text fields: every value a string (string enums included), with no lists or nested objects.
 
@@ -7676,6 +7676,10 @@ components:
             wrong secret is `401 invalid_client`.
       required:
         - token
+      example:
+        token: "<token>"
+        client_id: "<your client ID>"
+        client_secret: "<your client secret>"
     OAuthIntrospectRequest:
       type: object
       description: |
@@ -7702,6 +7706,10 @@ components:
             (missing or wrong - `401 invalid_client`); a public client sends only `client_id`.
       required:
         - token
+      example:
+        token: "<token>"
+        client_id: "<your client ID>"
+        client_secret: "<your client secret>"
     OAuthIntrospectResponse:
       type: object
       description: |
@@ -25304,7 +25312,7 @@ components:
             - ENABLE_NAMED_ENTITY_EXTRACTION: Extract typed named entities while indexing (default: false; always on when the deployment sets HIGH_ACCURACY_MODE=true)
             - KNOWLEDGE_GRAPH_TOOLS (advanced): Agents get the knowledge-graph entity tools and the guidance for them (default: true)
             - KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES (advanced): Those tools also find colleagues, companies and extracted named entities (default: true)
-            - KNOWLEDGE_GRAPH_RECORD_QUERY (advanced): With KNOWLEDGE_GRAPH_TOOLS on, agents get find_records, which filters, counts, totals and groups the records the user may open, and marks a total approximate when a query reaches its scan limit; not on the PostgreSQL graph store (default: false)
+            - KNOWLEDGE_GRAPH_RECORD_QUERY (advanced): With KNOWLEDGE_GRAPH_TOOLS on, agents get find_records, which filters, counts, totals and groups the records the user may open, and marks a total approximate when a query reaches its scan limit; not on the PostgreSQL graph store (default: true)
             - ENABLE_ARTIFACT_WRITE (advanced): While indexing, also store each new version of a record's processed content as a set of files (default: false)
             - ENABLE_ARTIFACT_READ_SHADOW (advanced): Also read those files when a record is read and compare them with the stored record; answers still come from the stored record (default: false)
             - ENABLE_ARTIFACT_READ (advanced): Read those files instead of the stored record, falling back to the stored record (default: false)
@@ -25700,7 +25708,7 @@ components:
       additionalProperties: false
       description: |
         Success response from getAIModelsProviders. Returns the stored models
-        bucket map. Each entry's `configuration` includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the saved `identityForwarding*` settings (when stored). The service API key is never returned; a credential-bearing header template value reads as `****************`.
+        bucket map. Each entry's `configuration` includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, `servedOnGpu`, and the saved `identityForwarding*` settings (when stored). The service API key is never returned; a credential-bearing header template value reads as `****************`.
       required:
         - status
         - models
@@ -25746,7 +25754,7 @@ components:
       description: |
         Success response from getModelsByType. Returns stored provider entries
         for a single model type bucket (not the flattened available-models shape).
-        Each entry's `configuration` includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the saved `identityForwarding*` settings (when stored). The service API key is never returned; a credential-bearing header template value reads as `****************`.
+        Each entry's `configuration` includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, `servedOnGpu`, and the saved `identityForwarding*` settings (when stored). The service API key is never returned; a credential-bearing header template value reads as `****************`.
       required:
         - status
         - models
@@ -27075,7 +27083,7 @@ components:
         Provider-specific configuration stored on each AI model entry.
 
         **Read shape:** user-facing GET responses return only `model`,
-        `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, `authMethod`, and the
+        `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, `servedOnGpu`, `authMethod`, and the
         `identityForwarding*` settings (when stored). Values are copied as-is,
         except that the value of a credential-bearing header template (such as
         `Authorization`) is replaced by `****************`; send the placeholder
@@ -27223,6 +27231,12 @@ components:
             Provider rate limit for this model (beta, embedding models only). Returned by GET. On
             update, leave the key out to keep the stored value, or send `null` to clear it. A
             non-null value on any other model type is rejected with 400.
+        servedOnGpu:
+          type: boolean
+          description: |
+            The embedding server you run has a GPU: it gets larger batches, several at a time. Without it, a
+            server on a private address gets small batches, one at a time, unless `rateLimit` sets a limit.
+            Embedding models of Ollama, LM Studio, LiteLLM proxy and OpenAI-compatible servers only. Returned by GET.
         identityForwardingEnabled:
           type: boolean
           description: Forward the caller's identity to the gateway. Written through the connection identity-forwarding route.
@@ -32611,7 +32625,7 @@ components:
 
         Each entry's `configuration` is cut down to the public allowlist
         (`model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`,
-        and the saved `identityForwarding*` settings), so provider credentials
+        `servedOnGpu`, and the saved `identityForwarding*` settings), so provider credentials
         such as API keys, and the identity forwarding service API key, are never
         returned here. A credential-bearing header template value reads as
         `****************`.
@@ -40463,11 +40477,13 @@ paths:
           description: Callback URI (must match registered URI)
         - name: scope
           in: query
-          required: true
+          required: false
           schema:
             type: string
-            minLength: 1
-          description: Space-separated list of requested scopes
+          description: >-
+            Space-separated list of requested scopes. Left out or blank, the request is for every
+            scope the app may hold (RFC 6749 §3.3); for a dynamically registered client, the scopes
+            it was given at registration. An app allowed no scope is then refused with `invalid_scope`.
           example: "openid profile email read:records"
         - name: state
           in: query
@@ -82958,7 +82974,10 @@ paths:
 
         **Admin Only:**
 
-        Requires organization admin privileges.
+        Requires organization admin privileges. A connected app (an OAuth app or a personal access
+        token) with a knowledge limit is refused with `403`, as `POST /connectors` refuses it: a
+        limit names only what exists. It is refused before Google or the configuration manager is
+        called, so nothing is stored, created or turned on.
       operationId: getTokenFromCode
       security:
         - bearerAuth: []
@@ -83061,7 +83080,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The caller is not an admin of this organization, or the OAuth token lacks the `connector:write` scope
+          description: |
+            The caller is not an admin of this organization, or the OAuth token lacks the `connector:write` scope,
+            or the caller is a connected app with a knowledge limit ("This connected app is limited to some of
+            your sources, so it cannot add a new one. Add it in PipesHub, or use a token without a limit.").
           content:
             application/json:
               schema:
@@ -96909,7 +96931,7 @@ paths:
       summary: Get models by type
       description: |
         Get all configured models of a specific type (admin-only). Each entry's `configuration`
-        includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the
+        includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, `servedOnGpu`, and the
         saved `identityForwarding*` settings (when stored). Unless `reveal=true` is passed, the
         service API key is omitted and a credential-bearing header template value reads as
         `****************`. `message` is `Found {n} {modelType} models`, or
@@ -99856,7 +99878,7 @@ paths:
         - ENABLE_NAMED_ENTITY_EXTRACTION: Extract typed named entities while indexing (default: false; always on when the deployment sets HIGH_ACCURACY_MODE=true)
         - KNOWLEDGE_GRAPH_TOOLS: Agents get the knowledge-graph entity tools and the guidance for them (default: true)
         - KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES: Those tools also find colleagues, companies and extracted named entities (default: true)
-        - KNOWLEDGE_GRAPH_RECORD_QUERY: With KNOWLEDGE_GRAPH_TOOLS on, agents get find_records, which filters, counts, totals and groups the records the user may open, and marks a total approximate when a query reaches its scan limit; not on the PostgreSQL graph store (default: false)
+        - KNOWLEDGE_GRAPH_RECORD_QUERY: With KNOWLEDGE_GRAPH_TOOLS on, agents get find_records, which filters, counts, totals and groups the records the user may open, and marks a total approximate when a query reaches its scan limit; not on the PostgreSQL graph store (default: true)
         - ENABLE_KH_SCOPE_LISTING (Labs: All Records Cache): Build the All Records listing from per-connector visibility stored after each sync (Neo4j only; default: false)
         - ENABLE_KH_EXACT_TOTALS (Labs: Exact Totals in All Records): Count every item of an All Records list instead of possibly stopping above 10,000; `totalCapped` still marks a total that may not be exact, as while a long count runs or a source is syncing (PostgreSQL only; default: false)
         - ENABLE_KNOWLEDGE_GRAPH_VIEW (Labs: Knowledge Graph): Show the graph page, the code graph and the permission-aware knowledge graph; while off, the /graph routes refuse both (default: false)
@@ -101290,7 +101312,7 @@ paths:
         as stored and without an envelope: `{}` when nothing has been
         configured, otherwise the model-type buckets plus `modelRoles`. Each
         entry's `configuration` includes `model`, `modelFriendlyName`,
-        `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the saved
+        `dimensions`, `defaultReasoningEffort`, `rateLimit`, `servedOnGpu`, and the saved
         `identityForwarding*` settings (when stored). Provider credentials (API
         keys and the like) and the service API key are never returned; a
         credential-bearing header template value reads as `****************`.
@@ -101454,7 +101476,7 @@ paths:
         Retrieve all configured AI model provider entries grouped by model type
         (admin-only). Returns the stored KV shape under `models`, not the flattened
         list from getAvailableModelsByType. Each entry's `configuration` includes
-        `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the
+        `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, `servedOnGpu`, and the
         saved `identityForwarding*` settings (when stored). The service API key is
         never returned; a credential-bearing header template value reads as
         `****************`.
@@ -107771,6 +107793,9 @@ paths:
                   items: { type: string, pattern: '^n:[A-Za-z0-9_-]{1,64}$' }
                 all: { type: boolean, enum: [true] }
                 conversationId: { type: string, pattern: '^[A-Za-z0-9_-]{1,128}$' }
+            example:
+              action: read
+              ids: ['n:abc123']
       responses:
         '200':
           description: What changed
@@ -107817,6 +107842,8 @@ paths:
                   maxItems: 100
                   items: { type: string, pattern: '^n:[A-Za-z0-9_-]{1,64}$' }
                 all: { type: boolean, enum: [true] }
+            example:
+              ids: ['n:abc123']
       responses:
         '200':
           description: What was deleted
@@ -109994,6 +110021,32 @@ paths:
                   orgIds: { type: array, items: { type: string } }
         '401': { description: Missing or invalid worker credential (an attempt token or a user token is refused) }
         '503': { description: "Memory's parts cannot be read; the projector leaves the index as it is and tries again" }
+
+  /agent-harness/internal/memory-index/deleted-orgs:
+    get:
+      tags: [Agent Harness Internal]
+      summary: List the orgs whose own record says deleted
+      operationId: internalMemoryIndexDeletedOrgs
+      x-internal: true
+      description: |
+        For the memory projector's reconcile round, which deletes every point of these orgs.
+        All of them or an error, never a part: an org that is only absent elsewhere is not
+        deleted. Ids only.
+      security:
+        - harnessWorkerCredential: []
+      responses:
+        '200':
+          description: The answer
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [orgIds]
+                properties:
+                  orgIds: { type: array, items: { type: string } }
+        '401': { description: Missing or invalid worker credential (an attempt token or a user token is refused) }
+        '503': { description: "The deleted orgs cannot all be listed; the projector deletes nothing and tries again" }
 
   /agent-harness/internal/memory-index/orgs/{orgId}/partitions:
     get:

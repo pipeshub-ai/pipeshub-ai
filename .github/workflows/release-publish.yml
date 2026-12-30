@@ -287,6 +287,8 @@ jobs:
           KEYS: ${{ vars.PIPESHUB_LICENSE_PUBLIC_KEYS }}
         run: echo "keys=$(printf '%s' "$KEYS" | tr '\r\n' '  ')" >> "$GITHUB_OUTPUT"
 
+      # No build cache, here and for the sandbox: GitHub gives a tag's cache to that tag only, so the next release cannot
+      # read it, and writing the app's took 30 to 40 minutes.
       - name: Build and push candidate
         id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -307,8 +309,6 @@ jobs:
             PIPESHUB_LICENSE_KEYS_REQUIRED=true
           tags: |
             ${{ env.IMAGE }}:${{ needs.resolve.outputs.candidate }}${{ matrix.variant == 'slim' && '-slim' || '' }}
-          cache-from: type=gha,scope=${{ matrix.variant }}
-          cache-to: type=gha,scope=${{ matrix.variant }},mode=max
 
       # Every later job takes the image by this digest, never by the candidate tag, which can move.
       - name: Record the candidate's digest
@@ -367,8 +367,6 @@ jobs:
           tags: |
             ${{ env.SANDBOX_IMAGE }}:${{ needs.resolve.outputs.candidate }}
             ${{ env.SANDBOX_IMAGE }}:${{ needs.resolve.outputs.candidate }}-slim
-          cache-from: type=gha,scope=sandbox
-          cache-to: type=gha,scope=sandbox,mode=max
 
       # Every later job takes the image by this digest, never by the candidate tag, which can move.
       - name: Record the candidate's digest
@@ -750,34 +748,25 @@ jobs:
   # promoted, on either architecture. Trivy runs from a digest-pinned image, never
   # a moving action tag.
   scan:
-    name: Scan ${{ matrix.ref }} (${{ matrix.arch }})
-    needs: [resolve, build, build-sandbox, build-stores]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        ref: [app, app-slim, sandbox, migrate, postgres-18, postgres-17]
-        arch: [amd64, arm64]
-    steps:
-      - name: Collect the candidate digests
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: candidate-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/candidates
+    name: Scan
+    needs: build
+    uses: ./.github/workflows/release-scan.yml
+    with:
+      images: '["app", "app-slim"]'
 
-      - name: Trivy (CRITICAL, fixable)
-        env:
-          WHICH: ${{ matrix.ref }}
-          ARCH: ${{ matrix.arch }}
-          TRIVY_IMAGE: aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
-        run: |
-          set -euo pipefail
-          ref="$(cat "$RUNNER_TEMP/candidates/${WHICH}.ref")"
-          docker run --rm "$TRIVY_IMAGE" image --no-progress --exit-code 1 --platform "linux/${ARCH}" \
-            --severity CRITICAL --ignore-unfixed --scanners vuln "$ref"
+  scan-sandbox:
+    name: Scan
+    needs: build-sandbox
+    uses: ./.github/workflows/release-scan.yml
+    with:
+      images: '["sandbox"]'
+
+  scan-stores:
+    name: Scan
+    needs: build-stores
+    uses: ./.github/workflows/release-scan.yml
+    with:
+      images: '["migrate", "postgres-18", "postgres-17"]'
 
   # ---------------------------------------------------------------------------
   # SEC-D-04 (ADR-SEC-05): sign the verified candidates by digest before any
@@ -792,7 +781,7 @@ jobs:
   # steps are no-ops and promotion goes ahead with unsigned images, as before.
   sign:
     name: Sign ${{ matrix.image }}
-    needs: [resolve, preflight, verify, verify-stores, security, scan]
+    needs: [resolve, preflight, verify, verify-stores, security, scan, scan-sandbox, scan-stores]
     # No job-level `if`: promote needs this job to succeed, and a skipped job must never stand in for a gate.
     runs-on: ubuntu-latest
     # A tag run signs, behind the reviewers. A branch rehearsal signs nothing, so it must not need the environment,
@@ -979,7 +968,7 @@ jobs:
   # overwrites, so an existing tag is never replaced without promote.
   promote:
     name: Publish release tags
-    needs: [resolve, preflight, verify, verify-stores, security, scan, sign]
+    needs: [resolve, preflight, verify, verify-stores, security, scan, scan-sandbox, scan-stores, sign]
     runs-on: ubuntu-latest
     environment: dockerhub-publish
     permissions:

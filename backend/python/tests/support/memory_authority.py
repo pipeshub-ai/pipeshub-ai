@@ -9,6 +9,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from app.modules.memory_index.authority import ChangeFeed, PartitionPage
+from app.modules.memory_index.node_authority import MemoryAuthorityUnavailable
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -23,6 +24,7 @@ class InMemoryMemoryAuthority:
         self.log: dict[tuple[str, PartitionKey], list[tuple[int, str]]] = {}
         self.gone_owners: set[tuple[str, PartitionKey]] = set()
         self.feed_from: dict[tuple[str, PartitionKey], int] = {}
+        self.deleted: set[str] = set()   # the orgs whose record says deleted
         self.reads = 0
         self.on_read: Callable[[int], Awaitable[None]] | None = None
 
@@ -61,10 +63,13 @@ class InMemoryMemoryAuthority:
         self.reads += 1
         if self.on_read is not None:
             await self.on_read(self.reads)
+        self._refuse_deleted(org_id)
         live = self.items.get((org_id, partition), {})
         return {i: live[i] for i in item_ids if i in live}
 
     async def changes_since(self, org_id: str, partition: PartitionKey, after_seq: int) -> ChangeFeed | None:
+        if org_id in self.deleted:
+            return ChangeFeed(0, ())  # as Node answers for an org that is not active
         key = (org_id, partition)
         if after_seq < self.feed_from.get(key, 0):
             return None
@@ -72,6 +77,7 @@ class InMemoryMemoryAuthority:
         return ChangeFeed(self.head(org_id, partition), ids)
 
     async def list_partition(self, org_id: str, partition: PartitionKey, cursor: str | None, limit: int) -> PartitionPage:
+        self._refuse_deleted(org_id)
         ordered = sorted(self.items.get((org_id, partition), {}).values(), key=lambda i: i.item_id)
         remaining = [i for i in ordered if cursor is None or i.item_id > cursor]  # a keyset cursor, as the port requires
         page = remaining[:limit]
@@ -83,3 +89,10 @@ class InMemoryMemoryAuthority:
 
     async def existing(self, org_id: str, partitions: Sequence[PartitionKey]) -> set[PartitionKey]:
         return {p for p in partitions if (org_id, p) not in self.gone_owners}
+
+    def _refuse_deleted(self, org_id: str) -> None:
+        if org_id in self.deleted:
+            raise MemoryAuthorityUnavailable("Node answered 503")
+
+    async def deleted_orgs(self) -> list[str]:
+        return sorted(self.deleted)

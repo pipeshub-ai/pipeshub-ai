@@ -350,12 +350,22 @@ describe('QA-26 cross-org and cross-owner replay over every harness route (EM-32
     const before = await orgSnapshot(A.orgId);
     const findings: Finding[] = [];
     let count = 0;
+    const unasked: string[] = [];
     for (const [route, row] of Object.entries(CROSS_TENANT_ROUTES)) {
-      for (const replay of replays(route, row).map((r) => ({ ...r, row }))) {
-        check(replay, await send(replay, row), findings);
-        count += 1;
+      // A row that can't be asked is a finding of its own: thrown, it would hide what the rows before it answered.
+      try {
+        const asked = replays(route, row).map((r) => ({ ...r, row }));
+        if (asked.length === 0) unasked.push(route);
+        for (const replay of asked) {
+          check(replay, await send(replay, row), findings);
+          count += 1;
+        }
+      } catch (error) {
+        findings.push({ route, as: '', path: '', status: 0, problem: `not asked: ${String(error)}`, body: '' });
       }
     }
+    // Only a caller's own write has nobody else's object to replay.
+    expect(unasked.filter((route) => CROSS_TENANT_ROUTES[route]!.guard !== 'caller' || route.startsWith('GET ')), 'rows never asked').to.deep.equal([]);
     const relayed = rig.publicationCalls.filter((authorization) => !authorization.includes(B.owner));
     expect(relayed, "the query service only ever saw the caller's own credential").to.deep.equal([]);
     expect(findings, `${String(findings.length)} of ${String(count)} replays`).to.deep.equal([]);

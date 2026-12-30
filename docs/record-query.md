@@ -1397,7 +1397,10 @@ field for comes back with the hint to pass it as `text.about`.
 
 `KnowledgeGraphPolicy` is decided once per request from `KNOWLEDGE_GRAPH_TOOLS`,
 `KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES` and `KNOWLEDGE_GRAPH_RECORD_QUERY`
-(`platform_settings.knowledge_graph_flags`). A settings read that fails never
+(`platform_settings.knowledge_graph_flags`). All three are on by default. What
+an admin saves in Labs from now on holds; an "off" saved for the record query
+while off was still its default was not stored, as Labs keeps only what differs
+from the default, so such an org gets the new default. A settings read that fails never
 widens exposure: the org's last successfully read values answer it, and an org
 not read before (or a call with no settings service) has all three off. Every
 such answer is logged as `knowledge_graph_flags.unreadable`. A request that

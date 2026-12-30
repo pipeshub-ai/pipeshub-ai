@@ -9,7 +9,8 @@ indexing login (``process_monitor.sh``, ``use_indexing_vector_login``): the vect
 role. It connects the vector store and the embedding model only when it first has an org to project, as a run's first need does (P0.9).
 
 Only orgs whose agent harness is on (the server switch and the org's Labs flag) get new entries. An org whose harness is off
-still has the entries of its deleted chats and people removed, by wake-ups and by the round (``MemoryRemover``). The index
+still has the entries of its deleted chats and people removed, by wake-ups and by the round (``MemoryRemover``). A deleted
+org has all its entries removed by the round, from its deleted record on: that does not wait for the org purge. The index
 is the deployment's one memory collection, embedded with the deployment's default embedding model; a model change resets it
 (``model_change.py``) and the round refills it.
 """
@@ -37,6 +38,8 @@ from app.services.model_identity.principal import service_principal
 from app.services.model_identity.runtime import call_scope
 from app.services.model_identity.workload import Workload
 from app.services.vector_db.collection_epoch import CollectionEpochs
+from app.services.vector_db.collections import FIXED_NAME_TYPES
+from app.services.vector_db.org_delete import count_fixed_name_points, delete_filtered
 from app.utils.error_class import log_failure
 from app.utils.llm import embedding_identity
 
@@ -164,7 +167,8 @@ class MemoryIndexHost:
 
     async def round(self) -> None:
         """One round over every org the index may hold points of: a reconcile where the harness is on, a removal of what is gone
-        where it is off. A failure is logged, once, and an org's own never stops the others."""
+        where it is off, and of everything where the org is deleted. A failure is logged, once, and an org's own never stops the
+        others; without both lists nothing is deleted and nothing indexed."""
         try:
             # Node's orgs, and the orgs the index holds watermarks for (a deleted org's rows are gone from Node before its
             # points are): only an org's own pass removes its points.
@@ -172,10 +176,16 @@ class MemoryIndexHost:
                 orgs = set(await self._authority.orgs())
                 if not edition.settings_kept_per_org():
                     orgs |= await ProjectionWatermarks(self._config).orgs()
+                deleted = set(await self._authority.deleted_orgs())
         except Exception as e:
             log_failure(self._logger, "memory_index.round_failed", e, include_error_text=False)
             return
-        for org in sorted(orgs):
+        for org in sorted(deleted):
+            try:
+                await self._clear_deleted(org)
+            except Exception as e:  # its entries are still counted next round, which tries again
+                log_failure(self._logger, "memory_index.deleted_org_not_cleared", e, include_error_text=False, org_id=org)
+        for org in sorted(orgs - deleted):
             try:
                 # The org's own settings (its harness switch, its models) are read as that org.
                 with for_org(org, job="memory_projection"):
@@ -186,6 +196,28 @@ class MemoryIndexHost:
                         await (await self._remover()).tick([org])
             except Exception as e:
                 log_failure(self._logger, "memory_index.round_failed", e, include_error_text=False, org_id=org)
+
+    async def _clear_deleted(self, org_id: str) -> None:
+        """Delete every entry of a deleted org, by its exact id. The org's chats may still be stored and an operator may restore
+        it, so its watermarks are outdated too: the first round after a restore indexes it whole. They are outdated before the
+        delete, so one cut short leaves none that vouches for points that are gone, and again after it, for a pass of an org
+        restored meanwhile. The generation is never left in progress, which no round of a restored org would finish."""
+        retrieval = await self._retrieval()
+        registry, vector_db, index = retrieval.collection_registry, retrieval.vector_db_service, self._index(retrieval)
+        with for_org(org_id, job="memory_projection"):
+            if not await count_fixed_name_points(org_id, registry, vector_db):
+                return
+        with system("memory_projection"):
+            if org_id not in await self._authority.deleted_orgs():
+                return  # restored since the round listed it
+        with for_org(org_id, job="memory_projection"):
+            await index.finish_reset(org_id)
+            try:
+                await delete_filtered(self._logger, org_id, registry, vector_db, types=FIXED_NAME_TYPES)
+            finally:
+                await index.finish_reset(org_id)
+            if left := await count_fixed_name_points(org_id, registry, vector_db):
+                raise RuntimeError(f"{left} memory entries of a deleted org are left")
 
     def wake_up_handler(self) -> Callable[[StreamMessage], Awaitable[bool]]:
         return MemoryWakeUpHandler(self, self._logger)  # type: ignore[arg-type]  # routes to the current projector

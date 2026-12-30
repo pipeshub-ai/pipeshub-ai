@@ -197,6 +197,7 @@ from app.utils.aimodels import (
     embedding_client_key,
     is_local_cpu_embedding_provider,
     rate_limit_of,
+    served_on_gpu,
 )
 from app.utils.chat_helpers import (
     GRAPH_BATCH_CHUNK_SIZE,
@@ -1355,6 +1356,7 @@ class RetrievalService:
                         provider,
                         (selected_config.get("configuration") or {}).get("endpoint"),
                         rate_limit=rate_limit_of(selected_config.get("configuration")),
+                        on_gpu=served_on_gpu(selected_config.get("configuration")),
                     )
 
                 if selected_config is not None and install_secret_bound() != secret_bound:

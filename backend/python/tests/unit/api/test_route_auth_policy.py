@@ -145,6 +145,8 @@ _SERVICE_TOKEN_ROUTES = {
     # Node's org erasure (CLEANUP-G1): one page of the token's org's uploads, artifacts and
     # skill drafts; the body names no org.
     ("chatbot", "POST", "/chat/org/erase"): {"conversation:erase"},
+    # ...and how many entries the memory index still holds for that org.
+    ("chatbot", "POST", "/chat/org/memory-entries"): {"conversation:erase"},
     # Node's session erasure step `traces` (CLEANUP-OPIK): a conversation's traces in Opik, ids checked against
     # the token's org's conversation and runs.
     ("chatbot", "POST", "/chat/traces/erase"): {"conversation:erase"},

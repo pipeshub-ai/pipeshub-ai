@@ -332,6 +332,8 @@ describe('SS3 continue privately on a MongoDB replica set', function () {
       harness.setRollout({ ...HARNESS_ENABLED, harnessMajor: 2 });
       const admitted = await harness.admit({ orgId: s.orgId, actorId: s.alice, sessionId: s.sessionId, input: { query: SENTINEL, recordIds: [], filters: {}, attachments: [], model: { chatMode: 'auto' } } });
       await harness.service.control({ orgId: s.orgId, runId: admitted.run.runId, expectedRevision: admitted.run.revision, action: 'cancel', commandId: 'c-1', dispatchCommandId: 'c-1:d' });
+      // An engine ran in the source, so it has a sandbox folder; the fork has no run, so none.
+      await AgentRunModel.updateMany({ orgId: s.orgId, sessionId: s.sessionId }, { $addToSet: { 'requires.features': 'executor_engine' } });
       await seedWorkspace(e.backend, s.orgId, s.sessionId, [{ path: 'notes.md', text: 'workspace notes' }]);
       await e.backend.payloads.put(s.orgId, `sha256:${SENTINEL}`, Buffer.from(SENTINEL), { sessionId: s.sessionId, runId: admitted.run.runId });
       const fork = await forkAs(e.world, s, s.alice);
@@ -405,7 +407,7 @@ describe('SS3 continue privately on a MongoDB replica set', function () {
       expect(await AgentWorkspaceManifestModel.countDocuments({ orgId: s.orgId, workspaceId: sessionWorkspaceId(fork.sessionId) })).to.equal(0);
       expect(e.world.registry.of(s.orgId, fork.sessionId)).to.deep.equal([]);
       expect(await AgentSessionForkModel.countDocuments({ orgId: s.orgId })).to.equal(0);
-      expect(e.folders.erased).to.deep.equal([fork.sessionId]);
+      expect(e.folders.erased).to.deep.equal([]);
       await expectIntact(e, s.orgId, s.sessionId, before);
       expect(await AgentRunModel.find({ orgId: s.orgId, sessionId: s.sessionId }).lean()).to.deep.equal(runsBefore);
       expect(runsBefore.map((run) => run.runId)).to.deep.equal([runId]);

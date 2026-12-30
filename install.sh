@@ -22,9 +22,9 @@
 # requires a full git clone, so use option 1 for that.
 #
 # Optional environment overrides (standalone mode):
-#   PIPESHUB_REF   branch, tag, or commit SHA to install (default: the latest release; if that cannot be read the run
-#                  stops, and main is used only when you name it here)
-#   PIPESHUB_DIR   directory to download deployment files into (default: ./pipeshub)
+#   PIPESHUB_REF   branch, tag, or commit SHA to install (default: the release --version names, else the latest one; if
+#                  that cannot be read the run stops, and main is used only when you name it here)
+#   PIPESHUB_DIR   directory to download deployment files into (default: ./pipeshub, or this folder if it is the install)
 #
 # Run again in a directory that already has an install, it starts the files that are there and changes no version.
 # With --upgrade or --version it downloads that release's files first and keeps the ones it replaces in
@@ -77,6 +77,12 @@ fi
 DEST="${PIPESHUB_DIR:-$PWD/pipeshub}"
 
 die() { err "$@"; }
+# Run inside the install folder, that install is meant, never a second one below it.
+if [[ -z "${PIPESHUB_DIR:-}" && ! -e "$DEST/.env" && -e "$PWD/.env" && -f "$PWD/install.sh" && -f "$PWD/docker-compose.yml" ]]; then
+  [[ "$PWD" != */"$INNER_SUBPATH" || ! -f "$PWD/../../install.sh" ]] \
+    || err "This folder is part of a copy of the PipesHub repository. Update that copy to the release you want, then run ./install.sh --upgrade here. Nothing was changed."
+  DEST="$PWD"
+fi
 # ── Replacing an install's files ──────────────────────────────────────────────
 # The same in install.sh, rollback.sh and the one-line installer (the day-2 test compares them). Before the first file
 # changes, the old set is copied aside and .pipeshub-swap records what is about to change; it goes once the outcome is
@@ -315,7 +321,7 @@ for _arg in "$@"; do
   _prev_arg="$_arg"
 done
 # v1.2.3, as releases are tagged, names the image 1.2.3.
-[[ ! "$_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-slim)?$ ]] || _version="${_version#v}"
+[[ ! "$_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?(-slim)?$ ]] || _version="${_version#v}"
 
 saved_image_tag() { # -> IMAGE_TAG in the install's .env, unquoted
   sed -n 's/^IMAGE_TAG=//p' "$DEST/.env" 2>/dev/null | tail -1 | tr -d "\r\042\047" || true
@@ -372,12 +378,12 @@ latest_release() {
     | awk -F'"' '/"tag_name"/ && !n++ { print $4 }' || true
 }
 
-# Resolve the ref to install: explicit override wins; on an existing install, the release of the image this run will
-# start; otherwise the latest published release. Never a branch nobody asked for.
+# Resolve the ref to install: explicit override wins; then the release of the image this run will start, named with
+# --version or saved by an existing install; otherwise the latest published release. Never a branch nobody asked for.
 REF="${PIPESHUB_REF:-}"
-if [[ -z "$REF" && -f "$DEST/.env" ]]; then
+if [[ -z "$REF" ]]; then
   _target="${_version:-$(saved_image_tag)}"
-  if [[ "${_target%-slim}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then REF="v${_target%-slim}"; fi
+  if [[ "${_target%-slim}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]; then REF="v${_target%-slim}"; fi
 fi
 if [[ -z "$REF" ]]; then
   REF="$(latest_release)"

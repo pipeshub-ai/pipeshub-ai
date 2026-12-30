@@ -3821,7 +3821,9 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 weburl=getattr(list_obj, 'web_url', None),
                 parent_external_record_id=site_id,
                 external_record_group_id=site_id,
-                semantic_metadata=metadata
+                semantic_metadata=metadata,
+                authored_by=source_person(getattr(list_obj, 'created_by', None)),
+                last_modified_by=source_person(getattr(list_obj, 'last_modified_by', None)),
             )
 
         except Exception as e:

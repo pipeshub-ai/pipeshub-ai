@@ -1,0 +1,69 @@
+name: Rerun gate
+
+# The first job of every workflow that a pull request runs. On a new commit it names the jobs of that workflow that already
+# passed on the pull request (scripts/rerun_gate.py), and each of them is skipped. For any other event, a re-run from the
+# Actions tab, and any trouble reading the earlier runs it names none, so every job runs. The security scans do not ask it:
+# they pass with findings too, and a finding goes away only when they scan the commit that fixes it.
+# scripts/test_rerun_gate.py checks that every job asks it.
+
+on:
+  workflow_call:
+    outputs:
+      passed:
+        description: 'The ids of the jobs to skip, each in double quotes'
+        value: ${{ jobs.last-result.outputs.passed }}
+      legs:
+        description: 'JSON: for a matrix that runs in part, the combinations that passed'
+        value: ${{ jobs.last-result.outputs.legs }}
+      files:
+        description: 'JSON: the artifacts of those combinations that a later job needs, each with the run that holds it'
+        value: ${{ jobs.last-result.outputs.files }}
+
+# The callers grant these two alone, and GitHub refuses to start a called workflow that asks for more.
+permissions: {}
+
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
+jobs:
+  last-result:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      passed: ${{ steps.decide.outputs.passed }}
+      legs: ${{ steps.decide.outputs.legs }}
+      files: ${{ steps.decide.outputs.files }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/workflows
+            scripts
+      # A failed gate would skip every job behind it, so trouble here only means that none is named.
+      - if: github.event_name == 'pull_request'
+        id: decide
+        name: Read the jobs' last results on this pull request
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          CREATED_AT: ${{ github.event.pull_request.created_at }}
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
+          NEW_COMMIT: ${{ github.event.action == 'synchronize' && github.run_attempt == 1 }}
+        run: |
+          file="${GITHUB_WORKFLOW_REF%%@*}"
+          yq -o=json . ".github/workflows/${file##*/}" | python3 scripts/rerun_gate.py "${file##*/}" >> "$GITHUB_OUTPUT"
+      # The next commit's gate reads this step's name: a job skipped here has no result of its own on this commit, and
+      # only the runs of this pull request count.
+      - name: 'Already passed on #${{ github.event.pull_request.number }}: ${{ steps.decide.outputs.passed }}'
+        run: 'true'

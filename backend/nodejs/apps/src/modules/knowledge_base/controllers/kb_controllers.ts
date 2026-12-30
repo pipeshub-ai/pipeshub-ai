@@ -80,7 +80,7 @@ interface RecordDetailData {
 }
 import {
   validateNoFormatSpecifiers,
-  validateNoXSS,
+  validateNoXSSInName,
 } from '../../../utils/xss-sanitization';
 import { FileBufferInfo, RejectedFileInfo } from '../../../libs/middlewares/file_processor/fp.interface';
 import {
@@ -520,7 +520,7 @@ export const createKnowledgeBase =
 
       // Validate kbName for XSS and format specifiers
       if (kbName) {
-        validateNoXSS(kbName, 'Knowledge base name');
+        validateNoXSSInName(kbName, 'Knowledge base name');
         validateNoFormatSpecifiers(kbName, 'Knowledge base name');
       }
 
@@ -628,7 +628,7 @@ export const listKnowledgeBases =
       // Additional validation for search parameter (defense in depth)
       if (search) {
         try {
-          validateNoXSS(search, 'search parameter');
+          validateNoXSSInName(search, 'search parameter');
           validateNoFormatSpecifiers(search, 'search parameter');
 
           if (search.length > 1000) {
@@ -754,7 +754,7 @@ export const updateKnowledgeBase =
 
       // Validate kbName for XSS and format specifiers
       if (kbName) {
-        validateNoXSS(kbName, 'Knowledge base name');
+        validateNoXSSInName(kbName, 'Knowledge base name');
         validateNoFormatSpecifiers(kbName, 'Knowledge base name');
       }
 
@@ -864,7 +864,7 @@ export const createFolder =
       }
 
       if (folderName) {
-        validateNoXSS(folderName, 'Folder name');
+        validateNoXSSInName(folderName, 'Folder name');
         validateNoFormatSpecifiers(folderName, 'Folder name');
       }
 
@@ -917,7 +917,7 @@ export const updateFolder =
 
       // Validate folderName for XSS and format specifiers
       if (folderName) {
-        validateNoXSS(folderName, 'Folder name');
+        validateNoXSSInName(folderName, 'Folder name');
         validateNoFormatSpecifiers(folderName, 'Folder name');
       }
 
@@ -1446,7 +1446,7 @@ export const updateRecord =
       // Validate recordName for XSS and format specifiers
       // This validation happens after we've determined the final recordName value
       if (recordName) {
-        validateNoXSS(recordName, 'Record name');
+        validateNoXSSInName(recordName, 'Record name');
         validateNoFormatSpecifiers(recordName, 'Record name');
       }
 
@@ -1477,7 +1477,7 @@ export const updateRecord =
           if (lastDotIndex > 0) {
             const fileNameWithoutExt = originalname.substring(0, lastDotIndex);
             // Validate the filename (without extension) for XSS
-            validateNoXSS(fileNameWithoutExt, 'Record name');
+            validateNoXSSInName(fileNameWithoutExt, 'Record name');
             validateNoFormatSpecifiers(fileNameWithoutExt, 'Record name');
             updatedData.recordName = fileNameWithoutExt;
           }

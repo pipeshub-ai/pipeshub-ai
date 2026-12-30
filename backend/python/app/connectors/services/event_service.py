@@ -425,13 +425,15 @@ MAX_REQUEUE_IDS = 500
 
 
 class ConnectorCacheMarks(Protocol):
-    """What a connector's on-disk cache lets the delete path undo: the marks a delete leaves for other processes
-    (a tombstone on a shared volume) that must not outlive a delete that was reverted. Implementations never raise
-    for a missing or unreachable cache."""
+    """What a connector's on-disk cache lets the delete path do: the marks a delete leaves for other processes
+    (a tombstone on a shared volume), which must not outlive a delete that was reverted, and the removal of the
+    connector's folder and mark once its rows are gone."""
 
     async def write_delete_marks(self, org_id: str, connector_id: str) -> None: ...
 
     async def clear_delete_marks(self, org_id: str, connector_id: str) -> None: ...
+
+    async def remove_deleted(self, org_id: str, connector_id: str) -> None: ...
 
 
 def _same_source_version(read: object, stored: object) -> bool:
@@ -480,6 +482,18 @@ class EventService:
             self.logger.warning(
                 f"Could not clear the cache's delete marks for connector {connector_id}: {type(exc).__name__}"
             )
+
+    async def _remove_cache(self, org_id: str, connector_id: str) -> None:
+        """Once the rows are gone: the connector's cache folder on this host, then its mark. Best effort: what is in use, or
+        a sync that did not stop still needs the mark for, stays for the janitor's ``connectorCacheOrphans``."""
+        if self.cache_marks is None:
+            return
+        try:
+            coordinator = get_coordinator()
+            if coordinator is not None and not await coordinator.is_running(connector_id):
+                await self.cache_marks.remove_deleted(org_id, connector_id)
+        except Exception as exc:
+            self.logger.warning(f"Could not remove the cache of connector {connector_id}: {type(exc).__name__}")
 
     async def _update_app_status(
         self,
@@ -878,7 +892,7 @@ class EventService:
             created_by = connector_doc.get("createdBy", "")
             last_synced_by = connector_doc.get("lastSyncedBy", "") or None
             connector_instance_name = connector_doc.get("name")
-            
+
             # Use generic connector factory
             connector = await ConnectorFactory.create_connector(
                 name=self._stored_connector_name(connector_doc, connector_name, connector_id),
@@ -2470,6 +2484,7 @@ class EventService:
                 config_service, self.logger, org_id, (run.app or run.intent).get("createdBy"), connector_id,
             ):
                 raise RuntimeError(f"the pushed files of connector {connector_id} could not be removed")
+            await self._remove_cache(org_id, connector_id)
             await set_storage_release_state(
                 config_service, run.intent, ROWS_GONE, expected=(None, ASKED, DELETE_BEGUN),
             )

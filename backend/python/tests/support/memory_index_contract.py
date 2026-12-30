@@ -33,12 +33,13 @@ from app.services.messaging.config import StreamMessage
 from app.services.vector_db.collection_epoch import CollectionEpochs
 from app.services.vector_db.collection_manifest import CollectionManifestStore
 from app.services.vector_db.collection_registry import CollectionRegistry
-from app.services.vector_db.collections import CollectionType
+from app.services.vector_db.collections import FIXED_NAME_TYPES, CollectionType
 from app.services.vector_db.models import (
     CollectionConfig,
     HybridSearchRequest,
     SparseVector,
 )
+from app.services.vector_db.org_delete import count_fixed_name_points, delete_filtered
 from app.services.vector_db.strategies.single import SingleCollectionStrategy
 from tests.support.embedding_config import config_service as kv_config_service
 from tests.support.log_capture import failure_line
@@ -48,6 +49,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
 
     from app.services.vector_db.interface.vector_db import IVectorDBService
+    from app.services.vector_db.strategy import CollectionStrategy
 
 DIM = 8
 MODEL = "stub:hash"
@@ -141,7 +143,8 @@ def wake_up(org_id: str, partition: PartitionKey) -> StreamMessage:
 
 
 class World:
-    def __init__(self, service: IVectorDBService, backend: str, prefix: str | None = None, config: object | None = None) -> None:
+    def __init__(self, service: IVectorDBService, backend: str, prefix: str | None = None, config: object | None = None,
+                 strategy: CollectionStrategy | None = None) -> None:
         # Tests of one class may share a collection (``prefix`` and the KV ``config`` holding its manifest and epochs): each
         # has an org of its own, and every call pins the org.
         self.service, self.backend = service, backend
@@ -150,7 +153,7 @@ class World:
         self.config = config or kv_config_service()
         self.registry = CollectionRegistry(
             vector_db_service=service,
-            strategy=_Prefixed(self.prefix),
+            strategy=strategy or _Prefixed(self.prefix),
             collection_config_factory=lambda size: CollectionConfig(
                 embedding_size=size, enable_sparse=service.get_capabilities().supports_sparse_vectors,
             ),
@@ -1197,6 +1200,28 @@ class MemoryIndexContract:
         assert await world.held(PERSON) == {}
         world.org = mine
         assert await world.held(PERSON) == {"item-1": "v1"}
+
+    async def test_a_deleted_orgs_points_are_all_deleted_and_counted_and_no_other_orgs(self, world: World) -> None:
+        mine, gone = world.org, uuid.uuid4().hex[:24]
+        for org in (mine, gone):
+            world.org = org
+            for partition in (PERSON, OTHER):
+                world.authority.put(org, world.item(partition, 1))
+                await world.run(world.projector().catch_up(org, partition))
+
+        async def left(org: str) -> int:
+            with for_org(org, job="test"):
+                return await count_fixed_name_points(org, world.registry, world.service)
+
+        before = await left(mine)
+        assert before == await left(gone) > 0  # counted at once, also on a store whose writes are searchable only later
+        with for_org(gone, job="test"):
+            await delete_filtered(logger, gone, world.registry, world.service, types=FIXED_NAME_TYPES)
+        assert (await left(gone), await left(mine)) == (0, before)
+        world.org = gone
+        assert await world.held(PERSON) == await world.held(OTHER) == {}
+        world.org = mine
+        assert await world.held(PERSON) == await world.held(OTHER) == {"item-1": "v1"}
 
     async def test_the_collection_is_managed_as_memory(self, world: World) -> None:
         world.authority.put(world.org, world.item(PERSON, 1))

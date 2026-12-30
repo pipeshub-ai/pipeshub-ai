@@ -408,7 +408,7 @@ describe('CPD-6 the pin completed (CPD6-10, CPD6-12..18)', () => {
           ENABLE_SKILLS: false,
           ENABLE_KNOWLEDGE_PUBLICATIONS: true,
           ENABLE_NAMED_ENTITY_EXTRACTION: true,
-          KNOWLEDGE_GRAPH_RECORD_QUERY: true,
+          KNOWLEDGE_GRAPH_RECORD_QUERY: false,
         },
       };
       const { pin } = await pinOf();
@@ -424,7 +424,7 @@ describe('CPD-6 the pin completed (CPD6-10, CPD6-12..18)', () => {
         // The knowledge graph's: the document saves only the record query, the others read their release defaults.
         KNOWLEDGE_GRAPH_TOOLS: true,
         KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES: true,
-        KNOWLEDGE_GRAPH_RECORD_QUERY: true,
+        KNOWLEDGE_GRAPH_RECORD_QUERY: false,
         ENABLE_AGENT_HARNESS: true,
         AGENT_HARNESS_KILL_SWITCH: false,
         ENABLE_SCHEDULED_RUNS: false,

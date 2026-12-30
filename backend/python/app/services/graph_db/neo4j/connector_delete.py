@@ -21,15 +21,25 @@ from app.services.graph_db.common.connector_delete import (
     cut_by_links,
     label_links,
 )
+from app.services.graph_db.common.orphan_nodes import PEOPLE
 from app.services.graph_db.neo4j.link_keys import hard_delete_marks
 
 if TYPE_CHECKING:
     from app.services.graph_db.common.connector_delete import Emptied
+    from app.services.graph_db.conditions import EdgeSpec
 
 # DETACH DELETE holds every touched node and link in the transaction's memory: a record takes its permission, hierarchy and entity links with it.
 NODE_DELETE_BATCH_SIZE = 500
 #: Links one delete takes with its nodes: about 40 MiB, where a 4 GB server allows one transaction 200 MiB and all of them together 400 MiB.
 LINKS_PER_DELETE = 10_000
+#: Finds the nodes of a collection that can name people (``PEOPLE_LINKS``).
+_NAMING = {
+    RECORDS: "UNWIND $ids AS id MATCH (n:Record {id: id})",
+    CollectionNames.RECORD_GROUPS.value: "UNWIND $ids AS id MATCH (n:RecordGroup {id: id})",
+    CollectionNames.GROUPS.value: "UNWIND $ids AS id MATCH (n:Group {id: id})",
+    CollectionNames.ROLES.value: "UNWIND $ids AS id MATCH (n:Role {id: id})",
+    CollectionNames.APPS.value: "UNWIND $ids AS id MATCH (n:App {id: id})",
+}
 #: Ids a connector's delete must still know when the nodes are gone, kept while its batches run. Deleted with the connector.
 DELETE_NOTE_LABEL = "ConnectorDeleteHandle"
 _OF_CONNECTOR = "n.connectorId = $connector_id"
@@ -102,6 +112,15 @@ class Neo4jEmptiesConnectors(EmptiesConnectors):
         )
         return {collections[row["label"]]: row["ids"] for row in rows or []}
 
+    async def _people_of(self, collection: str, ids: list[str], link: EdgeSpec, after: str) -> list[str]:
+        """The next people after id ``after`` that the nodes name by ``link``, in order of id; one can be there more than once."""
+        rows = await self.client.execute_query(
+            _NAMING[collection] + "-[r:ENTITYRELATIONS|PERMISSION|USER_APP_RELATION]-(p:Person) "
+            "WHERE type(r) = $type AND p.id > $after RETURN p.id AS id ORDER BY id LIMIT $limit",
+            parameters={"ids": ids, "type": edge_collection_to_relationship(link.collection), "after": after, "limit": self._delete_page_size},
+        )
+        return [row["id"] for row in rows or []]
+
     async def _remove_page(self, collection: str, connector_id: str, page: list[dict[str, Any]], emptied: Emptied) -> int:
         label = collection_to_label(collection)
         parameters = {"connector_id": connector_id}
@@ -160,15 +179,15 @@ class Neo4jEmptiesConnectors(EmptiesConnectors):
                 raise RuntimeError(f"{len(page)} {label} nodes could not be removed")
         return total
 
-    async def _unlink(self, node: str, parameters: dict[str, Any]) -> None:
-        """Remove every link of what ``node`` matches as ``n``, ``LINKS_PER_DELETE`` per transaction, but the few to the keys a record
-        lives at: the statement that removes the record marks those keys."""
+    async def _unlink(self, node: str, parameters: dict[str, Any], other: str = "") -> None:
+        """Remove every link of what ``node`` matches as ``n`` (to ``other``, a node pattern's inside, if given), ``LINKS_PER_DELETE`` per
+        transaction, but the few to the keys a record lives at: the statement that removes the record marks those keys."""
         while True:
             rows = await self.client.execute_query(
                 # nosemgrep: pipeshub-cypher-fstring
                 f"""
                 MATCH {node}
-                MATCH (n)-[r:!LIVES_AT]-()
+                MATCH (n)-[r:!LIVES_AT]-({other})
                 WITH DISTINCT r LIMIT $links
                 DELETE r
                 RETURN count(r) AS deleted
@@ -184,9 +203,12 @@ class Neo4jEmptiesConnectors(EmptiesConnectors):
             raise RuntimeError("the stage states of the connector could not be removed")
 
     async def _loosen_app(self, connector_id: str, emptied: Emptied) -> None:
-        """Take the links of an app that has more than one transaction holds: every directory user of a large source is linked to it."""
-        node = f"(n:{collection_to_label(CollectionNames.APPS.value)}) WHERE n.id = $connector_id"
+        """Take the links of an app that has more than one transaction holds: every directory user of a large source is linked to it. Of any
+        other app only those of people who are no users: with a user's, an owner could not call a delete again that fails after this."""
+        node, parameters = f"(n:{collection_to_label(CollectionNames.APPS.value)}) WHERE n.id = $connector_id", {"connector_id": connector_id}
         # nosemgrep: pipeshub-cypher-fstring
-        rows = await self.client.execute_query(f"MATCH {node} RETURN COUNT {{ (n)--() }} AS links", parameters={"connector_id": connector_id})
+        rows = await self.client.execute_query(f"MATCH {node} RETURN COUNT {{ (n)--() }} AS links", parameters=parameters)
         if rows and rows[0]["links"] > LINKS_PER_DELETE:
-            await self._unlink(node, {"connector_id": connector_id})
+            await self._unlink(node, parameters)
+        else:
+            await self._unlink(node, parameters, f":{collection_to_label(PEOPLE)}")

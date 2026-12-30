@@ -235,6 +235,11 @@ describe('McpServerIcon', () => {
     expect(logoPath(<McpServerIcon typeId={null} name="Smartlead MCP" />)).toBe('/icons/connectors/smartlead.png');
   });
 
+  it('shows the Attio logo for catalog instances and matching custom servers', () => {
+    expect(logoPath(<McpServerIcon typeId="attio" name="Our CRM" />)).toBe('/icons/connectors/attio.png');
+    expect(logoPath(<McpServerIcon typeId={null} name="Attio MCP" />)).toBe('/icons/connectors/attio.png');
+  });
+
   it('shows the Apollo logo for catalog instances and matching custom servers', () => {
     expect(logoPath(<McpServerIcon typeId="apollo" name="Sales research" />)).toBe('/icons/connectors/apollo.svg');
     expect(logoPath(<McpServerIcon typeId={null} name="Apollo MCP" />)).toBe('/icons/connectors/apollo.svg');
