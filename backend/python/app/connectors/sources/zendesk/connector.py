@@ -238,9 +238,13 @@ NOT_ADMIN_MESSAGE = (
 class ZendeskAuthError(Exception):
     """Zendesk answered 401 even after a token refresh; the message is user-facing."""
 
+    log_error_class = "auth_expired"
+
 
 class ZendeskNotAdminError(ZendeskAuthError):
     """Zendesk accepts the sign-in, but its account is not an admin."""
+
+    log_error_class = "forbidden"
 
 
 @ConnectorBuilder("Zendesk")\
@@ -3641,7 +3645,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                     return True
                 refresh_token = credentials.get("refresh_token")
                 if not refresh_token:
-                    self.logger.error("Zendesk: 401 and no refresh token stored")
+                    self.logger.warning("Zendesk: 401 and no refresh token stored")
                     return False
                 refresh_service = startup_service.get_token_refresh_service()
                 if not refresh_service:

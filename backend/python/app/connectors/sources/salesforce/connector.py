@@ -1320,7 +1320,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 return False
             refresh_token = (config.get("credentials") or {}).get("refresh_token")
             if not refresh_token:
-                self.logger.error("No refresh token in connector config; cannot refresh.")
+                self.logger.warning("No refresh token in connector config; cannot refresh.")
                 return False
             connector_type = (
                 self.connector_name.value

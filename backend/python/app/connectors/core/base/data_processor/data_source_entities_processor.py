@@ -10008,6 +10008,23 @@ class DataSourceEntitiesProcessor:
             await self._access_changed([connector_id])
 
     @retry_on_deadlock()
+    async def hide_placeholder(self, stub: Record, name: str) -> None:
+        """Give a placeholder ``name`` and stop it inheriting, so it shows nobody what it was made from. The inherit
+        edge stays where permission writes are skipped; the name is written either way. A failure raises."""
+        skip = await self.skips_permission_writes(stub.connector_id)
+        # True until the edges are read: on Neo4j without explicit transactions a delete commits on its own, so a
+        # later failure leaves it done and the retry finds no edge to report.
+        dropped = not skip
+        try:
+            async with self.data_store_provider.transaction() as tx_store:
+                dropped = False if skip else await self._drop_inherit_edges(tx_store, stub.id)
+                if stub.record_name != name:
+                    await tx_store.batch_update_nodes([{"id": stub.id, "recordName": name}], CollectionNames.RECORDS.value)
+        finally:
+            if dropped:
+                await self._access_changed([stub.connector_id])
+
+    @retry_on_deadlock()
     async def forget_record_place(self, record: Record) -> bool:
         """Take a stored record out of the folder ``record`` names, or off its group's root, and stop it inheriting,
         until a sync places it again. It stays in its group and keeps its own grants. Nothing is written when the
