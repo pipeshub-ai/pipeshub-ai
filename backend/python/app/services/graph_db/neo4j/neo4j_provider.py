@@ -31675,12 +31675,17 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                     MATCH (rec)-[:IS_OF_TYPE]->(d:Deals)
                     RETURN {{amount: d.amount, closeDate: d.closeDate, isWon: d.isWon, isClosed: d.isClosed}} LIMIT 1
                   }}),
+                  file: head(COLLECT {{
+                    MATCH (rec)-[:IS_OF_TYPE]->(fl:File)
+                    RETURN {{extension: fl.extension, isFile: fl.isFile, sizeInBytes: fl.sizeInBytes}} LIMIT 1
+                  }}),
                   people: {people},
                   organizations: {organizations},
                   links: {links},
                   extractionStatus: rec.extractionStatus, indexingStatus: rec.indexingStatus,
                   hasIndexedCopy: rec.hasIndexedCopy,
                   virtualRecordId: rec.virtualRecordId, contentRev: rec.contentRev, mimeType: rec.mimeType,
+                  sizeInBytes: rec.sizeInBytes,
                   commenterCount: rec.commenterCount,
                   assigneeStated: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(at:Ticket|Prs)

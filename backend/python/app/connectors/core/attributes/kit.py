@@ -233,7 +233,8 @@ def record_values(source: AttributeSource, record: Mapping[str, Any],
     fields = source.record_fields(record)
     out: dict[str, Any] = {}
     for field_id, definition in fetched.items():
-        value = _whole_value(source, fields.get(field_id))
+        raw = fields[field_id] if field_id in fields else source.unlisted_field(record, field_id)
+        value = _whole_value(source, raw)
         if value is not None:
             out[definition.key] = value
     return out
