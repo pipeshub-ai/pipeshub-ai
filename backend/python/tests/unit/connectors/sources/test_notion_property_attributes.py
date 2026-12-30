@@ -32,7 +32,9 @@ from app.modules.attributes.claims import (
     SOURCE_ATTRIBUTES,
     SOURCE_VERSION,
     VALUES_AS_OF,
+    Unreadable,
     encode_map,
+    unreadable,
 )
 from app.modules.attributes.coverage import CoverageStore
 from app.modules.attributes.definition import AttributeType, Cardinality, Visibility
@@ -140,12 +142,13 @@ async def test_a_walk_with_an_unreadable_schema_leaves_the_catalog_as_stored(wri
 
 # ---------------------------------------------------------------- visibility
 
-def test_only_properties_notion_never_restricts_are_open_to_every_row_reader() -> None:
-    for d in _kit().definitions(world.DEFINITIONS).definitions:
-        never_restricted = keys.parse_key(d.key).parts[-1] == "id"
-        assert d.visibility is (Visibility.RECORD if never_restricted else Visibility.RESTRICTED), d.key
-    spec = SOURCE.field_spec({**world.DEFINITIONS[1]})
-    assert spec is not None and spec.audiences == frozenset({FULL_ACCESS})
+def test_every_property_is_restricted_to_readers_with_full_access() -> None:
+    """The ID too, though Notion's help lists it among the types no rule can hide: every key stays restricted until a
+    confirmed grant opens it to another audience."""
+    found = _kit().definitions(world.DEFINITIONS).definitions
+    assert found and all(d.visibility is Visibility.RESTRICTED for d in found)
+    ids = [SOURCE.field_spec(d) for d in world.DEFINITIONS if d["type"] == "unique_id"]
+    assert ids and all(spec is not None and spec.audiences == frozenset({FULL_ACCESS}) for spec in ids)
     assert SOURCE.record_audiences == {FULL_ACCESS, ROW_READER}
 
 
@@ -184,6 +187,58 @@ def test_a_page_that_is_not_a_row_has_no_values() -> None:
     assert _values(world.ROWS[4]) == {}
 
 
+def _row_with(**changes: Any) -> dict[str, Any]:
+    """The first Tasks row with properties replaced by name (None removes one)."""
+    row = copy.deepcopy(world.ROWS[0])
+    for name, prop in changes.items():
+        if prop is None:
+            del row["properties"][name]
+        else:
+            row["properties"][name] = prop
+    return row
+
+
+_READ_FAILED = unreadable(Unreadable.READ_FAILED)
+
+
+def test_a_property_of_the_rows_data_source_the_page_does_not_list_is_unreadable_not_empty() -> None:
+    """A row page lists every property of its data source, empty ones too; one missing was not read (an API version
+    that returns only the title, a property added after the page was read). Left out it would count as empty."""
+    values = _values(_row_with(Estimate=None))
+    assert values[_key(world.DS_TASKS, "es")] == _READ_FAILED
+    assert values[_key(world.DS_TASKS, "dn")] is True
+    deals = f"{CONNECTOR_ID}/{keys.encode_part(world.DS_DEALS)}:"
+    assert not any(k.startswith(deals) for k in values), "a row holds no key of another data source"
+
+
+def test_a_property_without_its_value_field_is_unreadable() -> None:
+    values = _values(_row_with(Estimate={"id": "es", "type": "number"}))
+    assert values[_key(world.DS_TASKS, "es")] == _READ_FAILED
+
+
+def test_a_property_whose_type_is_no_longer_an_attribute_is_unreadable_under_its_old_key() -> None:
+    values = _values(_row_with(Estimate={"id": "es", "type": "rich_text", "rich_text": []}))
+    assert values[_key(world.DS_TASKS, "es")] == _READ_FAILED
+
+
+@pytest.mark.parametrize(("name", "prop"), [
+    ("Stage", {"id": "St%3Ag", "type": "select", "select": {"name": "Build", "color": "default"}}),
+    ("Tags", {"id": "tg", "type": "multi_select", "multi_select": [{"id": "t-web", "name": "Web"}, {"name": "API"}]}),
+    ("Due", {"id": "du", "type": "date", "date": {"start": None, "end": None, "time_zone": None}}),
+    ("Estimate", {"id": "es", "type": "number", "number": {"value": 5}}),
+])
+def test_a_value_in_a_shape_notion_does_not_document_is_unreadable_never_empty_or_partial(
+        name: str, prop: dict[str, Any]) -> None:
+    key = next(_key(world.DS_TASKS, p["id"]) for n, p in world.ROWS[0]["properties"].items() if n == name)
+    assert _values(_row_with(**{name: prop}))[key] == _READ_FAILED
+
+
+def test_an_id_property_with_no_number_yet_holds_nothing() -> None:
+    values = _values(_row_with(**{"Task ID": {"id": "id", "type": "unique_id",
+                                             "unique_id": {"prefix": "TSK", "number": None}}}))
+    assert _key(world.DS_TASKS, "id") not in values
+
+
 def _without(ids: frozenset[str]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The world with the ``ids`` properties gone from every schema and row, as if nobody had made them."""
     definitions, records = copy.deepcopy(NOTION.world)
@@ -215,8 +270,6 @@ def test_a_reader_without_full_access_cannot_tell_whether_restricted_properties_
     assert restricted
     for key in restricted:
         assert _unknown(NOTION.world, key) == _unknown(absent, key)
-    # The control: an open property does change what the reader sees.
-    assert reader_view(NOTION, NOTION.world, labels) != reader_view(NOTION, _without(world.OPEN_IDS), labels)
 
 
 # ---------------------------------------------------------------- the connector

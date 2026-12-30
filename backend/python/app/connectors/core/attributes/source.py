@@ -109,6 +109,13 @@ class AttributeSource(ABC):
         as the unreadable marker."""
         return record
 
+    def unlisted_field(self, record: Mapping[str, Any], field_ref: str) -> Unreadable | None:  # noqa: ARG002
+        """What a fetched field the record's payload does not list at all is: None when that means the record holds
+        no value (the default), or an ``Unreadable`` when the source lists every field of the record's kind, empty or
+        not, so a field missing from the payload was not read (an API version that leaves properties out, a field
+        added after the record was read)."""
+        return None
+
     def declaration(self) -> Declaration | None:
         """The source's connector declaration, when it publishes one."""
         return None
