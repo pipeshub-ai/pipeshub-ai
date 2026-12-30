@@ -123,7 +123,8 @@ async def _override_closure(
             if row.get("collection") == _BLOCKS and key and key not in seen and back in level:
                 seen.add(key)
                 reached[key] = level[back]
-                if bound is not None and row.get("relationshipType") == RecordRelations.BINDS.value:
+                # A base past a binding (impl -BINDS-> native -OVERRIDES-> interface) is still reached through it.
+                if bound is not None and (row.get("relationshipType") == RecordRelations.BINDS.value or back in bound):
                     bound.add(key)
         found.update(reached)
         level = reached

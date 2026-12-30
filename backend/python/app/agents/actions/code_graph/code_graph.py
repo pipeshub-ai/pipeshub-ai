@@ -1426,6 +1426,7 @@ class CodeGraph:
                   "user_id": self._user_id, "connector_id": connector_id, "repo": repo,
                   "include_tests": include_tests}
         through: dict[str, Any] = {}
+        bound: dict[str, Any] = {}   # through BINDS: the declaration a binding implements, not a base
         # An outage is not an absence: a base walk that failed or was cut leaves callers unseen.
         partial = False
         try:
@@ -1436,10 +1437,9 @@ class CodeGraph:
                 self._log.warning("codegraph: overridden methods of %s unavailable: %s",
                                   qualified_name, up["error"])
             partial = bool(up.get("error") or up.get("truncated"))
-            bases = [(n["file_path"], n["qualified_name"]) for n in up.get("neighbors") or []
+            bases = [(n["file_path"], n["qualified_name"], n["relation"]) for n in up.get("neighbors") or []
                      if n.get("relation") in ("OVERRIDES", "BINDS") and n.get("file_path") and n.get("qualified_name")]
-            through: dict[str, Any] = {}
-            for base_path, base_name in bases:
+            for base_path, base_name, relation in bases:
                 walk = await get_neighbour_impl(**common, file_path=base_path, qualified_name=base_name,
                                                 direction="inbound", edge_types=["CALLS"], depth=1)
                 rows = [{"file_path": n.get("file_path"), "qualified_name": n.get("qualified_name"),
@@ -1450,7 +1450,7 @@ class CodeGraph:
                                       base_name, walk["error"])
                     continue
                 if rows:
-                    through[f"{base_path}::{base_name}"] = rows
+                    (bound if relation == "BINDS" else through)[f"{base_path}::{base_name}"] = rows
         except Exception:
             self._log.warning("codegraph: callers through overridden methods unavailable", exc_info=True)
             partial = True
@@ -1462,6 +1462,14 @@ class CodeGraph:
                          + (" Not every overridden method's callers were read: get_neighbour inbound "
                             "CALLS on a base lists them." if partial else "")),
                 "by_base": through,
+                **({"truncated": True} if partial else {}),
+            }
+        if bound:
+            result["through_bindings"] = {
+                "note": ("This function implements the declarations below in another language (an inferred jni or "
+                         "pybind11 binding, not a proven call). Code that calls them runs this function, so it is "
+                         "reached too."),
+                "by_declaration": bound,
                 **({"truncated": True} if partial else {}),
             }
         return result

@@ -91,3 +91,19 @@ async def test_the_answer_stands_when_the_override_walk_returns_an_error(monkeyp
     # The answer stands; the outage is said (`complete: false`), not read as "no base callers".
     assert out["neighbors"] == [] and out["through_overridden_methods"]["truncated"] is True
     assert out["through_overridden_methods"]["by_base"] == {}
+
+
+async def test_callers_reached_through_a_binding_are_named_as_a_binding_not_an_override(monkeypatch) -> None:
+    async def neighbours(**kwargs) -> dict:
+        if kwargs["edge_types"] == ["OVERRIDES", "BINDS"]:
+            return {"neighbors": [{"file_path": "src/Calc.java", "qualified_name": "method:Calc.add", "relation": "BINDS"}]}
+        return {"neighbors": [{"file_path": "src/Use.java", "qualified_name": "method:Use.twice", "line": 4}]}
+
+    monkeypatch.setattr(cg, "get_neighbour_impl", neighbours)
+    tool = cg.CodeGraph({"org_id": ORG, "user_id": USER, "graph_provider": FakeGraphProvider(), "blob_store": object()})
+    out = await tool._with_dispatch({"neighbors": []}, CONN, "jni/calc.c", None, "function:Java_com_example_Calc_add",
+                                    include_tests=False)
+    assert "through_overridden_methods" not in out
+    assert out["through_bindings"]["by_declaration"] == {
+        "src/Calc.java::method:Calc.add": [{"file_path": "src/Use.java", "qualified_name": "method:Use.twice", "line": 4}]}
+    assert "binding" in out["through_bindings"]["note"]

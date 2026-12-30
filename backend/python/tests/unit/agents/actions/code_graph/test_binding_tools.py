@@ -214,3 +214,13 @@ async def test_relation_enum_schemas_go_through_their_guard(collection) -> None:
     assert await provider._apply_schema(collection, {"rule": {}}) is True
     guard.ensure_wide.assert_awaited_once_with("startup")
     provider.http_client.update_collection_schema.assert_not_awaited()
+
+
+async def test_a_caller_of_the_interface_a_native_method_implements_is_reached_via_binding(monkeypatch) -> None:
+    """C impl -BINDS-> Calc.add -OVERRIDES-> Api.add <-CALLS- Client.run: the binding qualifier holds past the override."""
+    monkeypatch.setattr(tb, "SYMBOLS", {**SYMBOLS, "k_api": ("rec-a", "src/Api.java", "method", "Api.add", None),
+                                        "k_run": ("rec-r", "src/Client.java", "method", "Client.run", None)})
+    g = _graph(*JNI, ("k_decl", "k_api", "OVERRIDES"), ("k_run", "k_api", "CALLS"))
+    files = _files(await _impact(g))
+    assert files["src/Client.java"]["via_binding"] == {"method:Client.run": "src/Api.java#method:Api.add"}
+    assert "via_override" not in files["src/Client.java"]
