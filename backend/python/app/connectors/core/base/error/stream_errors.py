@@ -333,6 +333,10 @@ def to_stream_error(exc: BaseException, *, connector: str | None = None) -> HTTP
     if _is_unreachable(exc):
         return _source_outage(HttpStatusCode.BAD_GATEWAY.value, _UNAVAILABLE, connector)
 
+    # Our own settings store did not answer.
+    if _is_a(exc, "FilterSettingsUnavailableError"):
+        return HTTPException(HttpStatusCode.SERVICE_UNAVAILABLE.value, _INTERNAL_UNAVAILABLE)
+
     # Unclassified: the message can carry tokens, signed URLs or internal
     # hostnames, so the caller logs it and the client gets a stable string.
     return HTTPException(HttpStatusCode.INTERNAL_SERVER_ERROR.value, _UNKNOWN)

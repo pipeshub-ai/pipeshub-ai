@@ -23,6 +23,7 @@ import {
   errorAction,
   errorTitle,
   etaLabel,
+  leftOutCounts,
   unitLabel,
   type ConnectorProgress,
   type ReasonGroup,
@@ -283,6 +284,8 @@ export function ConnectorOverview({
   // A partial sync did its work and tries the rest again by itself: a warning, not an error.
   const failureColor = view?.lastRun?.outcome === 'partial' ? 'amber' : 'red';
   const liveRun = view?.run;
+  const liveLeftOut = liveRun ? leftOutCounts(liveRun) : null;
+  const unpublished = liveRun ? 0 : (instance.lastSyncSummary?.unpublished ?? 0);
   const runs = view?.recentRuns ?? [];
   const shownRuns = allRuns ? runs : runs.slice(0, ROWS_SHOWN);
   const lastSyncDetails = lastRunLines(instance.lastSyncSummary).map((line) =>
@@ -331,6 +334,7 @@ export function ConnectorOverview({
             </Flex>
           </Box>
         ) : null}
+        {unpublished > 0 ? <Text size="1" style={{ color: 'var(--gray-11)' }}>{t(`${K}.unpublished`, { n: unpublished })}</Text> : null}
         {/* Nothing to break down until something is found: the line says what the sync is doing. */}
         {liveRun && (liveRun.approximate || liveRun.counts.found > 0 || liveRun.counts.filtered > 0 || (liveRun.counts.removedCounted ?? 0) > 0) ? (
           <Flex direction="column" gap="2">
@@ -353,7 +357,8 @@ export function ConnectorOverview({
                     : liveRun.unit.done}
                 />
               ) : null}
-              {liveRun.counts.filtered && !liveRun.approximate ? <Stat label={t(`${K}.count.filtered`)} value={liveRun.counts.filtered} /> : null}
+              {liveLeftOut?.byFilters && !liveRun.approximate ? <Stat label={t(`${K}.count.filtered`)} value={liveLeftOut.byFilters} /> : null}
+              {liveLeftOut?.unpublished && !liveRun.approximate ? <Stat label={t(`${K}.count.unpublished`)} value={liveLeftOut.unpublished} /> : null}
             </Grid>
             {liveRun.approximate ? <Text size="1" style={{ color: 'var(--gray-11)' }}>{t(`${K}.approximate`)}</Text> : null}
           </Flex>

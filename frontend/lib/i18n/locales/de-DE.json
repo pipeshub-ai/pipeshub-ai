@@ -5265,6 +5265,7 @@
         "stopped": "Letzte Synchronisierung wurde vor dem Ende angehalten",
         "partial": "Letzte Synchronisierung abgeschlossen, aber nicht alles wurde erfasst",
         "stoppedAfterFailure": "Letzte Synchronisierung wurde angehalten. Die davor ist fehlgeschlagen: {{reason}}",
+        "unpublished": "Beim letzten vollständigen Lesen wurden {{n, number}} Dateien und Seiten ausgelassen, weil sie in SharePoint nicht veröffentlicht sind. Um sie aufzunehmen, veröffentlichen Sie sie dort oder schalten Sie in den Filtern „Include unpublished files“ ein.",
         "approximate": "Diese Synchronisierung ist zu groß, um jedes Element genau zu zählen. Deshalb werden keine Zahlen angezeigt.",
         "viewRecords": "Datensätze anzeigen",
         "run": {
@@ -5274,6 +5275,7 @@
           "content": "Lesen aus {{source}} · gefunden: {{found, number}} · neu oder geändert: {{changed, number}}",
           "finishing": "Abschluss: Was {{source}} nicht mehr enthält, wird entfernt",
           "units": "Lesen aus {{source}} · {{unitName}}: {{done, number}} von {{total, number}} · gefunden: {{found, number}}",
+          "unpublished": "nicht veröffentlicht: {{n, number}}",
           "leftOut": "durch Filter ausgeschlossen: {{n, number}}",
           "ofTotal": "Lesen aus {{source}} · {{found, number}} von {{total, number}}",
           "throttled": "Pausiert: {{source}} hat um langsameres Lesen gebeten · weiter ca. {{time}}",
@@ -5305,6 +5307,7 @@
           "changed": "Neu oder geändert",
           "unchanged": "Unverändert",
           "removed": "Entfernt",
+          "unpublished": "Nicht veröffentlicht",
           "filtered": "Durch Filter ausgeschlossen",
           "failed": "Nicht indiziert"
         },

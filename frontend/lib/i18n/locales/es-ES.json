@@ -5322,6 +5322,7 @@
         "stopped": "La última sincronización se detuvo antes de terminar",
         "partial": "La última sincronización terminó, pero no lo cubrió todo",
         "stoppedAfterFailure": "La última sincronización se detuvo. La anterior falló: {{reason}}",
+        "unpublished": "En la última lectura completa se omitieron {{n, number}} archivos y páginas porque no están publicados en SharePoint. Para añadirlos, publíquelos allí o active «Include unpublished files» en los filtros.",
         "approximate": "Esta sincronización es demasiado grande para contar cada elemento con exactitud, así que no se muestran las cifras.",
         "viewRecords": "Ver registros",
         "run": {
@@ -5331,6 +5332,7 @@
           "content": "Leyendo de {{source}} · encontrados: {{found, number}} · nuevos o modificados: {{changed, number}}",
           "finishing": "Terminando: eliminando lo que {{source}} ya no tiene",
           "units": "Leyendo de {{source}} · {{unitName}}: {{done, number}} de {{total, number}} · encontrados: {{found, number}}",
+          "unpublished": "sin publicar: {{n, number}}",
           "leftOut": "excluidos por filtros: {{n, number}}",
           "ofTotal": "Leyendo de {{source}} · {{found, number}} de {{total, number}}",
           "throttled": "En pausa: {{source}} nos pidió ir más despacio · se reanuda aproximadamente {{time}}",
@@ -5362,6 +5364,7 @@
           "changed": "Nuevos o modificados",
           "unchanged": "Sin cambios",
           "removed": "Eliminados",
+          "unpublished": "Sin publicar",
           "filtered": "Excluidos por filtros",
           "failed": "No se pudieron indexar"
         },

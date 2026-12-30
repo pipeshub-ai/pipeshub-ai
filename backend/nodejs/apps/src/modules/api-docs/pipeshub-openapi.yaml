@@ -24531,6 +24531,8 @@ components:
             next sync tries again. For a Web connector: pagesSaved (written this run),
             pagesStored (kept after it, which Maximum pages caps), pagesVisited, failed, failedByStatus, robotsSkipped, noindexSkipped, skippedMaxPages,
             deferred, pruned, sitemapUrls, stopReason (max_pages, time_limit, stalled, rate_limited or null) and resumed.
+            For a SharePoint connector: unpublished, the files (at the last complete read of their library) and pages
+            left out because they are not published in SharePoint.
         actionItems:
           type: array
           description: >-
