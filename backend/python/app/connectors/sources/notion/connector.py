@@ -171,6 +171,7 @@ from app.connectors.sources.notion.per_user import (
     NotionAccessError,
     acting_as,
     active_connection,
+    check_token_workspace,
     parse_identity,
     refresh_connection,
     refresh_lock,
@@ -1484,7 +1485,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         keep = {user.id for _, user in connected}
         leavers = [u for u in await self.data_entities_processor.get_all_app_users(self.connector_id) if u.id not in keep]
         if leavers:
-            await self.data_entities_processor.withdraw_app_user_access(self.connector_id, leavers)
+            # Their grants too: a connected user's next listing writes them again, a removed one has none coming.
+            await self.data_entities_processor.withdraw_app_user_access(self.connector_id, leavers, drop_grants=True)
 
     async def _revoke_connection(self, connection: UserConnection, user: User, reason: str) -> None:
         """A credential Notion refused, or one for another workspace: the user loses access now, and
@@ -1628,6 +1630,20 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 if getattr(me, "status_code", None) == _UNAUTHORIZED_STATUS:
                     complete = None
                     return None
+                # The connector's own sign-in is checked where it is read (_connect_through_connector_sign_in).
+                if connection.method != METHOD_CONNECTOR and me.success and getattr(me, "data", None):
+                    try:
+                        check_token_workspace(
+                            me.data.json(), connector_workspace_id=self.workspace_id,
+                            connector_id=self.connector_id, logger=self.logger,
+                        )
+                    except NotionAccessError as e:
+                        self._mark_incomplete(
+                            "A connected person's Notion account is in another workspace; they need to connect Notion again."
+                        )
+                        await self._revoke_connection(connection, user, str(e))
+                        note_unread_parts()
+                        return False
                 walked = True
                 try:
                     await self._sync_objects_by_type("data_source", for_user=True)
