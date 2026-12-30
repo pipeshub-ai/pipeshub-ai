@@ -28,6 +28,7 @@ from app.connectors.core.sync.sync_coordinator import LocalSyncCoordinator
 from app.connectors.core.sync.task_manager import reindex_task_manager
 from app.connectors.services import event_service as event_service_module
 from app.connectors.services.event_service import EventService, evict_cached_connector
+from app.core.org_context import bound_org_id, for_org
 from app.exceptions.non_retryable import NonRetryableError
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from app.utils.logger import log_record_fields
@@ -527,6 +528,32 @@ class TestEvictWaitsOnlyForRunsLiveAtEviction:
 
         logger.error.assert_called_once()
         assert "boom" in logger.error.call_args.args[0]
+
+    @pytest.mark.asyncio
+    async def test_a_deferred_cleanup_runs_as_the_connectors_own_org(self) -> None:
+        """The cleanup reads the organisation's settings, which are refused when none is bound."""
+        coordinator = LocalSyncCoordinator(logging.getLogger("test"))
+        seen: list[str | None] = []
+        connector = _connector_of("org-1", seen)
+        _, lease = await coordinator.begin("conn1")
+
+        with patch.object(event_service_module, "get_coordinator", return_value=coordinator):
+            await evict_cached_connector(self._cached(connector), "conn1", MagicMock())
+            await coordinator.end(lease)
+            await self._settle()
+
+        assert seen == ["org-1"]
+
+
+def _connector_of(org_id: str, seen: list[str | None]) -> MagicMock:
+    """A connector of ``org_id`` whose cleanup notes the organisation it runs as."""
+    async def cleanup() -> None:
+        seen.append(bound_org_id())
+
+    connector = MagicMock()
+    connector.data_entities_processor.org_id = org_id
+    connector.cleanup = cleanup
+    return connector
 
 
 # ===========================================================================
@@ -2155,6 +2182,21 @@ class TestConnectorCacheIsBounded:
 
         await asyncio.sleep(0)  # let the detached cleanup task run
         doomed.cleanup.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_eviction_closes_the_connector_as_its_own_org(self, service, monkeypatch) -> None:
+        """The connector stored next, whose organisation is bound, can be another organisation's."""
+        monkeypatch.setenv("CONNECTOR_CACHE_MAX", "1")
+        self._with_cache(service)
+        seen: list[str | None] = []
+
+        with current_coordinator() as stm, for_org("org-2", job="test"):
+            stm.is_running_here.return_value = False
+            await service._store_connector("old", _connector_of("org-1", seen))
+            await service._store_connector("new", self._connector())
+            await asyncio.sleep(0)  # let the detached cleanup task run
+
+        assert seen == ["org-1"]
 
     @pytest.mark.asyncio
     async def test_zero_disables_the_bound(self, service, mock_container, monkeypatch) -> None:

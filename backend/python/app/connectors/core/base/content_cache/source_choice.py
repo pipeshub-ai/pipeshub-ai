@@ -498,6 +498,14 @@ def segment(value: str) -> str:
     return out.replace(".", "%2E") if set(out) == {"."} else out
 
 
+def path_below(directory: str, full_key: str) -> str | None:
+    """What follows ``directory`` (which ends in "/") in a listed key; None for a key that is not in it. A store may list
+    keys under a scope of its own (``{scope}/services/...``), so one leading segment is allowed. The key itself, scope
+    included, is what a read or a delete takes."""
+    scope, found, rest = full_key.partition(directory)
+    return rest if found and "/" not in scope else None
+
+
 async def owed_keys_of_connector(kv: KeyValueConfig, connector_id: str) -> list[str]:
     """What a connector left in the ledgers. They are filed by connector type and account, so nothing under its own
     directory names them, and its delete has to look here."""
@@ -506,7 +514,7 @@ async def owed_keys_of_connector(kv: KeyValueConfig, connector_id: str) -> list[
         root = f"{ledger_root(connector_type)}/"
         keys += [
             key for key in await kv.list_keys_in_directory(root)
-            if key.startswith(root) and key[len(root):].split("/")[2:3] == [segment(connector_id)]
+            if (path_below(root, key) or "").split("/")[2:3] == [segment(connector_id)]
         ]
     return keys
 
@@ -520,10 +528,10 @@ def ledger_key(account: str, key: RepoKey, connector_type: str = "github") -> st
 
 
 def _parse_key(account: str, full_key: str, connector_type: str = "github") -> RepoKey | None:
-    prefix = ledger_directory(account, connector_type)
-    if not full_key.startswith(prefix):
+    below = path_below(ledger_directory(account, connector_type), full_key)
+    if below is None:
         return None
-    parts = full_key[len(prefix) :].split("/")
+    parts = below.split("/")
     if len(parts) != 3 or not all(parts):
         return None
     return RepoKey(*(unquote(p) for p in parts))
@@ -614,16 +622,17 @@ class OwedLedger:
         """Removes this connector's keys filed under any account other than ``current_account``: the subtrees an older
         key scheme (a hash of the access token, which changes at every refresh) left behind. Only the owner's own
         (org, connector) keys are touched. Returns how many were removed."""
-        root = ledger_root(self._type)
+        root = f"{ledger_root(self._type)}/"
         try:
-            keys = await self._kv.list_keys_in_directory(root + "/")
+            keys = await self._kv.list_keys_in_directory(root)
         except Exception as exc:
             raise LedgerUnavailable("owed keys unreadable") from exc
         removed = 0
         for full_key in keys:
-            if not full_key.startswith(root + "/"):
+            below = path_below(root, full_key)
+            if below is None:
                 continue
-            parts = full_key[len(root) + 1 :].split("/")
+            parts = below.split("/")
             if len(parts) != 4 or not all(parts):
                 continue
             account, org, connector, _repo = (unquote(p) for p in parts)

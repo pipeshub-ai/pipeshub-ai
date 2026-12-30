@@ -39,6 +39,8 @@ from app.connectors.core.base.content_cache.source_choice import (
     kill_sample_bps,
     ledger_key,
     observe_fetch,
+    owed_keys_of_connector,
+    path_below,
     use_size_walk,
     wait_or_defer,
 )
@@ -741,6 +743,46 @@ async def test_a_connectors_keys_under_other_accounts_are_removed_and_nobody_els
     assert "/services/connectors/github/owed/oldhash/o2/c9/1" in kv.data and ledger_key("acct-new", RepoKey("o1", "c1", "1")) in kv.data
     with pytest.raises(LedgerUnavailable):
         await OwedLedger(FakeKV(fail="list"), org_id="o1", connector_id="c1").forget_other_accounts("x")
+
+
+class ScopedKV(FakeKV):
+    """A store that files and lists every key under a scope of its own, and takes a listed key as it is."""
+
+    @staticmethod
+    def _at(key: str) -> str:
+        return f"o1{key}" if key.startswith("/") else key
+
+    async def get_config(self, key, default=None, **kw) -> object:
+        return await super().get_config(self._at(key), default, **kw)
+
+    async def update_config(self, key, mutate, **kw) -> bool:
+        self.data[self._at(key)] = mutate(self.data.get(self._at(key)))
+        return True
+
+    async def delete_config(self, key) -> bool:
+        return await super().delete_config(self._at(key))
+
+    async def list_keys_in_directory(self, directory) -> list[str]:
+        return await super().list_keys_in_directory(self._at(directory))
+
+
+async def test_a_ledger_listed_under_a_scope_is_summed_found_and_cleared() -> None:
+    kv = ScopedKV()
+    me = OwedLedger(kv, org_id="o1", connector_id="cA")
+    await me.write("acct", A, 40, persisted=False)
+    await me.write("old", A, 7, persisted=False)
+    await OwedLedger(kv, org_id="o1", connector_id="cB").write("acct", B, 2, persisted=False)
+
+    assert await me.sum_for_account("acct", "o1", pending_of({})) == 42
+    assert sorted(await owed_keys_of_connector(kv, "cA")) == [f"o1{ledger_key('acct', A)}", f"o1{ledger_key('old', A)}"]
+    assert await me.forget_other_accounts("acct") == 1
+    assert set(kv.data) == {f"o1{ledger_key('acct', A)}", f"o1{ledger_key('acct', B)}"}
+
+
+def test_a_key_that_only_holds_the_directory_further_in_is_not_below_it() -> None:
+    assert path_below("/d/", "/d/a/b") == "a/b"
+    assert path_below("/d/", "o1/d/a/b") == "a/b"
+    assert path_below("/d/", "o1/x/d/a") is None and path_below("/d/", "/e/a") is None
 
 
 def test_a_fetch_that_ended_at_its_first_sign_teaches_latency_never_bandwidth() -> None:
