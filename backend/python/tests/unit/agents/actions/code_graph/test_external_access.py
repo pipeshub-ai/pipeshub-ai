@@ -473,6 +473,14 @@ class _Indexing(Repos):
             return [{"lastEdgeBuildAt": 1700, "edgeBuildStatus": "ready", "graphCommit": "a" * 40}]
         return await super().get_nodes_by_filters(collection, filters, return_fields, transaction, raise_on_error)
 
+    async def get_nodes_by_field_in(self, collection, field_name, field_values, return_fields=None,
+                                    transaction=None, raise_on_error=False) -> list[dict]:
+        if collection == "syncPoints":  # /repos reads every repo's state in one call (CG06)
+            return [{"orgId": ORG, "syncPointKey": k, **(await self.get_nodes_by_filters(
+                collection, {"syncPointKey": k}))[0]} for k in field_values]
+        return await super().get_nodes_by_field_in(collection, field_name, field_values, return_fields,
+                                                   transaction, raise_on_error)
+
     async def has_nodes_by_filters(self, collection, filters=None, in_filters=None, transaction=None) -> bool:
         if self.down:
             raise ConnectionError("graph down")
