@@ -191,17 +191,38 @@ const BlocksPage = memo(function BlocksPage({ content }: { content: string }) {
   return <>{piecesOf(content).map((piece, i) => <PieceView key={i} piece={piece} />)}</>;
 });
 
+/** `_a_` and `__a__` without their marks. One pass, so names full of underscores cost no more than other text. */
+function withoutUnderscores(value: string): string {
+  const runs = [...value.matchAll(/_+/g)].map(({ 0: { length }, index }) => ({ start: index, end: index + length, length }));
+  const marks = new Set<number>();
+  let opened = -1;
+  runs.forEach(({ start, end, length }, i) => {
+    const before = value[start - 1] ?? ' ';
+    const after = value[end] ?? ' ';
+    if (opened >= 0 && runs[opened].length === length && /\S/.test(before) && !/\w/.test(after)) {
+      marks.add(opened).add(i);
+      opened = -1;
+    } else if (length <= 2 && !/\w/.test(before) && /\S/.test(after)) opened = i;
+  });
+  let at = 0;
+  let out = '';
+  for (const i of marks) {
+    out += value.slice(at, runs[i].start);
+    at = runs[i].end;
+  }
+  return out + value.slice(at);
+}
+
 /** A quote as the page shows it: the index keeps the Markdown marks, which are not in the rendered text. */
 export function withoutMarks(quote: string): string {
   return quote
     .replace(SPEAKER, '')
     .replace(/^[ \t]*(?:(?:[-*+>]|\*\*|\d{1,9}[.)]|#{1,6})[ \t]+)+/gm, '')
     .split(/(`[^`]*`)/) // what is in a code span is shown as it is
-    .map((part, i) => (i % 2 ? part.slice(1, -1) : part
+    .map((part, i) => (i % 2 ? part.slice(1, -1) : withoutUnderscores(part
       .replace(/\[([^\][]*)\]\([^()\s]*\)/g, '$1')
       .replace(/\*\*|~~|`/g, '')
-      .replace(/(^|[^\w*])\*(?=\S)([^*\n]*[^*\s])\*(?![\w*])/g, '$1$2')
-      .replace(/(^|[^\w])(__?)(?=\S)([^_\n]*(?:\w_\w[^_\n]*)*[^_\s])\2(?!\w)/g, '$1$3')))
+      .replace(/(^|[^\w*])\*(?=\S)([^*\n]*[^*\s])\*(?![\w*])/g, '$1$2'))))
     .join('');
 }
 

@@ -69,6 +69,14 @@ describe('BlocksRenderer', () => {
     expect(withoutMarks(quote)).toBe(shown);
   });
 
+  it('stays quick on a quote full of underscores or asterisks', () => {
+    const names = Array.from({ length: 2000 }, (_, i) => `mcp__github__tool${i}`).join(', ');
+    const started = performance.now();
+    expect(withoutMarks(`Allowed _meta tools: ${names}`)).toBe(`Allowed _meta tools: ${names}`);
+    for (const c of ['_', '_a', ' _a', '*', '*a', ' *a', '[', '`', '~', '- ', '**']) withoutMarks(c.repeat(5000));
+    expect(performance.now() - started).toBeLessThan(2000); // the expression this replaced took that long for 12 names
+  });
+
   it('marks one passage per citation, and unmarks it', async () => {
     vi.stubGlobal('CSS', { escape: (s: string) => s });
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ blocks: [md('the same words'), md('the same words')] }))));
