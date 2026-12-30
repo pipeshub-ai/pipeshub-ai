@@ -432,3 +432,28 @@ async def test_readable_pages_applies_accept_before_the_cap() -> None:
     _, read = _store([{"_key": "a", "recordId": "rec-c", "orgId": "other"}, {"_key": "b", "recordId": "rec-c", "orgId": ORG}])
     kept, over, _ = await _readable_pages(read, RecordAccess(g, ORG, USER), 1, lambda r: r["orgId"] == ORG)
     assert [r["_key"] for r in kept] == ["b"] and over is False
+
+
+async def test_a_name_lookup_that_stopped_early_lists_its_lone_match_instead_of_walking_it(monkeypatch) -> None:
+    monkeypatch.setattr(neighbours, "_NAME_CANDIDATE_LIMIT", 1)  # budget 4
+    g = two_repos()
+    g.blocks["k_panel"].update(name="render", nameFolded="render")
+    for i in range(4):
+        _named(g, f"z{i}", "render", "rec-d")                          # unreadable; after the readable one
+    _named(g, "zz", "render", g.blocks["k_panel"]["recordId"])           # readable, past the budget
+    out = await get_neighbour_impl(graph_provider=g, connector_id=CONN, org_id=ORG, user_id=USER,
+                                   qualified_name="render")
+    assert out["symbol"] is None and out["truncated"] is True and "stopped before reading every" in out["note"]
+    assert [c["qualified_name"] for c in out["candidates"]] == ["function:renderPanel"]
+    assert not any(ch.isdigit() for ch in out["note"])
+
+
+async def test_history_with_no_readable_link_before_the_budget_ran_out_says_one_may_be_missing(monkeypatch) -> None:
+    monkeypatch.setattr(history, "_ROW_LIMIT", 1)   # budget: 4 links
+    g = _PRs(deny_records=[f"pr-{i}" for i in range(4)])
+    for i in range(4):
+        g.pr(f"pr-{i}", "Hidden")
+    g.pr("pz-mine", "Mine")          # sorts after the hidden ones
+    out = await history_impl(graph_provider=g, connector_id=CONN, org_id=ORG, user_id=USER, file_path="src/b.py")
+    assert out["pull_requests"] == [] and out["total"] == 0 and out["truncated"] is True
+    assert "may be missing" in out["note"] and "No indexed pull request" not in out["note"]

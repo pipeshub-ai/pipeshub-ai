@@ -42,6 +42,8 @@ _ROW_LIMIT = 5000
 _READS_AT_ONCE = 8
 _NO_PRS = ("No indexed pull request changed this file. A pull request is linked to the files it changes when it "
            "is indexed, so one that never was is not listed.")
+_INCOMPLETE_NO_PRS = ("The lookup stopped before reading every pull request link to this file, so no pull request "
+                      "is listed here, and one may be missing.")
 _FILE_LEVEL = ("Pull requests are found per file: `touches_symbol` is not known here, so a PR listed here changed "
                "the file, not necessarily this symbol.")
 _HEURISTIC = ("Pull requests are found per file. `touches_symbol` is a heuristic: true when the PR's diff for this "
@@ -80,6 +82,8 @@ async def history_impl(
     pr_ids = sorted({r["key"] for r in links})
     out: dict[str, Any] = {"file_path": path, "connector_id": connector_id}
     if not pr_ids:
+        if incomplete:
+            return {**out, "pull_requests": [], "total": 0, "truncated": True, "note": _INCOMPLETE_NO_PRS}
         return {**out, "pull_requests": [], "total": 0, "note": _NO_PRS}
 
     records = {r["_key"]: r for r in await nodes_in_org(
