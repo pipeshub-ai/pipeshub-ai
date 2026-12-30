@@ -20,6 +20,7 @@ from app import platform_events
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.core.org_context import for_org, org_of
 from app.core.org_jobs import for_each_org
+from app.modules.code_graph import deleted_files
 from app.modules.code_graph import enabled as code_graph_switch
 from app.modules.code_graph.build_state import BuildStateStore, PendingBuild, is_due
 from app.modules.code_graph.connectors import (
@@ -195,8 +196,11 @@ async def request_held_builds(
                 continue
             if not await group_has_unfinished_records(graph_provider, org_id, group_id):
                 continue
+            # Deletions and a full rebuild are owed too: a delete asks for nothing while a file is unfinished.
             if state.stuck_files and await count_unfinished_records(graph_provider, org_id, group_id) <= state.stuck_files \
-                    and not await records_updated_since(graph_provider, org_id, group_id, state.last_build):
+                    and not await records_updated_since(graph_provider, org_id, group_id, state.last_build) \
+                    and state.full_request_id is None \
+                    and not (await deleted_files.pending(graph_provider, org_id, group_id)).keys:
                 continue
             await store.mark_requested(build.org_id, build.connector_id, group_id, now_ms)
             requested += 1

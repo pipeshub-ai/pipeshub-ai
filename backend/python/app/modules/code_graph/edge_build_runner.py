@@ -213,12 +213,12 @@ class CodeEdgeBuildRunner:
             floor, since = start.unfinished, start.unfinished_since
             if floor is None or since is None or unfinished < floor:
                 floor, since = unfinished, now
-            known_stuck = bool(start.stuck_files) and unfinished <= start.stuck_files
-            held = now - since >= STUCK_AFTER_MS
+            # Files an earlier build went around wait no longer, but still count against the cap: the repo may have shrunk since.
+            held = (bool(start.stuck_files) and unfinished <= start.stuck_files) or now - since >= STUCK_AFTER_MS
             # Built around only while they are a small share: an indexing outage must not build every repo from a few files.
-            too_many = (not known_stuck and held and unfinished > max(
-                20, await edge_build_trigger.count_records(self._graph_provider, org_id, record_group_id) // 10))
-            if not known_stuck and (not held or too_many):
+            too_many = held and unfinished > max(
+                20, await edge_build_trigger.count_records(self._graph_provider, org_id, record_group_id) // 10)
+            if not held or too_many:
                 self._log.info(
                     "Code edge build for org=%s record_group=%s deferred: files are still "
                     "indexing; the last of them asks again", org_id, record_group_id,
@@ -231,6 +231,9 @@ class CodeEdgeBuildRunner:
                 return False, now, start.request_id
             self._log.warning("code_edge_build.built_around_stuck_records",
                               extra={"org_id": org_id, "record_group_id": record_group_id, "stuck_records": unfinished})
+        elif start.unfinished is not None or start.unfinished_since is not None or start.stuck_files:
+            # Kept before the build, which can wait or fail and then settles without them: a file queued later starts its own clock.
+            await self._state.forget_unfinished(record_group_id, lease_token=token)
         failed, gap_sample = await edge_build_trigger.record_gaps(
             self._graph_provider, org_id, connector_id, record_group_id, stuck=unfinished, limit=GAP_SAMPLE_MAX)
         gaps = {"failed": failed, "stuck": unfinished, "gap_sample": gap_sample}

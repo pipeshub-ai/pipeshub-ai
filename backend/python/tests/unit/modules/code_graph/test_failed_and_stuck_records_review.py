@@ -605,3 +605,42 @@ def test_a_wait_on_too_many_stuck_files_does_not_promise_edges() -> None:
     assert "edges follow" not in note and "stuck" in note
     assert results._note(GraphStatus.WAITING_ON_INDEXING, _state(edgeBuildStatus="waiting_on_indexing")) == (
         results._EXPLAIN[GraphStatus.WAITING_ON_INDEXING])
+
+
+@pytest.mark.asyncio
+async def test_records_built_around_before_still_defer_once_they_are_too_large_a_share() -> None:
+    """The repo shrank after a build went around its stuck files: they no longer wait out the clock, but the cap still holds."""
+    graph = _Repo({f"s{i}": ("QUEUED", f"src/s{i}.py") for i in range(30)})
+    graph.points[KEY] = {**OWED, "edgeBuildStatus": "partial", "edgeBuildStuckFiles": 30}
+    build = AsyncMock(return_value=EdgeBuildResult())
+    await _build_at(_runner(graph), build, T0)
+    assert build.await_count == 0
+    assert graph.points[KEY]["edgeBuildStatus"] == "waiting_on_indexing"
+    assert "too many to build without" in graph.points[KEY]["edgeBuildLastError"]
+
+
+@pytest.mark.asyncio
+async def test_a_build_that_finds_nothing_unfinished_drops_the_stuck_clock_even_when_it_then_fails() -> None:
+    graph = _Repo({"a": ("COMPLETED", "src/a.py")})
+    graph.points[KEY] = {**OWED, "edgeBuildStatus": "partial", "edgeBuildStuckFiles": 1, "edgeBuildUnfinished": 1,
+                         "edgeBuildUnfinishedSince": T0 - 7 * HOUR}
+    with pytest.raises(RuntimeError):
+        await _build_at(_runner(graph), AsyncMock(side_effect=RuntimeError("no memory")), T0)
+    point = graph.points[KEY]
+    assert point.get("edgeBuildUnfinishedSince") is None and point.get("edgeBuildStuckFiles") is None
+    graph.recs["n"] = ("QUEUED", "src/new.py")   # a file queued a minute later starts its own clock
+    build = AsyncMock(return_value=EdgeBuildResult())
+    await _build_at(_runner(graph), build, T0 + 60_000)
+    assert build.await_count == 0
+    assert graph.points[KEY]["edgeBuildStatus"] == "waiting_on_indexing"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owed", ["deletion", "full"])
+async def test_the_held_sweep_owes_a_build_for_deletions_or_a_full_rebuild_beside_known_stuck_records(owed) -> None:
+    graph = _built_around(**({"edgeBuildFullRequestId": "f1"} if owed == "full" else {}))
+    keys = ["d1"] if owed == "deletion" else []
+    with org_context.system("test"), patch("app.modules.code_graph.deleted_files.pending",
+                                           AsyncMock(return_value=SimpleNamespace(keys=keys, names=[]))):
+        assert await edge_build_reconciler.request_held_builds(graph, MagicMock(), now_ms=T0 + HOUR) == 1
+    assert graph.points[KEY]["edgeBuildPending"] is True

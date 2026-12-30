@@ -552,6 +552,16 @@ class BuildStateStore:
             from app.modules.code_graph.edge_build_trigger import LeaseLostError
             raise LeaseLostError(f"the build of {record_group_id} lost the state before it could keep its selection")
 
+    async def forget_unfinished(self, record_group_id: str, *, lease_token: str) -> None:
+        """No record is unfinished: drop the stuck clock and the stuck count, while this lease still owns the state."""
+        applied = await self._graph.update_sync_point_if(
+            sync_point_key=sync_point_key_for(record_group_id), expected={"edgeBuildLeaseToken": lease_token},
+            sync_point_data={"edgeBuildUnfinished": None, "edgeBuildUnfinishedSince": None, "edgeBuildStuckFiles": None},
+            collection=CollectionNames.SYNC_POINTS.value)
+        if not applied:
+            from app.modules.code_graph.edge_build_trigger import LeaseLostError
+            raise LeaseLostError(f"the build of {record_group_id} lost the state before it could clear its stuck clock")
+
     async def settle_waiting(self, org_id: str, record_group_id: str, *, lease_token: str, now_ms: int,
                              outcome: BuildOutcome, reason: str, retry_after_ms: int = 60_000, waited: int = 0) -> bool:
         """No memory or scratch disk for a build now: it stays owed and is tried again, never counted as a failure.
