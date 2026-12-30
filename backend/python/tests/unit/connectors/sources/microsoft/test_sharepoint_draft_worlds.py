@@ -41,6 +41,7 @@ from app.connectors.sources.microsoft.sharepoint_online.draft_visibility import 
     settings_digest,
 )
 from app.models.entities import RecordType
+from app.sources.client.http.read_only import ReadOnlyGuard
 
 _REAL_ASYNC_CLIENT = httpx.AsyncClient  # captured before any test patches it
 SEED = int(os.environ.get("SHAREPOINT_DRAFT_SEED", "92122201"))
@@ -335,6 +336,7 @@ def build_connector(source: Source, monkeypatch: pytest.MonkeyPatch) -> connecto
     monkeypatch.setattr(connector_module.asyncio, "sleep", no_sleep)
     c = connector_module.SharePointConnector.__new__(connector_module.SharePointConnector)
     c.logger = logging.getLogger("test.sharepoint.draft_worlds")
+    c._read_only = ReadOnlyGuard("SharePoint", c.logger)
     c.rate_limiter = AsyncLimiter(100000, 1)
     c.connector_name = "SharePoint Online"
     c.client = gsc

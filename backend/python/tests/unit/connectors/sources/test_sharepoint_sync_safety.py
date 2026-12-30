@@ -3,7 +3,6 @@ removal of what a complete listing lacks, the memory of known containers, and Sh
 retry rather than pass a failure off as an empty answer."""
 
 import asyncio
-import functools
 import logging
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
@@ -46,6 +45,7 @@ from app.connectors.sources.microsoft.sharepoint_online.sync_health import (
 from app.models.entities import AppUser
 from app.models.permission import PermissionType
 from app.services.notification.types import NotificationOutcome
+from app.sources.client.http.read_only import ReadOnlyGuard
 from app.utils.error_class import classify_error, level_for
 
 
@@ -510,11 +510,13 @@ class TestMissingGraphPermission:
         self, monkeypatch: pytest.MonkeyPatch, status: int, named: bool
     ) -> None:
         connector = _permission_connector(_GraphError(403))
+        connector._read_only = ReadOnlyGuard("SharePoint", connector.logger)  # the REST reads go through it
         connector.client.sites.get = AsyncMock()
         connector.sharepoint_domain = "https://contoso.sharepoint.com"
         connector._get_sharepoint_access_token = AsyncMock(return_value="token")
         transport = httpx.MockTransport(lambda _request: httpx.Response(status))
-        monkeypatch.setattr(httpx, "AsyncClient", functools.partial(httpx.AsyncClient, transport=transport))
+        # The guard builds the REST client's pool: SharePoint answers behind it, and the guard stays in front.
+        monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda *_a, **_k: transport)
 
         if named:
             with pytest.raises(ConnectorInitError, match=r"Sites\.FullControl\.All of the SharePoint API"):

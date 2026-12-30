@@ -32,6 +32,7 @@ from app.connectors.sources.microsoft.sharepoint_online.draft_visibility import 
 from app.ee.permission_sync.sharepoint_online import role_bindings_to_permission_type
 from app.models.entities import RecordType
 from app.models.permission import PermissionType
+from app.sources.client.http.read_only import ReadOnlyGuard
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -125,6 +126,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Callable[..., object]:
         monkeypatch.setattr(connector_module.httpx, "AsyncClient", client)
         c = connector_module.SharePointConnector.__new__(connector_module.SharePointConnector)
         c.logger = logging.getLogger("test.sharepoint.drafts")
+        c._read_only = ReadOnlyGuard("SharePoint", c.logger)
         c.rate_limiter = asyncio.Semaphore(1)
         c.connector_name = "SharePoint Online"
         c.msgraph_client = MSGraphClient("SharePoint Online", "conn-1", source.graph(), c.logger)
