@@ -4217,6 +4217,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         """
         blocks: List[Block] = list(leading or [])
         block_groups: List[BlockGroup] = []
+        unsupported_block_ids: list[str] = []
 
         # Recursively process all blocks starting from root
         await self._process_blocks_recursive(
@@ -4226,7 +4227,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             block_groups,
             parent_group_index=None,
             parent_page_url=parent_page_url,
-            parent_page_id=page_id  # Root page ID
+            parent_page_id=page_id,  # Root page ID
+            unsupported_block_ids=unsupported_block_ids,
         )
 
         # Post-process blocks: finalize indices, calculate indent, fix numbering, group list items
@@ -4239,7 +4241,12 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         if comments_by_block:
             await self._attach_comments_to_blocks(blocks, block_groups, comments_by_block, page_id, parent_page_url, parser)
 
-        return BlocksContainer(blocks=blocks, block_groups=block_groups)
+        return BlocksContainer(
+            blocks=blocks,
+            block_groups=block_groups,
+            # Indexing says on the record that part of the page is missing.
+            unsupported_content_source="Notion" if unsupported_block_ids else None,
+        )
 
     async def _fetch_data_source_as_blocks(
         self,
@@ -4851,6 +4858,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         parent_group_index: Optional[int],
         parent_page_url: Optional[str] = None,
         parent_page_id: Optional[str] = None,
+        unsupported_block_ids: list[str] | None = None,
     ) -> List[BlockContainerIndex]:
         """
         Recursively process Notion blocks and their children.
@@ -4863,6 +4871,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             parent_group_index: Index of parent BlockGroup (if nested)
             parent_page_url: URL of parent page for constructing block URLs
             parent_page_id: ID of root page (stays same throughout recursion)
+            unsupported_block_ids: List to append the ids of blocks Notion's API does not provide to
 
         Returns:
             List of BlockContainerIndex for immediate children processed at this level.
@@ -4889,6 +4898,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     f"Skipping unsupported block type (id: {notion_block.get('id', 'unknown')}) "
                     f"and its children"
                 )
+                if unsupported_block_ids is not None:
+                    unsupported_block_ids.append(notion_block.get("id", ""))
                 continue
 
             # Parse the block
@@ -4971,7 +4982,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                         block_groups,
                         wrapper_group.index,  # Wrapper becomes the parent
                         parent_page_url,  # Pass parent page URL
-                        parent_page_id  # Pass parent page ID
+                        parent_page_id,  # Pass parent page ID
+                        unsupported_block_ids,
                     )
 
                     # Add child indices directly to BlockGroupChildren (ranges are built incrementally)
@@ -5023,7 +5035,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                         block_groups,
                         group_index,  # This group becomes the parent for its children
                         parent_page_url,  # Pass parent page URL
-                        parent_page_id  # Pass parent page ID
+                        parent_page_id,  # Pass parent page ID
+                        unsupported_block_ids,
                     )
 
                     # Add child indices directly to BlockGroupChildren (ranges are built incrementally)
@@ -5060,7 +5073,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     block_groups,
                     wrapper_group.index,
                     parent_page_url,  # Pass parent page URL
-                    parent_page_id  # Pass parent page ID
+                    parent_page_id,  # Pass parent page ID
+                    unsupported_block_ids,
                 )
                 for child_idx in child_indices:
                     if child_idx.block_index is not None:
