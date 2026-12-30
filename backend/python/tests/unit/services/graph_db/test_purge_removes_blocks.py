@@ -143,8 +143,8 @@ class TestPostgres:
         pg = CodeGraphMixin.__new__(CodeGraphMixin)
         pg._q = q  # type: ignore[method-assign]
         for dry_run in (True, False):
-            with for_org("org-A", job="janitor.orphanCodeBlocks"):      # as the janitor task calls it
-                await pg.delete_orphan_blocks("org-A", after=None, limit=10, older_than_ms=0, dry_run=dry_run)
+            with for_org("org-A", job="janitor.orphanCodeBlocks"):      # the bound org counts, not the argument (shadow mode lets it by)
+                await pg.delete_orphan_blocks("org-B", after=None, limit=10, older_than_ms=0, dry_run=dry_run)
         assert len(calls) == 7 and any("delete_orphan_blocks" in sql for sql, _ in calls)
         at = next(i for i, (sql, _) in enumerate(calls) if "delete_orphan_blocks" in sql)
         assert "orphan_blocks_lock" in calls[at - 1][0] and "FOR UPDATE" in calls[at - 1][0]  # the rows are locked before the delete reads them
