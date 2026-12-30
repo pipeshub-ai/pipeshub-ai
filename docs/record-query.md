@@ -170,7 +170,8 @@ graph.
 A pull request without a value it may hold is unknown, never empty: a milestone
 on a connector that stores none (GitLab merge requests), labels on a node written
 before they were stored, and a resolved date on a closed pull request with neither
-date, or on one whose state category is not known. A `missing` condition on these
+date, or on one whose state category is not known; and all three on a pull request
+whose node is not written yet. A `missing` condition on these
 is unknown too, and a grouping puts them under `unknown (<field> not stored)`, not
 under `(no <field>)`. An open pull request has no resolved date.
 

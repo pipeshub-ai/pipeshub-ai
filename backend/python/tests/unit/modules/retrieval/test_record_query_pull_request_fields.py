@@ -188,6 +188,23 @@ def test_a_pull_request_whose_state_is_not_known_has_no_known_resolved_date(stat
     assert _verdict({"field": "resolved", "missing": True}, unknown) is None
 
 
+@pytest.mark.parametrize("connector", [GITHUB, GITLAB])
+def test_a_pull_request_whose_node_is_not_written_yet_is_unknown_for_the_three(connector: str) -> None:
+    row = {**_pull("p", connector=connector), "pullRequest": None}
+    for name in ("labels", "milestone", "resolved"):
+        assert _verdict({"field": name, "missing": True}, row) is None, name
+        assert _verdict({"field": name, "missing": False}, row) is None, name
+    assert [g.key for g in unassigned(q(group_by={"field": "milestone"}), [row])] == [VALUE_UNKNOWN]
+    assert [g.key for g in unassigned(q(group_by={"month": "resolved"}), [row])] == [VALUE_UNKNOWN]
+    assert [g.key for g in unassigned(q(group_by={"field": "labels"}), [row])] == [VALUE_UNKNOWN]
+
+
+def test_a_ticket_whose_node_is_not_written_yet_keeps_its_missing_answer() -> None:
+    row = {**_ticket("t"), "ticket": None}
+    assert _verdict({"field": "milestone", "missing": True}, row) is True
+    assert [g.key for g in unassigned(q(group_by={"field": "milestone"}), [row])] == [NO_VALUE]
+
+
 def test_resolution_days_stays_a_ticket_field() -> None:
     assert field_value(_pull("p", closed=MAR_1 + 5 * DAY), "resolution_days") is None
     assert field_value(_ticket("t", resolved=MAR_1 + 5 * DAY), "resolution_days") == 5

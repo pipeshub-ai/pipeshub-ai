@@ -168,6 +168,13 @@ def _pull_request_unwritten(row: Row, spec: RecordField) -> bool:
     return carries(spec.name, row) is not Carries.NEVER
 
 
+def _pull_request_may_hold(row: Row, spec: RecordField) -> bool:
+    """Whether a pull request holding no value for ``spec`` may have one, judged as a value condition judges it
+    (``_not_written``): also one whose node is not written yet. A ticket's answer is not this one's."""
+    is_pull_request = bool(row.get("pullRequest")) or row.get("recordType") == "PULL_REQUEST"
+    return spec.pull_requests and not row.get("ticket") and is_pull_request and _not_written(spec, row)
+
+
 def stored_value(row: Row, spec: RecordField) -> Any:  # noqa: ANN401 - as the provider returned it
     """The value ``row`` carries for the stored field ``spec``, read where the
     field registry says the row holds it; None when the record does not carry it.
@@ -288,7 +295,7 @@ def _field(cond: FieldCondition, row: Row) -> Verdict:
         # Carrying no value (or carrying one) is the fact asked about; only a pull request may not have it written.
         value = field_value(row, cond.field)
         spec = field_spec(cond.field)
-        if value is None and _reads_pull_request(row, spec) and _pull_request_unwritten(row, spec):
+        if value is None and _pull_request_may_hold(row, spec):
             return Verdict(None, frozenset({cond.field}))
         return Verdict((value in (None, [])) is cond.missing)
     if cond.field == "container":
@@ -804,8 +811,7 @@ UNASSIGNED_LABELS = {
 
 def _pull_request_value_unknown(row: Row, name: str) -> bool:
     """A pull request without a value for ``name`` that it may hold, as a condition on it would be unknown."""
-    spec = field_spec(name)
-    return _reads_pull_request(row, spec) and field_value(row, name) is None and _pull_request_unwritten(row, spec)
+    return field_value(row, name) is None and _pull_request_may_hold(row, field_spec(name))
 
 
 def without_group(query: RecordQuery, rows: list[Row]) -> dict[str, list[Row]]:
