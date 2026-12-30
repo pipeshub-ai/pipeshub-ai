@@ -118,8 +118,8 @@ DEFAULT_REASONING_EFFORT = AIModelField(
         {"value": "high", "label": "High"},
         {"value": "max", "label": "Max"},
     ],
-    placeholder="Platform default (High)",
-    description="Used when a chat or agent does not choose one. Indexing always uses low.",
+    placeholder="Platform default",
+    description="Used when a chat or agent does not choose one. Models without such a setting ignore it.",
     show_when={"field": "isReasoning", "equals": "true"},
 )
 

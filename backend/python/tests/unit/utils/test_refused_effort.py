@@ -236,6 +236,13 @@ def test_a_server_that_refuses_every_effort_is_not_asked_forever_and_nothing_is_
     assert server.efforts == ["high", "xhigh", "medium", "low"] * 2
 
 
+def test_a_server_that_refuses_the_efforts_it_lists_is_asked_four_times_at_most(serve: Any) -> None:
+    server = serve(refusal="Unsupported reasoning_effort {}. Supported values are: minimal, low, medium, high, xhigh, max.")
+    with pytest.raises(Exception, match="Unsupported reasoning_effort high"):
+        model_of(server, "high").invoke("hi")
+    assert server.efforts == ["high", "xhigh", "medium", "max"]
+
+
 def test_what_one_server_or_model_refuses_says_nothing_of_another(serve: Any) -> None:
     strict, open_ = serve("xhigh"), serve("high")
     model_of(strict, "high").invoke("hi")

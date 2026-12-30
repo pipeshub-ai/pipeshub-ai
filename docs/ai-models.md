@@ -89,6 +89,8 @@ Its maps are first guesses: which values a model takes is up to the server in fr
 
 Gemini 3 and later take the effort as a thinking level. Gemini 2.5 takes a token budget instead: 1,024 for low, 8,192 for medium, 24,576 for high and max, [Google's own values](https://ai.google.dev/gemini-api/docs/openai#thinking). It is sent only when someone chose an effort; otherwise the model sets its own budget. Older Gemini models get nothing.
 
+Claude before 4.6 (except Opus 4.5) and DeepSeek R1 on Bedrock get no effort either: Claude refuses the setting, and R1 always reasons. The dialog cannot hide the field for them, since an Azure deployment or a Bedrock inference profile need not name its model, so its hint says that such models ignore it. For the same reason it says "Platform default", not "High": without a choice Gemini 2.5 sets its own budget, and a local model does not think.
+
 With Reasoning unticked, chat sends no effort and the model does what its server does by default. Indexing and helper calls (`background_settings`) ask an OpenAI-compatible server for no thinking (`none`), since a model that thinks by default would otherwise think on every document. A model that cannot stop thinking gets low, and a server without the setting is asked again without it.
 
 ## Decision models

@@ -35,13 +35,12 @@ const EFFORT_LABEL_KEYS: Record<string, string> = {
 
 /** The provider's default effort field in the user's language, the platform's own default as its first choice. */
 export function localizedEffortField(field: AIModelProviderField, t: TFunction): AIModelProviderField {
-  const platformDefault = t('chat.reasoningEffort.modelDefaultLabel', { level: t('chat.reasoningEffort.high') });
   return {
     ...field,
     displayName: t('agentBuilder.defaultReasoningEffortLabel'),
-    description: t('agentBuilder.defaultReasoningEffortHint'),
+    description: t('workspace.aiModels.defaultEffortHint'),
     options: [
-      { value: PLATFORM_DEFAULT_EFFORT, label: platformDefault },
+      { value: PLATFORM_DEFAULT_EFFORT, label: t('workspace.aiModels.defaultEffortPlatform') },
       ...(field.options ?? []).map(({ value, label }) => ({
         value,
         label: EFFORT_LABEL_KEYS[value] ? t(EFFORT_LABEL_KEYS[value]) : label,
