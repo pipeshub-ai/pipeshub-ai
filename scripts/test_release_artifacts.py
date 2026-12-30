@@ -188,6 +188,8 @@ class Preflight(Sandbox):
     def test_the_chart_in_the_tagged_tree_names_the_release(self) -> None:
         for version in ("1.4.0", "1.4.0-rc.1", "1.3.1"):
             self.assertEqual(release.chart_version_problems(version, self.tagged_tree(version, version)), [])
+        self.assertEqual(release.chart_version_problems("1.4.0-rc.2", self.tagged_tree("1.4.0", "1.4.0")), [], "prepared once, for the release")
+        self.assertTrue(release.chart_version_problems("1.4.0-rc.2", self.tagged_tree("1.4.0-rc.1", "1.4.0-rc.1")))
         for chart, app, wrong in (("0.2.1", "1.4.0", "version is '0.2.1'"), ("1.4.0", "1.0.0", "appVersion is '1.0.0'"),
                                   ("1.4.0-rc.1", "1.4.0-rc.1", "appVersion is '1.4.0-rc.1'")):
             with self.subTest(chart=chart, app=app):
