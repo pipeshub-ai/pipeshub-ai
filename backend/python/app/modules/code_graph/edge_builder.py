@@ -2792,6 +2792,12 @@ class _Builder:
         if not qualifier and call_file not in files:
             # A _test.go file sees its own names and its package's other test files' helpers too.
             folder = call_file.rpartition("/")[0]
+            bound = {v.rpartition("/")[0] for v in self.module_bindings.get(call_file, {}).values() if isinstance(v, str)}
+            if any(f.rpartition("/")[0] not in bound and (hit := self._top_level_in_file(f, function))
+                   and self._kind(hit) == "function" for f in self.module_imports.get(call_file, ())):
+                # A package imported with no name (`. "q"`) that defines F: in a `package p_test` file F is q's, and
+                # the builder does not know the package clause, so neither p's F nor q's is taken.
+                files = []
             files = [call_file, *files, *sorted({
                 f for cid in self.index.candidates(function) if (f := self.index.file_by_block[cid] or "") != call_file
                 and f.endswith("_test.go") and f.rpartition("/")[0] == folder})]

@@ -216,6 +216,8 @@ def receiver_type(call: Node, src: bytes, scopes: dict, cfg: LanguageConfig, fil
     target = call.child_by_field_name("function") if call.type == "call_expression" else call
     operand = target.child_by_field_name("operand") if target is not None and target.type == "selector_expression" \
         else None
+    if operand is not None and operand.type == "call_expression":   # `A().M()`: not when a local shadows A
+        return file_wide if _call_mark(operand, 0, src, scopes) else None
     if operand is None or operand.type != "identifier":
         return file_wide
     name = _text(operand, src)

@@ -137,3 +137,46 @@ async def test_a_method_named_like_the_callee_is_not_the_callee(graph, go_repo) 
     })
     await _build(graph)
     assert _targets(graph, CALLS, "m/a.go") == {"m/f.go::function:Make", "m/t.go::method:U.Go"}
+
+
+_TU = b"package p\n\ntype T struct{}\n\nfunc (t *T) Run() {}\n\ntype U struct{}\n\nfunc (u *U) Run() {}\n"
+
+
+@pytest.mark.asyncio
+async def test_a_local_is_never_typed_by_another_functions_param_in_the_builder(graph, go_repo) -> None:
+    # No file-table fallback for Go: `r` in g is a range value, not users' `r *T`.
+    await go_repo({"p/t.go": _TU, "p/a.go": b"package p\n\nfunc users(r *T) {}\n\n"
+                                            b"func g(rs []int) { for _, r := range rs { r.Run() } }\n"})
+    await _build(graph)
+    assert _targets(graph, CALLS, "p/a.go") == set()
+
+
+@pytest.mark.asyncio
+async def test_another_folders_test_helper_does_not_type_a_local(graph, go_repo) -> None:
+    await go_repo({"p/t.go": _TU,
+                   "q/h_test.go": b'package q\n\nimport "example.com/app/p"\n\nfunc newR() *p.T { return nil }\n',
+                   "p/a_test.go": b"package p\n\nfunc TestX() { r := newR(); r.Run() }\n"})
+    await _build(graph)
+    assert "p/t.go::method:T.Run" not in _targets(graph, CALLS, "p/a_test.go")
+
+
+@pytest.mark.asyncio
+async def test_a_dot_imported_callee_in_a_test_file_is_not_the_packages_own(graph, go_repo) -> None:
+    # p_test dot-imports q: `New()` is q.New (a *p.U); p's own New (a *p.T) is not in scope by bare name.
+    await go_repo({"p/t.go": _TU, "p/n.go": b"package p\n\nfunc New() *T { return nil }\n",
+                   "q/n.go": b'package q\n\nimport "example.com/app/p"\n\nfunc New() *p.U { return nil }\n',
+                   "p/y_test.go": b'package p_test\n\nimport . "example.com/app/q"\n\n'
+                                  b"func TestY() { x := New(); x.Run() }\n"})
+    await _build(graph)
+    assert "p/t.go::method:T.Run" not in _targets(graph, CALLS, "p/y_test.go")
+
+
+@pytest.mark.asyncio
+async def test_a_dot_import_that_does_not_define_the_callee_keeps_the_packages_own(graph, go_repo) -> None:
+    # client-go restmapper/discovery_test.go: `. "k8s.io/client-go/discovery"`, and New is restmapper's own.
+    await go_repo({"p/t.go": _TU, "p/n.go": b"package p\n\nfunc New() *T { return nil }\n",
+                   "q/n.go": b"package q\n\nfunc Other() int { return 0 }\n",
+                   "p/y_test.go": b'package p\n\nimport . "example.com/app/q"\n\n'
+                                  b"func TestY() { x := New(); x.Run(); Other() }\n"})
+    await _build(graph)
+    assert "p/t.go::method:T.Run" in _targets(graph, CALLS, "p/y_test.go")

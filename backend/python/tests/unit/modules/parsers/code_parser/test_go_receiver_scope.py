@@ -99,3 +99,18 @@ def test_the_type_table_records_each_functions_first_named_result() -> None:
                            b"func Q() pkg.Q { return pkg.Q{} }\nfunc two() (a, b A, c *B) { return }\n", "go").type_table
     assert {k: v for k, v in table.items() if "()" in k} == {"NewT()": "T", "NewI()": "Iface", "Q()": "pkg.Q",
                                                                  "two()": "A", "two()#1": "A", "two()#2": "B"}
+
+
+@pytest.mark.parametrize(("source", "expected"), [
+    # A redeclaring `c, err :=` reads the outer `c` on its own right-hand side.
+    pytest.param(b"package p\nfunc f(c *Client) { if true { c, err := c.Clone(); _ = err; c.Do() } }\n",
+                 [("c", "Clone", "Client"), ("c", "Do", None)], id="redeclare-reads-outer"),
+    # `for _, v = range` assigns, it does not redeclare: v keeps its declared type.
+    pytest.param(b"package p\nfunc f(v *P, vs []P) { for _, v = range vs { v.M() } }\n",
+                 [("v", "M", "P")], id="range-assignment"),
+    # `A` is a local closure here, not the file's func A() *T.
+    pytest.param(b"package p\nfunc A() *T { return nil }\nfunc f() { A := func() *U { return nil }; A().M() }\n",
+                 [("A()", "M", None)], id="shadowed-callee-chain"),
+])
+def test_review_gaps(source: bytes, expected: list) -> None:
+    assert _types(source) == expected
