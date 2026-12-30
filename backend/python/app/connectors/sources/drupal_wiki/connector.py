@@ -41,13 +41,14 @@ Sync model, with the vendor's words where it documents a rule (all read 2026-11-
   users "können sich nicht mehr im Wiki anmelden")
 * a run that could not read part of the wiki (a phase, a space, a listing) still writes everything it
   could read and reports the problems once, then ends as failed, never as succeeded
-* a token the wiki rejects (a 401; a 403, or a 400 that is not the API's JSON, when listing
+* a token the wiki rejects (a 401, a 403, or a 400 that is not the API's JSON, when listing
   spaces is refused too) fails the run with an auth notification; a rejected read is never
   taken as empty, so it removes nothing (a removal already decided on a read the wiki
   answered stands). A 403 while the token still lists spaces is one item its user may not
   read (https://help.drupal-wiki.com/node/605: the token acts as its user, who "muss zum
   Beispiel die entsprechenden Rechte haben, um Seiten zu lesen"): that item alone fails, and
-  a page no space lists or a person the directory left out that answers it is gone
+  a page no space lists or a person the directory left out that answers it is gone; a 401
+  then says nothing about the item, which fails and keeps what is stored
 * a wiki that refuses the GraphQL page structure query (Drupal Wiki 8.44 refuses it for
   tokens) syncs pages without their tree, and the admin is told on the connector card
 """
@@ -58,11 +59,15 @@ import html
 import json
 import logging
 import mimetypes
-from collections.abc import AsyncGenerator, Awaitable
+import random
+import time
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Iterator
+from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field
 from logging import Logger
 from typing import Any, TypeVar
 
+import httpx
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 
@@ -122,7 +127,9 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.sources.drupal_wiki.causes import Problems, explained, whole_reason
 from app.connectors.sources.drupal_wiki.common.apps import DrupalWikiApp
+from app.connectors.sources.drupal_wiki.progress import SyncWatch, build
 from app.connectors.sources.drupal_wiki.vocabulary import (
     OPEN_SPACE_ACCESS_STATUSES,
     PAGE_SIZE,
@@ -153,6 +160,7 @@ from app.sources.client.drupal_wiki.drupal_wiki import (
     describe_response,
 )
 from app.sources.client.drupal_wiki.graphql import DrupalWikiGraphQLClient
+from app.sources.client.http.address_guard import AddressNotAllowedError
 from app.sources.client.http.http_response import HTTPResponse
 from app.sources.external.drupal_wiki.drupal_wiki import DrupalWikiDataSource
 from app.sources.external.drupal_wiki.graphql import (
@@ -235,6 +243,22 @@ GONE_PAGE_CHECKS_PER_RUN = 500
 # request rate (https://help.drupal-wiki.com/node/605, "Rate Limits"), so this stays small.
 ATTACHMENT_RECHECKS_PER_RUN = 100
 STORED_PAGE_READ_SIZE = 1000
+# The second try at an attachment list that repeats itself. The vendor's own loader (AnythingLLM's, by KontextWork) asks
+# for this many at once.
+WIDE_ATTACHMENT_WINDOW = 2000
+# No page needs this long. Whatever holds one up, the pages and spaces after it still get their turn.
+PAGE_TIME_LIMIT_S = 900.0
+# The checks after the spaces go on where the last run stopped, so a slow wiki costs a run this much, not every try of
+# every page in the turn.
+CHECKS_TIME_LIMIT_S = 900.0
+# A wiki that has given no list of attachments for this long gets no more questions about them in this run: with four
+# tries for each page, a large wiki would keep a run busy for days.
+ATTACHMENTS_PATIENCE_S = 900.0
+# Kinds of problems the last lines of a run give again
+PROBLEM_KINDS_LOGGED = 10
+# A wiki that takes this long for an answer on average is named as the reason a sync takes so long. The many quick answers
+# about people and groups are in that average too.
+SLOW_ANSWER_S = 2.0
 
 
 SECONDS_TO_MILLIS = 1000
@@ -269,6 +293,8 @@ class PageListing:
     home: dict[int, set[int]] = field(default_factory=dict)
     # spaces whose listing had a row without an id or home space: not listed in full
     unidentified: set[int] = field(default_factory=set)
+    # page -> its home space, for each page a synced space shows but whose home space is not synced
+    homeless: dict[int, int] = field(default_factory=dict)
     # space -> page id -> ids of the records stored for it (the page and its attachments)
     # when the space's listing began
     stored: dict[int, dict[int, list[str]]] = field(default_factory=dict)
@@ -287,6 +313,10 @@ class PageListing:
     owed_before: set[int] = field(default_factory=set)
     # pages the removal pass found gone this run
     removed: set[int] = field(default_factory=set)
+    # for the log: stored pages and attachments deleted this run, attachments the types filter left out
+    deleted_pages: list[int] = field(default_factory=list)
+    deleted_attachments: list[int] = field(default_factory=list)
+    attachments_left_out: int = 0
     # page -> spaces that list it as shared into them
     shared: dict[int, set[int]] = field(default_factory=dict)
     # pages written in the form they are stored in (``_share_unconfirmed``), not ``STRICT``
@@ -342,6 +372,42 @@ def _listed(names: list[str], limit: int = 10) -> str:
     shown = ", ".join(names[:limit])
     extra = len(names) - limit
     return f"{shown} and {extra} more" if extra > 0 else shown
+
+
+def _filters_in_words(*collections: FilterCollection) -> str:
+    """The sync and indexing filters that are set, for the log."""
+    return "; ".join(
+        f"{f.key} {getattr(f.operator, 'value', f.operator)} {str(f.get_value())[:500]}"
+        for c in collections for f in c.filters if not f.is_empty()
+    ) or "none"
+
+
+def _space_in_log(space: dict[str, Any]) -> str:
+    """A space as the log names it. One that is no content space by its type instead of its name, which can be a person's."""
+    kind = (space.get("type") or "").upper()
+    return f"{space.get('id')} " + (f"'{space.get('name') or 'no name'}'" if kind in SYNCED_SPACE_TYPES else f"({kind.lower()})")
+
+
+@asynccontextmanager
+async def _page_time_limit() -> AsyncIterator[None]:
+    try:
+        async with asyncio.timeout(PAGE_TIME_LIMIT_S) as limit:
+            yield
+    except TimeoutError:
+        if not limit.expired():
+            raise
+        # Without its cause: that is a CancelledError, which reads in the log as if somebody had stopped the sync.
+        raise TimeoutError(f"not done after {PAGE_TIME_LIMIT_S:.0f} s") from None
+
+
+def _while_time_is_left(turn: list[tuple[int, int]]) -> Iterator[tuple[int, int]]:
+    """``turn``, until ``CHECKS_TIME_LIMIT_S`` have passed. What is left then is cut off it: the next run starts there."""
+    began = time.monotonic()
+    for done, each in enumerate(turn[:]):
+        if done and time.monotonic() - began > CHECKS_TIME_LIMIT_S:
+            del turn[done:]
+            return
+        yield each
 
 
 def _edge_source_key(edge: dict[str, Any]) -> str | None:
@@ -470,9 +536,14 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         self.graphql: DrupalWikiGraphQLDataSource | None = None
 
         self.base_url = ""
+        self._watch = SyncWatch(logger)
         # Partial failures collected across one run: a space or group that failed is
         # reported at the end, and its checkpoint is held back, but the run continues.
         self._failures: list[str] = []
+        # The same failures as the log gives them, and what else keeps something out of PipesHub.
+        self._problems = Problems()
+        # Spaces the wiki lists that are never synced (not ``SYNCED_SPACE_TYPES``).
+        self._other_spaces: list[int] = []
         # Space names per kind of problem, reported one line per kind.
         self._space_problems: dict[SpaceProblem, list[str]] = {}
         # Whether the wiki refused a GraphQL query this run; None when none was answered
@@ -484,6 +555,11 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         # an id, a space it did not name is unknown, not gone.
         self._space_listing_complete = True
         self._spaces_named: set[int] = set()
+        # All spaces it named, synced or not, as the log names them
+        self._space_labels: dict[int, str] = {}
+        # Since when no list of attachments could be read, and whether this run has stopped asking for them
+        self._no_attachments_since: float | None = None
+        self._attachments_given_up = False
         # Grants each space synced this run was written with; spaces left as they are because
         # their members could not be read this run.
         self._space_grants: dict[int, list[Permission]] = {}
@@ -512,11 +588,13 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 resilience=self.resilience,
             )
             await check_wiki_address(self.client.get_base_url())
-        except ValueError as e:
-            raise ConnectorInitError(str(e)) from e
         except Exception as e:
-            self.logger.error("Could not set up the Drupal Wiki client: %s", describe_exception(e), exc_info=True)
-            raise ConnectorInitError(f"Failed to connect to Drupal Wiki: {describe_exception(e)}") from e
+            known = isinstance(e, ValueError)
+            self.logger.warning(
+                "Drupal Wiki connector%s cannot start: %s", build(), explained(whole_reason(e)), exc_info=not known
+            )
+            why = str(e) if known else f"Failed to connect to Drupal Wiki: {describe_exception(e)}"
+            raise ConnectorInitError(why) from e
 
         self.base_url = self.client.get_base_url()
         self.data_source = DrupalWikiDataSource(self.client)
@@ -532,43 +610,50 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         if not self.data_source or not self.client:
             raise ConnectorInitError("Drupal Wiki client is not initialized")
 
-        response = await self.data_source.list_users(size=1)
+        try:
+            response = spaces = await self.data_source.list_users(size=1)
+            if response.status < HttpStatusCode.BAD_REQUEST.value:
+                spaces = await self.data_source.list_spaces(size=1)
+        except (httpx.RequestError, AddressNotAllowedError) as e:
+            raise self._test_failed(f"Could not reach Drupal Wiki: {describe_exception(e)}") from e
 
         if response.status >= HttpStatusCode.BAD_REQUEST.value:
             reason = describe_response(response)
-            self.logger.error("Drupal Wiki connection test: listing users failed: %s", reason)
-            if response.status == HttpStatusCode.UNAUTHORIZED.value:
-                raise ConnectorInitError(
-                    f"Drupal Wiki rejected the personal access token: {reason}. Check that it "
-                    "is current and its user is not blocked."
+            # A live wiki answers a token it does not know with a 400 page, never with a 401.
+            if response.status == HttpStatusCode.UNAUTHORIZED.value or (
+                response.status == HttpStatusCode.BAD_REQUEST.value and not self._is_json(response)
+            ):
+                # Not "token: ...", of which the log's secret filter hides the first word.
+                raise self._test_failed(
+                    f"Drupal Wiki rejected the personal access token and answered {reason}. It may have been revoked or its "
+                    "user blocked"
                 )
             if response.status == HttpStatusCode.FORBIDDEN.value:
-                raise ConnectorInitError(
-                    f"The Drupal Wiki token has no access to users: {reason}. Use a token whose "
-                    "user can read the wiki."
-                )
+                raise self._test_failed(f"Drupal Wiki does not let this token read the list of people: {reason}")
             message = f"Drupal Wiki failed the connection test: {reason}"
-            raise ConnectorInitError(message) from ApiCallError(message, status_code=response.status)
-
-        spaces = await self.data_source.list_spaces(size=1)
+            raise self._test_failed(message) from ApiCallError(message, status_code=response.status)
         if spaces.status >= HttpStatusCode.BAD_REQUEST.value:
-            reason = describe_response(spaces)
-            self.logger.error("Drupal Wiki connection test: listing spaces failed: %s", reason)
-            message = f"Drupal Wiki could not list spaces: {reason}"
-            raise ConnectorInitError(message) from ApiCallError(message, status_code=spaces.status)
+            message = f"Drupal Wiki could not list spaces: {describe_response(spaces)}"
+            raise self._test_failed(message) from ApiCallError(message, status_code=spaces.status)
         # A proxy or SSO page in front of the wiki answers 200 with HTML.
         try:
             _ = self._safe_json_parse(response, "testing the connection")
             space_listing = self._safe_json_parse(spaces, "testing the connection")
         except DrupalWikiSyncError as e:
-            self.logger.error("Drupal Wiki connection test: %s", e)
-            raise ConnectorInitError(str(e)) from e
+            raise self._test_failed(str(e)) from e
 
         content = space_listing.get("content") if isinstance(space_listing, dict) else None
         space_id = _as_int(content[0].get("id")) if content and isinstance(content[0], dict) else None
         if space_id is not None:
             await self._probe_graphql(space_id)
         return True
+
+    def _test_failed(self, why: str) -> ConnectorInitError:
+        """Why the connection test failed and what to do about it, for the log and for the person at the form."""
+        why = explained(why)
+        # No colon after the address: the log's secret filter would take its port for a password.
+        self.logger.warning("Drupal Wiki connection test of %s failed. %s", self.base_url, why)
+        return ConnectorInitError(why)
 
     def _graphql_probe(self) -> tuple[DrupalWikiGraphQLDataSource, DrupalWikiRESTClientViaToken]:
         """A GraphQL source for the connection test only: same wiki and token, one try each,
@@ -611,7 +696,9 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             result = await call
         except DrupalWikiGraphQLRefusedError:
             self._graphql_refused = True
+            self._watch.answered("a GraphQL query")
             raise
+        self._watch.answered("a GraphQL query")
         if self._graphql_refused is None:
             self._graphql_refused = False
         return result
@@ -653,6 +740,18 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         A space or group that fails on its own is recorded and reported at the end;
         only an error escaping a phase aborts the run.
         """
+        self._watch.start()
+        try:
+            await self._run_phases()
+        except DrupalWikiIncompleteSync:
+            raise
+        except BaseException as e:
+            self._watch.ended_early(e, self.connector_id)
+            raise
+        finally:
+            self._watch.stop()
+
+    async def _run_phases(self) -> None:
         try:
             if not self.data_source:
                 raise DrupalWikiSyncError("Drupal Wiki data source is not initialized")
@@ -660,12 +759,20 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             self.sync_filters, self.indexing_filters = await load_connector_filters(
                 self.config_service, "Drupal Wiki", self.connector_id, self.logger, required=True
             )
+            self.logger.info("Drupal Wiki sync starts%s. Its filters: %s", build(), _filters_in_words(
+                self.sync_filters, self.indexing_filters
+            ))
             self._failures = []
+            self._problems = Problems()
+            self._other_spaces = []
             self._space_problems = {}
             self._graphql_refused = None
             self._space_status = {}
             self._space_listing_complete = True
             self._spaces_named = set()
+            self._space_labels = {}
+            self._no_attachments_since = None
+            self._attachments_given_up = False
             self._space_grants = {}
             self._spaces_kept = set()
             self._removals_unchecked = False
@@ -677,8 +784,8 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 # partial one would strip every member it could not resolve, so the
                 # existing membership is left alone instead.
                 self._fail(
-                    "Could not read the list of people from Drupal Wiki. Group membership "
-                    "was left as it is rather than emptied, so nobody loses access."
+                    "Could not read the list of people from Drupal Wiki. Group membership was left as it is, so "
+                    "nobody loses access, but changes in the wiki do not arrive either."
                 )
             else:
                 await self._run_phase("people who lost access", self._withdraw_people_without_access())
@@ -694,11 +801,8 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 await self._run_phase("pages", self._sync_pages(spaces))
 
             self.last_action_items = self._graphql_action_items()
-            problems = self._problem_lines()
-            await self._notify_problems(problems)
-            self.logger.info(
-                "✅ Drupal Wiki sync finished with %d problem(s)", len(problems)
-            )
+            self._log_the_end()
+            await self._notify_problems(self._problem_lines())
             if self._failures:
                 # Everything that could be read was written and the checkpoints of what could not stay put, but a
                 # run that left part of the wiki unread must not be recorded as a success.
@@ -738,6 +842,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         still run. Without this a single bad listing response would abort the run and
         nothing at all would sync.
         """
+        self._watch.enter(name)
         try:
             return await coro
         except DrupalWikiAuthError:
@@ -746,12 +851,10 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             # Logged here with the traceback; recorded without logging a second time.
             # A DrupalWikiSyncError already names what it was reading, so it stands on
             # its own; any other exception needs the phase spelled out.
-            log_skipped_part(
-                self.logger, e, "Drupal Wiki: could not sync %s: %s", name, describe_exception(e)
-            )
-            self._failures.append(
+            self._skip(
+                e, f"could not sync {name}: {describe_exception(e)}",
                 str(e) if isinstance(e, DrupalWikiSyncError)
-                else f"Could not sync {name} from Drupal Wiki: {describe_exception(e)}"
+                else f"Could not sync {name} from Drupal Wiki: {describe_exception(e)}",
             )
             return None
 
@@ -784,8 +887,9 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         """
         users_by_id: dict[str, AppUser] = {}
         enabled_emails: set[str] = set()
-        skipped_without_email = 0
-        page = 0
+        blocked = 0
+        without_email: list[str] = []
+        page, before = 0, None
         while True:
             payload = await self._require_ok(
                 await self.data_source.list_users(only_active=False, page=page, size=PAGE_SIZE),
@@ -807,6 +911,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                     )
                     continue
                 if (user.get("status") or "").upper() == USER_STATUS_DISABLED:
+                    blocked += 1
                     continue
                 if not email:
                     # Without an email there is nothing to match a PipesHub account on,
@@ -815,7 +920,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                         "Drupal Wiki user %s has no email address, so they cannot be "
                         "matched to a PipesHub account", user_id
                     )
-                    skipped_without_email += 1
+                    without_email.append(str(user_id))
                     continue
                 first_name = (user.get("firstName") or "").strip()
                 last_name = (user.get("lastName") or "").strip()
@@ -837,19 +942,23 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
 
             if app_users:
                 await self.data_entities_processor.on_new_app_users(app_users)
-            if _listing_over(payload, "the list of people"):
+            self._watch.done += len(content)
+            if _listing_over(payload, "the list of people", before):
                 break
-            page += 1
+            page, before = page + 1, payload
 
         self._enabled_emails = enabled_emails
-        self.logger.info("Synced %d Drupal Wiki user(s)", len(users_by_id))
-        if skipped_without_email:
+        self.logger.info(
+            "Synced %d Drupal Wiki user(s). %d more are blocked in the wiki, so they see nothing of it here either",
+            len(users_by_id), blocked,
+        )
+        if without_email:
             # Nobody without an email can be granted anything, so a large count here
             # explains an otherwise silent loss of access.
             self.logger.warning(
-                "%d Drupal Wiki user(s) have no email address. They cannot be matched to a "
+                "%d Drupal Wiki user(s) have no email address (their ids in the wiki: %s). They cannot be matched to a "
                 "PipesHub account, so they will not see any wiki content until an email is "
-                "added for them in Drupal Wiki.", skipped_without_email
+                "added for them in Drupal Wiki.", len(without_email), _listed(without_email, 30),
             )
         return users_by_id
 
@@ -866,6 +975,10 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         enabled = self._enabled_emails
         if not enabled:
             # A directory with nobody enabled in it (the token's own user is) is a misread.
+            self.logger.warning(
+                "Drupal Wiki lists nobody as enabled, which cannot be, so everybody keeps their access. What to do: Check that "
+                "the token's user may see the email address and the status of people in the wiki"
+            )
             return
         stored = await self.data_entities_processor.get_all_app_users(self.connector_id, raise_on_error=True)
         gone = [
@@ -874,7 +987,34 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         ]
         if gone:
             await self.data_entities_processor.withdraw_app_user_access(self.connector_id, gone, drop_grants=True)
-            self.logger.info("Withdrew Drupal Wiki from %d person(s) it no longer shows enabled", len(gone))
+            self.logger.info(
+                "Withdrew Drupal Wiki from %d person(s) it no longer shows enabled under the stored address. Their ids in "
+                "the wiki: %s", len(gone), _listed([str(u.source_user_id) for u in gone], 30),
+            )
+        await self._name_accounts_without_a_wiki_user(enabled)
+
+    async def _name_accounts_without_a_wiki_user(self, enabled: set[str]) -> None:
+        """The log's answer to "this person sees nothing". It is only that, so it never fails the sync."""
+        try:
+            accounts = await self.data_entities_processor.get_all_active_users()
+        except Exception as e:
+            self.logger.warning(
+                "Could not compare the PipesHub accounts with the users of Drupal Wiki: %s", explained(describe_exception(e))
+            )
+            return
+        strangers = [
+            str(account.user_id) for account in accounts
+            if (account.email or "").strip().lower() not in enabled and not self._reads_without_a_wiki_user(account.user_id)
+        ]
+        if strangers:
+            self.logger.info(
+                "%d of %d PipesHub account(s) have no enabled Drupal Wiki user with the same email address, so nothing in "
+                "the wiki gives them access here: %s", len(strangers), len(accounts), _listed(strangers, 30),
+            )
+
+    def _reads_without_a_wiki_user(self, user_id: str | None) -> bool:
+        """Whether this PipesHub account is given access by something else than the wiki. Here nobody is."""
+        return False
 
     async def _still_enabled(self, user: AppUser) -> bool:
         """Whether the wiki's own record of a person the directory left out still shows them
@@ -887,7 +1027,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             if user_id is None:
                 raise DrupalWikiSyncError("its stored id is not a number")
             response = await self.data_source.get_user(user_id)
-            if response.status == HttpStatusCode.NOT_FOUND.value:
+            if self._not_found(response, f"reading user {user_id}"):
                 return False
             record = await self._require_ok(response, f"reading user {user_id}")
         except DrupalWikiAuthError:
@@ -927,9 +1067,10 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         copies_access = not await self._copies_no_source_access()
         spaces: dict[int, dict[str, Any]] = {}
         named: set[str] = set()
+        left_out: list[str] = []
         unidentified = listing_cut = False
 
-        page = 0
+        page, before = 0, None
         while True:
             payload = await self._require_ok(
                 await self.data_source.list_spaces(page=page, size=PAGE_SIZE), "reading the list of spaces"
@@ -947,11 +1088,13 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                     unidentified = True
                     continue
                 named.add(str(space_id))
+                self._watch.begin(f"space {space_id}")
+                self._space_labels[space_id] = _space_in_log(space)
                 if (space.get("type") or "").upper() not in SYNCED_SPACE_TYPES:
+                    self._other_spaces.append(space_id)
                     continue
-                if allowed_ids and str(space_id) not in allowed_ids:
-                    continue
-                if exclude_ids and str(space_id) in exclude_ids:
+                if (allowed_ids and str(space_id) not in allowed_ids) or str(space_id) in exclude_ids:
+                    left_out.append(self._space_labels[space_id])
                     continue
                 access_status = (space.get("accessStatus") or "").upper()
                 if not copies_access:
@@ -985,14 +1128,14 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             if groups_with_permissions:
                 await self.data_entities_processor.on_new_record_groups(groups_with_permissions)
             try:
-                if _listing_over(payload, "the list of spaces"):
+                if _listing_over(payload, "the list of spaces", before):
                     break
             except DrupalWikiSyncError as e:
                 # The spaces read so far still get their pages; the failure keeps coverage incomplete and fails the run.
                 self._fail(str(e))
                 listing_cut = True
                 break
-            page += 1
+            page, before = page + 1, payload
 
         complete = bool(named) and not unidentified and not listing_cut
         self._space_listing_complete, self._spaces_named = complete, {int(s) for s in named}
@@ -1009,6 +1152,16 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             self._remove_spaces_gone({str(s) for s in spaces.keys() | self._spaces_kept}, None if complete else named),
         )
         self.logger.info("Synced %d Drupal Wiki space(s)", len(spaces))
+        self.logger.info(
+            "Drupal Wiki lists %d space(s) to this token%s. Left out by the Spaces filter: %s. Never synced, because they are no "
+            "content spaces: %s", len(named), "" if complete else ", and maybe more: the list could not be read in full",
+            _listed(left_out, 30) or "none", _listed([self._space_label(s) for s in self._other_spaces], 30) or "none",
+        )
+        if complete and (unlisted := sorted(allowed_ids - named)):
+            self._tell(
+                f"Drupal Wiki does not list {len(unlisted)} space(s) of the Spaces filter to this token, so they are not "
+                f"synced: {_listed(unlisted, 30)}"
+            )
         return spaces
 
     async def _remove_spaces_gone(self, synced: set[str], named: set[str] | None = None) -> None:
@@ -1028,11 +1181,22 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             external_id = str(group.get("externalGroupId") or "")
             if not external_id or external_id in synced or (named is not None and external_id not in named):
                 continue
-            self.logger.info("Drupal Wiki no longer lists the space %s as one to sync; removing it", external_id)
+            self._watch.begin(f"space {external_id}")
+            if label := self._space_labels.get(space_id := _as_int(external_id)):
+                self.logger.info(
+                    "Removing the Drupal Wiki space %s with its pages from PipesHub: %s", label,
+                    "only content spaces are synced" if space_id in self._other_spaces else "the Spaces filter leaves it out",
+                )
+            else:
+                self.logger.warning(
+                    "Removing the Drupal Wiki space %s with its pages from PipesHub: the wiki no longer lists it to this "
+                    "token. It was deleted there, or the token's user is no longer a member. If it should stay, make "
+                    "that user a member and sync again", external_id,
+                )
             # False also for a group already gone; a failure leaves it for the next run.
             if not await self.data_entities_processor.on_record_group_deleted(external_id, self.connector_id) and \
                     await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, external_id):
-                self._fail(f"Could not remove the Drupal Wiki space {external_id}, which the wiki no longer lists")
+                self._fail(f"Could not remove from PipesHub the Drupal Wiki space {external_id}, which the wiki no longer lists")
 
     # ------------------------------------------------------------------
     # Pages and attachments
@@ -1060,8 +1224,12 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 or []
             },
         )
+        order = await self._reading_order(spaces)
         try:
-            for space_id in spaces:
+            for turn, space_id in enumerate(order, 1):
+                label = self._space_label(space_id)
+                self._watch.enter(f"the pages of the space {label} ({turn} of {len(order)})")
+                self.logger.info("Reading the Drupal Wiki space %s (%d of %d)", label, turn, len(order))
                 try:
                     await self._sync_space_pages(
                         space_id, spaces[space_id].get("name") or f"space {space_id}", listing
@@ -1075,17 +1243,36 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                     if isinstance(e, DrupalWikiSyncError):
                         self._fail(str(e))
                         continue
-                    log_skipped_part(
-                        self.logger, e, "Drupal Wiki: could not sync the pages of space %s: %s",
-                        space_id, describe_exception(e),
-                    )
-                    self._failures.append(
+                    self._skip(
+                        e, f"could not sync the pages of the space {label}: {describe_exception(e)}",
                         f"Could not sync the pages of the Drupal Wiki space "
-                        f"'{spaces[space_id].get('name') or space_id}': {describe_exception(e)}"
+                        f"'{spaces[space_id].get('name') or space_id}': {describe_exception(e)}",
                     )
+            # Without the whole list of spaces, what looks like a space that is not synced may be one.
+            if listing.homeless and self._space_listing_complete:
+                homes = sorted(set(listing.homeless.values()))
+                self.logger.log(
+                    logging.INFO if self._space_labels.keys() >= set(homes) else logging.WARNING,
+                    "Drupal Wiki: %d page(s) shown in synced spaces live in spaces that are not synced, so PipesHub does "
+                    "not have them. Page ids: %s. The spaces they live in: %s. What to do: Nothing, unless these pages belong in "
+                    "PipesHub. Then sync those spaces too, and let the token's user read them",
+                    len(listing.homeless), _listed([str(p) for p in sorted(listing.homeless)], 50),
+                    _listed([
+                        f"{self._space_label(s)} " + (
+                            "not open to the token's user" if s not in self._space_labels
+                            else "never synced" if s in self._other_spaces else "left out by the Spaces filter"
+                        ) for s in homes
+                    ], 30),
+                )
             await self._run_phase("shared pages", self._sync_shares(listing))
             await self._run_phase("removed pages", self._remove_pages_gone(listing))
             await self._run_phase("attachments of unchanged pages", self._recheck_attachments(listing))
+            for what, ids in (("page", listing.deleted_pages), ("attachment", listing.deleted_attachments)):
+                if ids:
+                    self.logger.info(
+                        "Removed %d %s(s) from PipesHub that Drupal Wiki no longer has or no longer shows to this token: %s",
+                        len(ids), what, _listed([str(i) for i in sorted(ids)], 200),
+                    )
         finally:
             try:
                 await self.record_sync_point.update_sync_point(
@@ -1104,6 +1291,32 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         """This run's unfinished pages, and the earlier runs' not written or removed yet: one a
         listing skipped and a lookup could not confirm gone is still owed."""
         return listing.incomplete | (listing.owed_before - listing.written - listing.removed)
+
+    def _space_label(self, space_id: int) -> str:
+        return self._space_labels.get(space_id, str(space_id))
+
+    async def _reading_order(self, spaces: dict[int, dict[str, Any]]) -> list[int]:
+        """The spaces nothing is stored of first, each group in a new order every run. A full sync that is cut off starts
+        over, so in the same order every time one space that ends the run would keep the ones after it out for good."""
+        if len(spaces) < 2:
+            return list(spaces)
+        stored: set[int] = set()
+        for space_id in spaces:
+            try:
+                if await self.data_entities_processor.get_records_in_record_group(self.connector_id, str(space_id), 1, None):
+                    stored.add(space_id)
+            except Exception as e:
+                # Only the order hangs on this read. The space's own pass makes it again, and reports it.
+                self.logger.warning(
+                    "Drupal Wiki: could not see whether anything is stored of space %d: %s", space_id,
+                    explained(describe_exception(e)),
+                )
+                stored.add(space_id)
+        self.logger.info(
+            "Drupal Wiki: %d of the %d space(s) have nothing stored yet (new, empty or never finished). They are read first",
+            len(spaces) - len(stored), len(spaces),
+        )
+        return sorted(random.sample(list(spaces), len(spaces)), key=stored.__contains__)
 
     async def _sync_space_pages(self, space_id: int, space_name: str, listing: PageListing) -> None:
         """List one space in full, write its pages that changed or are not stored under it,
@@ -1125,17 +1338,23 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         home: set[int] = set()
         batch: list[tuple[Record, list[Permission]]] = []
         batch_pages: list[int] = []
-        synced = 0
+        synced = unchanged = unread = elsewhere = 0
+        left_out_before = listing.attachments_left_out
         newest_seen: int | None = None
+        began = time.monotonic()
 
         parents = await self._fetch_space_tree(space_id, space_name)
         try:
             async for page in self._fetch_pages(space_id, listing):
                 page_id = _as_int(page.get("id"))
-                if _as_int(page.get("homeSpace")) != space_id:
+                self._watch.begin(f"page {page_id}")
+                if (lives_in := _as_int(page.get("homeSpace"))) != space_id:
                     # Shared into this space: its home space's pass writes it, and the share
                     # pass adds this space's readers.
                     listing.shared.setdefault(page_id, set()).add(space_id)
+                    elsewhere += 1
+                    if lives_in not in self._space_status and lives_in not in self._spaces_kept:
+                        listing.homeless[page_id] = lives_in
                     continue
                 home.add(page_id)
                 last_modified = _as_int(page.get("lastModified"))
@@ -1148,24 +1367,26 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                     # Kept as stored: a full sync that kept its checkpoints (their deletion
                     # failed) must not unlink it.
                     self.data_entities_processor.note_kept_records(self.connector_id, stored[page_id])
+                    unchanged += 1
                     continue
                 try:
-                    records = await self._build_page_records(page, parents, listing)
+                    async with _page_time_limit():
+                        records = await self._build_page_records(page, parents, listing)
                 except (DrupalWikiSyncError, DrupalWikiAuthError):
                     raise
                 except Exception as e:
                     # The rest of the space still syncs, but its checkpoint stays put so
                     # the next run retries this page. Nothing else would: there is no
                     # second pass to backfill it.
-                    log_skipped_part(
-                        self.logger, e, "Drupal Wiki: could not read page %s in space %s: %s",
-                        page.get("id"), space_id, describe_exception(e),
-                    )
-                    self._failures.append(
+                    self._skip(
+                        e, f"could not read page {page_id} in space {space_id}: {describe_exception(e)}",
                         f"Could not read the Drupal Wiki page "
                         f"'{page.get('title') or page.get('id')}' ({describe_exception(e)}). "
-                        f"It will be tried again on the next sync."
+                        f"It will be tried again on the next sync.",
                     )
+                    # Owed, so the attachment recheck leaves it alone: whatever held it up would do so again.
+                    listing.incomplete.add(page_id)
+                    unread += 1
                     continue
                 batch.extend(records)
                 batch_pages.append(page_id)
@@ -1187,12 +1408,16 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             return
         listing.home[space_id], listing.stored[space_id] = home, stored
         self.logger.info(
-            "Synced %d changed page(s) in the Drupal Wiki space '%s'", synced, space_name
+            "Synced %d changed page(s) in the Drupal Wiki space %s in %.0f s. Of the others it lists, %d are unchanged, "
+            "%d could not be read and %d live in other spaces%s",
+            synced, self._space_label(space_id), time.monotonic() - began, unchanged, unread, elsewhere,
+            f". The Attachment types filter left out {left_out} attachment(s)"
+            if (left_out := listing.attachments_left_out - left_out_before) else "",
         )
 
-        # A page whose attachments could not be listed is incomplete, so the checkpoint
-        # must not move past it.
-        if len(self._failures) != failures_before or newest_seen is None:
+        # A page whose attachments could not be listed, or were not asked for any more, is
+        # incomplete, so the checkpoint must not move past it.
+        if len(self._failures) != failures_before or self._attachments_given_up or newest_seen is None:
             return
         if modified_after is None and (stored.keys() - home or home & listing.kept):
             # A first pass settles the space only once every stored page has been written
@@ -1200,9 +1425,9 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             # kept as stored, may still inherit from the page above it the way pages did
             # before, and would read through that page's grants.
             self.logger.info(
-                "Drupal Wiki: %d stored page(s) of '%s' were not listed or not written STRICT; its "
-                "pages are written in full again next time",
-                len(stored.keys() - home | home & listing.kept), space_name,
+                "Drupal Wiki: %d stored page(s) of the space %s are not settled yet: the wiki did not list them, or they are "
+                "shared into a space this sync had not read by then. So the next sync reads this space in full once more",
+                len(stored.keys() - home | home & listing.kept), self._space_label(space_id),
             )
             return
         listing.settled.add(space_id)
@@ -1218,13 +1443,17 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         fails may be saved in part, so the share and removal passes go by what is stored."""
         try:
             if batch:
-                await self.data_entities_processor.on_new_records(batch)
+                await self._save_records(batch)
         except Exception:
             for page_id in pages:
                 listing.written_as.pop(page_id, None)
             listing.incomplete.update(pages)
             raise
         listing.written.update(pages)
+
+    async def _save_records(self, records: list[tuple[Record, list[Permission]]]) -> None:
+        await self.data_entities_processor.on_new_records(records)
+        self._watch.saved += len(records)
 
     @staticmethod
     def _space_sync_point_key(space_id: int) -> str:
@@ -1266,7 +1495,8 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         wire entirely, rather than downloading the whole wiki and discarding most of
         it. ``GET /page`` answers with a Spring envelope, so ``last`` ends the walk.
         """
-        index = 0
+        index, before = 0, None
+        listed: set[int] = set()
         while True:
             payload = await self._require_ok(
                 await self.data_source.list_pages(space_id=space_id, page=index, size=PAGE_SIZE),
@@ -1282,10 +1512,16 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 if _as_int(page.get("id")) is None or _as_int(page.get("homeSpace")) is None:
                     listing.unidentified.add(space_id)
                     continue
+                listed.add(_as_int(page["id"]))
                 yield page
-            if _listing_over(payload, f"the pages of space {space_id}"):
+            if _listing_over(payload, f"the pages of space {space_id}", before):
+                if len(listed) < (total := _as_int(payload.get("totalElements")) or 0):
+                    self._tell(
+                        f"Drupal Wiki counts {total} page(s) in the space {self._space_label(space_id)} but lists only "
+                        f"{len(listed)}, so up to {total - len(listed)} may be missing in PipesHub"
+                    )
                 return
-            index += 1
+            index, before = index + 1, payload
 
     @staticmethod
     def _shares_sync_point_key() -> str:
@@ -1302,7 +1538,9 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         """
         before = listing.shares_before
         now: dict[str, dict[str, Any]] = {}
+        rewritten: list[str] = []
         for page_id in sorted({int(p) for p in before} | set(listing.shared) | listing.stored_shared):
+            self._watch.begin(f"page {page_id}")
             had = before.get(str(page_id)) or {}
             try:
                 record = None
@@ -1354,6 +1592,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                     await self.data_entities_processor.on_updated_record_permissions(
                         record, self._apply_page_access(record, permissions)
                     )
+                    rewritten.append(str(page_id))
             except DrupalWikiAuthError:
                 raise
             except Exception as e:
@@ -1365,6 +1604,11 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 continue
             if shares:
                 now[str(page_id)] = {"spaces": sorted(shares), "grants": written, "open": sorted(opening) if written else []}
+        if rewritten:
+            self.logger.info(
+                "Drupal Wiki: updated who can read %d shared page(s), because their shares or the members of those spaces "
+                "changed: %s", len(rewritten), _listed(rewritten, 200),
+            )
         await self.record_sync_point.update_sync_point(
             self._shares_sync_point_key(), {"pages": json.dumps(now, sort_keys=True)}
         )
@@ -1486,7 +1730,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         read), so the copy stored from where they could is not kept (fail closed). Anything
         else fails the lookup and keeps the page."""
         response = await self.data_source.get_page(page_id)
-        if response.status == HttpStatusCode.NOT_FOUND.value:
+        if self._not_found(response, f"reading page {page_id}"):
             return None
         try:
             page = await self._require_ok(response, f"reading page {page_id}")
@@ -1512,8 +1756,9 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         (the only refusal the spec documents for ``GET /page/{id}``) or written again when
         still in its space. What a trashed page answers is not documented, so a page
         missing twice goes whatever it answers. At most ``GONE_PAGE_CHECKS_PER_RUN`` are
-        looked up a run, in page id order from where the last run stopped, so lookups that
-        keep failing never hold back the ones after them.
+        looked up a run, and no more once ``CHECKS_TIME_LIMIT_S`` have passed, in page id order
+        from where the last run stopped, so lookups that keep failing never hold back the ones
+        after them.
         """
         candidates = sorted(
             (page_id, space_id)
@@ -1525,10 +1770,11 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         missing_before = {_as_int(p) for p in memory.get("missing") or []}
         for page_id, space_id in candidates:
             if page_id in missing_before:
+                self._watch.begin(f"page {page_id}")
                 try:
                     await self._delete_page_stored_under(page_id, space_id, listing)
                 except Exception as e:
-                    self._fail(f"Could not remove the Drupal Wiki page {page_id}, which its space no longer lists: "
+                    self._fail(f"Could not remove from PipesHub the Drupal Wiki page {page_id}, which its space no longer lists: "
                                f"{describe_exception(e)}")
         missing = [(page_id, space_id) for page_id, space_id in candidates if page_id not in missing_before]
         after = _as_int(memory.get("after")) or 0
@@ -1557,16 +1803,19 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 self._fail(f"Could not save which Drupal Wiki pages no space lists: {describe_exception(e)}")
 
     async def _check_pages_gone(self, turn: list[tuple[int, int]], listing: PageListing) -> None:
-        for page_id, space_id in turn:
+        """Look up each page of ``turn``, from which the ones there was no time for are cut off."""
+        for page_id, space_id in _while_time_is_left(turn):
+            self._watch.begin(f"page {page_id}")
             try:
-                page = await self._current_page(page_id)
-                if page is not None and _as_int(page.get("homeSpace")) == space_id:
-                    # Still there: the listing skipped it, or it is in the trash; the next
-                    # complete listing decides.
-                    if records := await self._build_page_records(page, None, listing):
-                        await self.data_entities_processor.on_new_records(records)
-                    continue
-                await self._delete_page_stored_under(page_id, space_id, listing)
+                async with _page_time_limit():
+                    page = await self._current_page(page_id)
+                    if page is not None and _as_int(page.get("homeSpace")) == space_id:
+                        # Still there: the listing skipped it, or it is in the trash; the next
+                        # complete listing decides.
+                        if records := await self._build_page_records(page, None, listing):
+                            await self._save_records(records)
+                        continue
+                    await self._delete_page_stored_under(page_id, space_id, listing)
             except DrupalWikiAuthError:
                 raise
             except Exception as e:
@@ -1588,7 +1837,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             raise
         except Exception as e:
             self._fail(
-                f"Could not remove the attachments page {page_id} no longer has from Drupal Wiki: "
+                f"Could not remove from PipesHub the attachments the Drupal Wiki page {page_id} no longer has: "
                 f"{describe_exception(e)}"
             )
             listing.incomplete.add(page_id)
@@ -1613,7 +1862,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             served = False
             try:
                 probe = await self.data_source.get_attachment(attachment_id)
-                if probe.status != HttpStatusCode.NOT_FOUND.value:
+                if not self._not_found(probe, f"looking up attachment {attachment_id}"):
                     await self._require_ok(probe, f"looking up attachment {attachment_id}")
                     served = True
             except DrupalWikiRefusedItemError as e:
@@ -1630,6 +1879,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 )
             else:
                 await self.data_entities_processor.delete_record_by_external_id(self.connector_id, external_id)
+                listing.deleted_attachments.append(attachment_id)
         if unanswered:
             raise DrupalWikiSyncError(
                 f"Drupal Wiki did not answer the lookup of attachments {', '.join(unanswered)}, "
@@ -1638,7 +1888,8 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
 
     async def _recheck_attachments(self, listing: PageListing) -> None:
         """List the attachments of pages this run listed but did not write, up to
-        ``ATTACHMENT_RECHECKS_PER_RUN``, in page id order from where the last run stopped.
+        ``ATTACHMENT_RECHECKS_PER_RUN`` or until ``CHECKS_TIME_LIMIT_S`` have passed, in page id
+        order from where the last run stopped.
 
         Deleting an attachment is not documented to change its page, and no listing of deletions
         exists, so an unwritten page is the only place a deleted attachment shows. An attachment
@@ -1648,6 +1899,8 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         written like any other: if that page's attachments cannot be listed, the run fails and the
         page stays owed, so the next run writes it again.
         """
+        if self._attachments_given_up:
+            return
         candidates = sorted(
             (page_id, space_id)
             for space_id, home in listing.home.items()
@@ -1658,32 +1911,34 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         after = _as_int((await self._get_checkpoint(self.record_sync_point, key)).get("after")) or 0
         start = next((i for i, (page_id, _) in enumerate(candidates) if page_id > after), 0)
         turn = (candidates[start:] + candidates[:start])[:ATTACHMENT_RECHECKS_PER_RUN]
-        for page_id, space_id in turn:
+        for page_id, space_id in _while_time_is_left(turn):
+            self._watch.begin(f"page {page_id}")
             try:
-                rows: list[dict[str, Any]] = []
-                await self._list_page_attachments(page_id, rows)
-                listing.attachments_listed |= {attachment_external_id(a["id"]) for a in rows}
-                stored = listing.stored_attachments.get(page_id, {})
-                if any(
-                    attachment_external_id(a["id"]) not in stored
-                    for a in rows
-                    if extension_passes_filter(self.sync_filters, _attachment_extension(a))
-                ):
-                    page = await self._current_page(page_id)
-                    if page is not None and _as_int(page.get("homeSpace")) == space_id:
-                        # Writing the page runs its own pass over the stored attachments.
-                        if records := await self._build_page_records(page, None, listing):
-                            await self.data_entities_processor.on_new_records(records)
-                        continue
-                    # Not written here (gone, refused, or moved since its space listed it): the
-                    # attachments its listing no longer has are still looked up one by one.
-                await self._remove_unlisted_attachments(stored, listing)
+                async with _page_time_limit():
+                    rows: list[dict[str, Any]] = []
+                    await self._list_page_attachments(page_id, rows)
+                    listing.attachments_listed |= {attachment_external_id(a["id"]) for a in rows}
+                    stored = listing.stored_attachments.get(page_id, {})
+                    if any(
+                        attachment_external_id(a["id"]) not in stored
+                        for a in rows
+                        if extension_passes_filter(self.sync_filters, _attachment_extension(a))
+                    ):
+                        page = await self._current_page(page_id)
+                        if page is not None and _as_int(page.get("homeSpace")) == space_id:
+                            # Writing the page runs its own pass over the stored attachments.
+                            if records := await self._build_page_records(page, None, listing):
+                                await self._save_records(records)
+                            continue
+                        # Not written here (gone, refused, or moved since its space listed it): the
+                        # attachments its listing no longer has are still looked up one by one.
+                    await self._remove_unlisted_attachments(stored, listing)
             except DrupalWikiAuthError:
                 raise
             except Exception as e:
                 self.logger.warning(
                     "Drupal Wiki: could not recheck the attachments of page %s, so they stay as they "
-                    "are until it comes round again: %s", page_id, describe_exception(e),
+                    "are until it comes round again: %s", page_id, explained(describe_exception(e)),
                 )
         if turn:
             try:
@@ -1694,7 +1949,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 # Only where the next turn starts: the saved one stays, and that turn repeats.
                 self.logger.warning(
                     "Drupal Wiki: could not save where the attachment recheck stopped, so the next "
-                    "sync starts from where this one did: %s", describe_exception(e),
+                    "sync starts from where this one did: %s", explained(describe_exception(e)),
                 )
 
     async def _delete_page_stored_under(self, page_id: int, space_id: int, listing: PageListing) -> None:
@@ -1713,6 +1968,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 self.connector_id, page_external_id(page_id)
             )
             listing.removed.add(page_id)
+            listing.deleted_pages.append(page_id)
         elif record is None:
             listing.removed.add(page_id)
 
@@ -1730,13 +1986,17 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
 
         source_attachments: list[dict[str, Any]] = []
         listed_in_full = False
-        try:
-            await self._list_page_attachments(page_id, source_attachments)
-            listed_in_full = True
-        except DrupalWikiSyncError as e:
+        if not self._attachments_given_up:
+            try:
+                await self._list_page_attachments(page_id, source_attachments)
+                listed_in_full = True
+                self._no_attachments_since = None
+            except DrupalWikiSyncError as e:
+                self._fail(str(e))
+                self._note_unread_attachments()
+        if not listed_in_full:
             # The page is still written; it is owed until its attachments are listed, so the
             # next run writes it again even below its space's checkpoint.
-            self._fail(str(e))
             listing.incomplete.add(page_id)
         listing.attachments_listed |= {attachment_external_id(a.get("id")) for a in source_attachments}
         if listed_in_full:
@@ -1779,6 +2039,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 CollectionNames.RECORDS.value, stored.id if stored is not None else None
             )
             await self.data_entities_processor.on_record_content_update(record)
+            self._watch.saved += 1
         else:
             listing.written_as[page_id] = _grants_digest(permissions)
             records.append((record, self._apply_page_access(record, permissions)))
@@ -1786,6 +2047,8 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         # name the page's *stored* node id -- the id it was built with is discarded
         # when the processor matches an existing page.
         parent_node_id = stored.id if stored is not None else record.id
+        wanted = [a for a in source_attachments if extension_passes_filter(self.sync_filters, _attachment_extension(a))]
+        listing.attachments_left_out += len(source_attachments) - len(wanted)
         records.extend(
             (
                 self._build_attachment_record(
@@ -1796,31 +2059,63 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 ),
                 [],
             )
-            for attachment in source_attachments
-            if extension_passes_filter(self.sync_filters, _attachment_extension(attachment))
+            for attachment in wanted
         )
         return records
+
+    def _note_unread_attachments(self) -> None:
+        """One more list that could not be read. After ``ATTACHMENTS_PATIENCE_S`` of them this run asks for no more."""
+        now = time.monotonic()
+        self._no_attachments_since = self._no_attachments_since or now
+        if now - self._no_attachments_since > ATTACHMENTS_PATIENCE_S:
+            self._attachments_given_up = True
+            self._fail(
+                f"Drupal Wiki has not given one list of attachments for {(now - self._no_attachments_since) / 60:.0f} min, "
+                "so this sync reads the other pages without asking for theirs. The next sync asks for them again"
+            )
 
     async def _list_page_attachments(self, page_id: int, into: list[dict[str, Any]]) -> None:
         """Append a page's attachments to ``into``; DrupalWikiSyncError if the listing is not
         complete, leaving the rows read so far in ``into``.
 
         ``GET /attachment`` answers with a bare array rather than the envelope every other
-        listing uses, so a page shorter than the one asked for ends the walk.
+        listing uses, so a page shorter than the one asked for ends the walk. A wiki that
+        gives the same rows whatever ``page`` is asked for never sends one: it is asked once
+        more, for all of them at once.
         """
-        index = unidentified = 0
+        index, size, unidentified = 0, PAGE_SIZE, 0
+        seen: set[int | None] = set()
         while True:
-            batch = await self._require_ok(
-                await self.data_source.list_attachments(page_id=page_id, page=index, size=PAGE_SIZE),
-                f"reading the attachments of page {page_id}",
-            )
+            try:
+                response = await self.data_source.list_attachments(page_id=page_id, page=index, size=size)
+            except httpx.HTTPError as e:
+                # The page itself is still written, like one whose attachments the wiki refuses.
+                raise DrupalWikiSyncError(
+                    f"Drupal Wiki did not answer reading the attachments of page {page_id}: {describe_exception(e)}"
+                ) from e
+            batch = await self._require_ok(response, f"reading the attachments of page {page_id}")
             # AttachmentExcerptDTO.id is required; a row without one may be a stored
             # attachment, and would be saved as "attachment:None".
             identified = [a for a in batch if _as_int(a.get("id")) is not None]
             unidentified += len(batch) - len(identified)
-            into.extend(identified)
-            if len(batch) < PAGE_SIZE:
+            fresh = [a for a in identified if _as_int(a["id"]) not in seen]
+            seen.update(_as_int(a["id"]) for a in fresh)
+            into.extend(fresh)
+            if len(batch) < size:
+                if size == WIDE_ATTACHMENT_WINDOW:
+                    self.logger.warning(
+                        "Drupal Wiki sends the same attachments of page %d whichever part of the list is asked for, so "
+                        "PipesHub asked for all of them at once and got %d. None is missing", page_id, len(batch),
+                    )
                 break
+            if index and not fresh:
+                if size == WIDE_ATTACHMENT_WINDOW:
+                    raise DrupalWikiSyncError(
+                        f"Drupal Wiki lists the same {len(batch)} attachments of page {page_id} again and again, so "
+                        "the rest of them could not be read"
+                    )
+                index, size = 0, WIDE_ATTACHMENT_WINDOW
+                continue
             index += 1
         if unidentified:
             raise DrupalWikiSyncError(f"Drupal Wiki listed an attachment of page {page_id} without an id")
@@ -1935,8 +2230,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         try:
             nodes = await self._graphql_read(self.graphql.get_space_tree(space_id))
         except DrupalWikiGraphQLRefusedError as e:
-            self.logger.warning("Drupal Wiki: page structure of '%s': %s", space_name, e)
-            self._report_space_problem(TREE_UNREADABLE, f"'{space_name}'")
+            self._report_space_problem(TREE_UNREADABLE, f"'{space_name}'", str(e))
             return None
         except DrupalWikiGraphQLError as e:
             # Not a lasting refusal, so an error every run rather than a warning sent once.
@@ -1949,10 +2243,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         # space is flat. Returning {} would re-save every page with no parent and wipe
         # the structure already stored.
         if nodes and not any(node.get("pageId") is not None for node in nodes):
-            self.logger.warning(
-                "Drupal Wiki: page structure of '%s' has no page ids", space_name
-            )
-            self._report_space_problem(TREE_UNREADABLE, f"'{space_name}'")
+            self._report_space_problem(TREE_UNREADABLE, f"'{space_name}'", "the answer has no page ids")
             return None
         return self._extract_parent_page_ids(nodes)
 
@@ -2019,7 +2310,25 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         except HTTPException:
             raise
         except Exception as e:
+            self._log_unopened(record, describe_exception(e))
             raise to_stream_error(e, connector=self.display_name) from e
+
+    def _log_unopened(self, record: Record, why: str) -> None:
+        """The record id is what the indexing service's lines and the address of the record's page carry."""
+        self.logger.warning(
+            "Opening Drupal Wiki %s (record %s) failed: %s", (record.external_record_id or "").replace(":", " "), record.id,
+            explained(why),
+        )
+
+    async def _download(self, record: Record, attachment_id: int) -> AsyncGenerator[bytes, None]:
+        """The bytes of an attachment. The answer has begun by then, so a failure in here shows nowhere else."""
+        try:
+            async with aclosing(self.data_source.download_attachment(attachment_id)) as chunks:
+                async for chunk in chunks:
+                    yield chunk
+        except Exception as e:
+            self._log_unopened(record, f"the download broke off: {describe_exception(e)}")
+            raise
 
     async def _stream_attachment(self, record: Record) -> StreamingResponse:
         """Download an attachment's bytes."""
@@ -2030,15 +2339,13 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         # 401 or 404 during the download could not be reported properly.
         probe = await self.data_source.get_attachment(attachment_id)
         if probe.status >= HttpStatusCode.BAD_REQUEST.value:
-            self.logger.warning(
-                "Opening Drupal Wiki attachment %s failed: %s", attachment_id, describe_response(probe)
-            )
+            self._log_unopened(record, describe_response(probe))
         if probe.status == HttpStatusCode.NOT_FOUND.value:
             raise not_found_at_source(connector=self.display_name)
         if probe.status >= HttpStatusCode.BAD_REQUEST.value:
             raise map_source_status(probe.status, connector=self.display_name)
         return create_stream_record_response(
-            self.data_source.download_attachment(attachment_id),
+            self._download(record, attachment_id),
             record.record_name,
             record.mime_type,
         )
@@ -2050,9 +2357,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             raise not_found_at_source(connector=self.display_name)
         response = await self.data_source.get_page(page_id)
         if response.status >= HttpStatusCode.BAD_REQUEST.value:
-            self.logger.warning(
-                "Opening Drupal Wiki page %s failed: %s", page_id, describe_response(response)
-            )
+            self._log_unopened(record, describe_response(response))
         if response.status == HttpStatusCode.NOT_FOUND.value:
             raise not_found_at_source(connector=self.display_name)
         if response.status >= HttpStatusCode.BAD_REQUEST.value:
@@ -2141,8 +2446,8 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             return "gone"
         if response.status >= HttpStatusCode.BAD_REQUEST.value:
             self.logger.warning(
-                "Refreshing %s from Drupal Wiki failed (%s), so it keeps the content it "
-                "already has.", record.external_record_id, describe_response(response),
+                "Refreshing %s from Drupal Wiki failed, so it keeps the content it already has: %s",
+                record.external_record_id, explained(describe_response(response)),
             )
             return "gone"
 
@@ -2195,7 +2500,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         )
         if response.status >= HttpStatusCode.BAD_REQUEST.value:
             self.logger.warning(
-                "Listing Drupal Wiki spaces for the filter failed: %s", describe_response(response)
+                "Listing Drupal Wiki spaces for the filter failed: %s", explained(describe_response(response))
             )
             return FilterOptionsResponse(
                 success=False, options=[], page=page, limit=limit, has_more=False,
@@ -2241,16 +2546,59 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
     def _fail(self, message: str) -> None:
         """Record a partial failure. The phase moves on; the run reports it at the end."""
         self._failures.append(message)
-        self.logger.warning("Drupal Wiki: %s", message)
+        self._tell(message)
 
-    def _report_space_problem(self, problem: SpaceProblem, label: str) -> None:
+    def _skip(self, e: Exception, cause: str, failure: str) -> None:
+        """Record a part of the wiki this run could not read: ``failure`` for the notice, ``cause`` for the log, so
+        without a name in it."""
+        self._failures.append(failure)
+        self._tell(cause, e)
+
+    def _tell(self, cause: str, e: Exception | None = None) -> None:
+        """Log what keeps something of the wiki out of PipesHub, with what to do about it the first time. The last lines of
+        the run give it again."""
+        text = explained(cause) if self._problems.add(cause) else cause
+        if "Drupal Wiki" not in text:
+            text = f"Drupal Wiki: {text}"
+        if e is None:
+            self.logger.warning("%s", text)
+        else:
+            log_skipped_part(self.logger, e, "%s", text)
+
+    def _log_the_end(self) -> None:
+        """The last lines of a run that got to its end. They give each kind of problem again, with what to do about it,
+        because a log often reaches support without the lines before them."""
+        if self._watch.answers and (each := self._watch.answers_s / self._watch.answers) >= SLOW_ANSWER_S:
+            self._tell(f"Drupal Wiki took {each:.0f} s for each answer on average, so this sync took long")
+        problems, limits = self._problems.lines(), self._space_problem_lines()
+        how = ", but could not read everything" if self._failures else ", with a problem named next" if problems else ""
+        self.logger.log(
+            logging.WARNING if problems or limits else logging.INFO,
+            "Drupal Wiki sync%s finished after %s%s: %d record(s) saved, %d answer(s) from the wiki",
+            build(), self._watch.took, how, self._watch.saved, self._watch.answers,
+        )
+        for problem in problems[:PROBLEM_KINDS_LOGGED]:
+            self.logger.warning("Drupal Wiki sync, problem %s", problem)
+        if (more := len(problems) - PROBLEM_KINDS_LOGGED) > 0:
+            self.logger.warning("Drupal Wiki sync: %d more kinds of problems, each on a line of its own above", more)
+        for limit in map(explained, limits):
+            # One that hides pages from people is more than a limit.
+            self.logger.warning(
+                "Drupal Wiki sync, %s: %s", "limit of this wiki" if "What to do: Nothing" in limit else "lasting problem", limit
+            )
+
+    def _report_space_problem(self, problem: SpaceProblem, label: str, why: str) -> None:
         """``label`` names the space as the notification shows it, quoted."""
+        # Lasting, and the same for every space it hits: a warning once, and all of them together at the end of the run.
+        level = logging.INFO if problem in self._space_problems else logging.WARNING
         self._space_problems.setdefault(problem, []).append(label)
-        self.logger.warning("Drupal Wiki: %s", problem.message.format(spaces=label))
+        text = explained(problem.message.format(spaces=label))
+        self.logger.log(level, "Drupal Wiki: %s. The reason: %s", text, why)
 
     def _space_problem_lines(self) -> list[str]:
+        # Sorted, because the spaces are read in another order every run and only a changed line is reported again.
         return [
-            problem.message.format(spaces=_listed(names))
+            problem.message.format(spaces=_listed(sorted(names)))
             for problem, names in self._space_problems.items()
         ]
 
@@ -2282,7 +2630,9 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             await self.record_sync_point.update_sync_point(key, {"digest": digest})
         except Exception as e:
             # Reported again next run, which is better than not at all.
-            self.logger.warning("Could not remember the reported Drupal Wiki problems: %s", describe_exception(e))
+            self.logger.warning(
+                "Could not remember the reported Drupal Wiki problems: %s", explained(describe_exception(e))
+            )
         return bool(lines)
 
     @staticmethod
@@ -2305,25 +2655,28 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             # turns an incremental run into a full one.
             self.logger.warning(
                 "Could not read where the last Drupal Wiki sync stopped (%s), so everything "
-                "will be synced again this time: %s", key, describe_exception(e)
+                "will be synced again this time: %s", key, explained(describe_exception(e))
             )
             return {}
 
+    def _not_found(self, response: HTTPResponse, context: str) -> bool:
+        """A 404 says the item is gone. It never gets to ``_require_ok``, so it is counted as an answer here."""
+        if response.status != HttpStatusCode.NOT_FOUND.value:
+            return False
+        self._watch.answered(context, response)
+        return True
+
     async def _require_ok(self, response: HTTPResponse, context: str) -> object:
+        self._watch.answered(context, response)
         # The spec documents no 401 or 403, and a live wiki answers a token it does not
         # accept with a 403 page, or a 400 page for an unknown one, never a 401. A token of a
         # blocked user gives no access at all (https://help.drupal-wiki.com/node/605: "Token
         # von gesperrten Nutzern ermöglichen keinerlei Zugriff."), but a valid one reads only
         # what its user may read (same page: "Er muss zum Beispiel die entsprechenden Rechte
         # haben, um Seiten zu lesen"), so a 403 can also be one item that user may not read.
-        # A 401 fails the run as a rejected token; a 403 or a 400 that is not the API's own
-        # JSON does only when the token cannot list spaces either.
-        if response.status == HttpStatusCode.UNAUTHORIZED.value:
-            raise DrupalWikiAuthError(
-                f"Drupal Wiki rejected the personal access token while {context}: "
-                f"{describe_response(response)}. It may have been revoked or its user blocked."
-            )
-        if response.status == HttpStatusCode.FORBIDDEN.value or (
+        # A 401, a 403 or a 400 that is not the API's own JSON fails the run as a rejected
+        # token only when the token cannot list spaces either.
+        if response.status in (HttpStatusCode.UNAUTHORIZED.value, HttpStatusCode.FORBIDDEN.value) or (
             response.status == HttpStatusCode.BAD_REQUEST.value and not self._is_json(response)
         ):
             token_reads = await self._token_reads_the_wiki()
@@ -2338,13 +2691,19 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                     f"{describe_response(response)}, and it cannot list spaces either. It may have "
                     "been revoked or its user blocked."
                 )
+            if response.status == HttpStatusCode.UNAUTHORIZED.value:
+                # Says nothing about what the token's user may read, so what is stored stays.
+                raise DrupalWikiSyncError(
+                    f"Drupal Wiki refused {context}: {describe_response(response)}. The token still reads the wiki, "
+                    "so only this was skipped"
+                )
             raise DrupalWikiRefusedItemError(
                 f"Drupal Wiki refused {context}: {describe_response(response)}. The token still "
                 "reads the wiki, so only this was skipped"
             )
         if response.status >= HttpStatusCode.BAD_REQUEST.value:
             raise DrupalWikiSyncError(
-                f"Drupal Wiki refused {context}: {describe_response(response)}"
+                f"Drupal Wiki failed at {context}: {describe_response(response)}"
             )
         return self._safe_json_parse(response, context)
 

@@ -1,7 +1,9 @@
 """Unit tests for the Drupal Wiki client."""
 
+import asyncio
 import logging
 import socket
+from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -306,6 +308,42 @@ class TestRedirectsAreVetted:
         assert client.event_hooks["request"].count(rest._vet_redirect) == 1
 
 
+class TestAnAnswerHasToEnd:
+    """httpx starts its timeout again with every byte, so without a limit of its own a request could wait for ever."""
+
+    @staticmethod
+    async def _trickle() -> AsyncIterator[bytes]:
+        while True:
+            yield b" "
+            await asyncio.sleep(0.001)
+
+    @staticmethod
+    async def _ask(limit_s: float, handler) -> httpx.Response:
+        rest = await TestRedirectsAreVetted._client(handler)
+        with patch("app.sources.client.drupal_wiki.drupal_wiki.REQUEST_TIME_LIMIT_S", limit_s):
+            return await asyncio.wait_for(rest.execute(HTTPRequest(method="GET", url=f"{BASE_URL}/api/rest/scope/api/page")), 10)
+
+    @pytest.mark.asyncio
+    async def test_one_that_only_trickles_in_is_no_answer(self) -> None:
+        with pytest.raises(httpx.ReadTimeout, match="no complete answer within 0 s") as error:
+            await self._ask(0.05, lambda _: httpx.Response(200, content=self._trickle()))
+        # Its cause would be a CancelledError, which reads as if somebody had stopped the sync.
+        assert error.value.__cause__ is None and error.value.__suppress_context__
+
+    @pytest.mark.asyncio
+    async def test_a_timeout_that_is_not_this_limit_stays_what_it_is(self) -> None:
+        def handler(_: httpx.Request) -> httpx.Response:
+            raise TimeoutError("address lookup")
+
+        with pytest.raises(TimeoutError, match="address lookup"):
+            await self._ask(60, handler)
+
+    @pytest.mark.asyncio
+    async def test_one_that_ends_is_returned(self) -> None:
+        answer = await self._ask(60, lambda _: httpx.Response(200, json={"content": []}))
+        assert answer.json() == {"content": []}
+
+
 def _reply(status: int, body: object = None, text: object = None) -> MagicMock:
     resp = MagicMock()
     resp.status = status
@@ -348,6 +386,12 @@ class TestTextReason:
     def test_secrets_in_a_url_are_redacted(self) -> None:
         reason = text_reason("Redirected to https://sso.example.com/cb?access_token=abc123secret")
         assert "abc123secret" not in reason
+
+    def test_a_cut_off_json_answer_shows_nothing_of_what_it_holds(self) -> None:
+        body = '\n[{"id": 7, "title": "Salaries 2026", "user": {"userName": "jane.doe"'
+        assert text_reason(body) == f"broken JSON, {len(body)} characters"
+        # Whole, it is an error in a form we do not know, and the only reason there is.
+        assert text_reason('{"code": 17, "msg": "size too large"}') == '{"code": 17, "msg": "size too large"}'
 
     def test_scripts_are_left_out(self) -> None:
         assert text_reason("<script>var t='x'</script>Bad gateway") == "Bad gateway"

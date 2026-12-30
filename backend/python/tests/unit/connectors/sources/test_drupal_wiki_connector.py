@@ -7,8 +7,10 @@ checkpoints, permissions, deletions, filters and streaming.
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator
+import random
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import AbstractContextManager, ExitStack
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import httpx
@@ -20,18 +22,21 @@ from app.connectors.core.base.connector.connector_service import (
     ConnectorInitError,
     IncompleteSyncError,
 )
+from app.connectors.core.base.error.stream_errors import outage_status_for
 from app.connectors.core.registry.filters import (
     Filter,
     FilterCollection,
     FilterType,
     MultiselectOperator,
 )
+from app.connectors.core.sync.sync_coordinator import LocalSyncCoordinator
 from app.connectors.sources.drupal_wiki.connector import (
     ATTACHMENT_RECHECKS_PER_RUN,
     GRAPHQL_PROBE_TIMEOUT_S,
     PAGE_SIZE,
     PAGE_STRUCTURE_REFUSED_ACTION_CODE,
     TREE_UNREADABLE,
+    WIDE_ATTACHMENT_WINDOW,
     DrupalWikiAuthError,
     DrupalWikiConnector,
     DrupalWikiIncompleteSync,
@@ -39,25 +44,44 @@ from app.connectors.sources.drupal_wiki.connector import (
     PageListing,
     _grants_digest,
 )
+from app.connectors.sources.drupal_wiki.vocabulary import MEMBERS_REFUSED
 from app.models.entities import Record, RecordGroupType, RecordType
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.drupal_wiki.drupal_wiki import DrupalWikiRESTClientViaToken
+from app.sources.client.http.address_guard import AddressNotAllowedError
 from app.sources.external.drupal_wiki.graphql import (
     DrupalWikiGraphQLAuthError,
     DrupalWikiGraphQLError,
     DrupalWikiGraphQLRefusedError,
     DrupalWikiGraphQLTransientError,
 )
+from app.utils.log_redaction import redact_secrets_in_text
 from app.utils.url_fetcher import HostCheckError
 
 BASE_URL = "https://wiki.example.com"
+SHUFFLED = random.sample
+
+
+@pytest.fixture(autouse=True)
+def spaces_in_the_wikis_order() -> Iterator[None]:
+    """A run reads the spaces in a new order every time. A test needs one it knows."""
+    with patch("app.connectors.sources.drupal_wiki.connector.random.sample", lambda spaces, _: list(spaces)):
+        yield
 
 
 def response(payload: object = None, status: int = 200) -> MagicMock:
     resp = MagicMock()
     resp.status = status
     resp.json.return_value = payload
+    return resp
+
+
+def response_of_page(status: int, title: str) -> MagicMock:
+    """An HTML page instead of the API's JSON, as a live wiki answers a token it refuses."""
+    resp = response(status=status)
+    resp.json.side_effect = ValueError("Expecting value")
+    resp.text.return_value = f"<html><head><title>{title}</title></head><body>...</body></html>"
     return resp
 
 
@@ -112,6 +136,12 @@ def read_permission(email: str) -> Permission:
     )
 
 
+@pytest.fixture(autouse=True)
+def six_o_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The time the last lines of a run give for each problem."""
+    monkeypatch.setattr("app.connectors.sources.drupal_wiki.causes.time", SimpleNamespace(strftime=lambda _: "18:00:00"))
+
+
 @pytest.fixture()
 def processor() -> MagicMock:
     proc = MagicMock()
@@ -134,6 +164,7 @@ def processor() -> MagicMock:
     proc.get_records_in_record_group = AsyncMock(return_value=[])
     proc.get_records_by_parent = AsyncMock(return_value=[])
     proc.get_all_app_users = AsyncMock(return_value=[])
+    proc.get_all_active_users = AsyncMock(return_value=[])
     proc.withdraw_app_user_access = AsyncMock()
     proc.delete_record_by_external_id = AsyncMock()
     proc.on_records_detached_from_parent = AsyncMock()
@@ -254,7 +285,7 @@ class TestConnectionTest:
         connector.data_source.list_users = AsyncMock(return_value=non_json())
         connector.data_source.list_spaces = AsyncMock(return_value=non_json())
 
-        with pytest.raises(ConnectorInitError, match="login or proxy page"):
+        with pytest.raises(ConnectorInitError, match="something other than data .* a login page"):
             await connector.test_connection_and_access()
 
     @pytest.mark.asyncio
@@ -263,8 +294,72 @@ class TestConnectionTest:
         connector.client.get_client.return_value = MagicMock()
         connector.data_source.list_users = AsyncMock(return_value=response(status=403))
 
-        with pytest.raises(ConnectorInitError, match="no access to users"):
+        with pytest.raises(ConnectorInitError, match="does not let this token read the list of people"):
             await connector.test_connection_and_access()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("users", "says", "fix"), [
+        # A live wiki answers an unknown token with a page, not with the API's JSON.
+        (response_of_page(400, "HTTP Status 400"), "rejected the personal access token", "Create a new token"),
+        (response_of_page(403, "Forbidden"), "read the list of people: Forbidden (HTTP 403)", "'pat:' included"),
+        (response_of_page(404, "Not Found"), "Not Found (HTTP 404)", "There is no Drupal Wiki at this one"),
+        (response({"status": 400, "detail": "Page size"}, 400), "failed the connection test: Page size (HTTP 400)",
+         "The wiki does not accept what PipesHub asks"),
+        (response({"status": 503, "detail": "Maintenance"}, 503), "Maintenance (HTTP 503)", "was not available"),
+        (httpx.ConnectError("All connection attempts failed"), "Could not reach Drupal Wiki", "firewall"),
+        (httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED] self-signed certificate"), "self-signed", "SSL_CERT_FILE"),
+        (httpx.ReadTimeout(""), "Could not reach Drupal Wiki: ReadTimeout", "load of the wiki"),
+        (httpx.TooManyRedirects("Exceeded maximum allowed redirects."), "TooManyRedirects", "login page"),
+        (AddressNotAllowedError("The address 127.0.0.1 isn't allowed: it must not point to this server (loopback)."), "127.0.0.1",
+         "the wiki's real address"),
+    ])
+    async def test_one_warning_and_the_error_say_why_it_failed_and_what_to_do(
+        self, connector: DrupalWikiConnector, caplog: pytest.LogCaptureFixture, users: MagicMock | Exception, says: str, fix: str,
+    ) -> None:
+        connector.client, connector.base_url = MagicMock(), "https://wiki.example.com:8443"
+        connector.data_source.list_users = AsyncMock(side_effect=[users])
+
+        with caplog.at_level(logging.WARNING), pytest.raises(ConnectorInitError) as failed:
+            await connector.test_connection_and_access()
+
+        [line] = [r.getMessage() for r in caplog.records if "Drupal Wiki connection test" in r.getMessage()]
+        assert line == f"Drupal Wiki connection test of https://wiki.example.com:8443 failed. {failed.value}"
+        assert redact_secrets_in_text(line) == line
+        assert says in line and fix in line.partition(". What to do: ")[2]
+
+    @pytest.mark.asyncio
+    async def test_a_wiki_out_of_reach_stays_an_outage(self, connector: DrupalWikiConnector) -> None:
+        """Indexing opens pages through this test too: it tries again after a 502, and gives a page up after a 400."""
+        connector.client = MagicMock()
+        connector.data_source.list_users = AsyncMock(side_effect=httpx.ConnectError("All connection attempts failed"))
+
+        with pytest.raises(ConnectorInitError) as failed:
+            await connector.test_connection_and_access()
+
+        assert outage_status_for(failed.value).status_code == 502
+
+    @pytest.mark.asyncio
+    async def test_a_start_that_fails_says_why_in_one_warning(
+        self, connector: DrupalWikiConnector, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Before a scheduled sync nobody sees that error: the sync only never starts."""
+        lookup = HostCheckError('Could not find a server named "wiki.example.com". Check the host name.')
+        lookup.__cause__ = OSError("[Errno -3] Temporary failure in name resolution")
+        module = "app.connectors.sources.drupal_wiki.connector"
+
+        for error, said in ((lookup, str(lookup)), (KeyError("auth"), "Failed to connect to Drupal Wiki: KeyError: 'auth'")):
+            with patch(f"{module}.DrupalWikiClient.build_from_services", AsyncMock(return_value=MagicMock())), \
+                    patch(f"{module}.check_wiki_address", AsyncMock(side_effect=error)), pytest.raises(ConnectorInitError) as failed:
+                await connector.init()
+            assert str(failed.value) == said
+
+        known, bug = caplog.records
+        assert (known.levelno, known.getMessage()) == (logging.WARNING, (
+            'Drupal Wiki connector cannot start: HostCheckError: Could not find a server named "wiki.example.com". Check the host '
+            "name.; caused by OSError: [Errno -3] Temporary failure in name resolution. What to do: Check the wiki's address in the "
+            "connector, and the DNS of the PipesHub container. It does not find this name"
+        ))
+        assert "a mistake in PipesHub" in bug.getMessage() and bug.exc_info and not known.exc_info
 
 
 class TestUsersAndGroups:
@@ -1139,6 +1234,7 @@ class TestMovesAndDeletions:
     ) -> None:
         self.wiki(connector, processor, {}, {12: [1]})
         connector.data_source.list_pages = AsyncMock(return_value=response(status=401))
+        connector.data_source.list_spaces = AsyncMock(return_value=response(status=401))
         connector.record_sync_point.update_sync_point = AsyncMock(
             side_effect=lambda key, _data: (_ for _ in ()).throw(RuntimeError("store down")) if key.startswith("owed/") else None
         )
@@ -1797,7 +1893,7 @@ class TestRunSync:
         connector._sync_groups = AsyncMock()
         # Reported during the run: run_sync clears problems left from an earlier one.
         connector._sync_spaces = AsyncMock(
-            side_effect=lambda: connector._report_space_problem(TREE_UNREADABLE, "'Team'") or {}
+            side_effect=lambda: connector._report_space_problem(TREE_UNREADABLE, "'Team'", "refused") or {}
         )
 
         await run_with_no_filters(connector)
@@ -2236,37 +2332,77 @@ class TestRevokedToken:
     ) -> None:
         connector.notify = AsyncMock()
         connector.data_source.list_users = AsyncMock(return_value=response(status=401))
-        connector.data_source.list_spaces = AsyncMock()
+        connector.data_source.list_spaces = AsyncMock(return_value=response(status=401))
 
         with pytest.raises(DrupalWikiAuthError, match="rejected the personal access token"):
             await run_with_no_filters(connector)
 
         connector.notify.assert_awaited_once()
         assert connector.notify.await_args.kwargs["type"] == NotificationType.CONNECTOR_AUTH_ERROR
-        # Nothing else is tried with a token the wiki has refused.
-        connector.data_source.list_spaces.assert_not_awaited()
+        # Nothing else is tried with a token the wiki has refused, only whether it still lists spaces.
+        connector.data_source.list_spaces.assert_awaited_once_with(page=0, size=1)
 
     @pytest.mark.asyncio
-    async def test_a_401_on_one_group_is_not_skipped_like_a_failed_group(
+    async def test_a_rejected_token_on_one_group_is_not_skipped_like_a_failed_group(
         self, connector: DrupalWikiConnector
     ) -> None:
         connector.data_source.list_groups = AsyncMock(return_value=response(spring_page([{"id": 5}])))
         connector.data_source.get_group = AsyncMock(return_value=response(status=401))
+        connector.data_source.list_spaces = AsyncMock(return_value=response(status=401))
 
         with pytest.raises(DrupalWikiAuthError):
             await connector._sync_groups({})
 
     @pytest.mark.asyncio
-    async def test_a_401_listing_attachments_stops_the_run(
-        self, connector: DrupalWikiConnector
-    ) -> None:
+    async def test_a_rejected_token_listing_attachments_stops_the_run(self, connector: DrupalWikiConnector) -> None:
         connector.data_source.list_pages = AsyncMock(
             return_value=response(spring_page([page_payload(1)]))
         )
         connector.data_source.list_attachments = AsyncMock(return_value=response(status=401))
+        connector.data_source.list_spaces = AsyncMock(return_value=response(status=401))
 
         with pytest.raises(DrupalWikiAuthError):
-            await connector._sync_pages({12: {"name": "Team"}})
+            await connector._sync_pages({12: {"name": "Team"}, 13: {"name": "Next"}})
+
+        connector.data_source.list_pages.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_401_on_one_item_with_a_token_that_still_reads_skips_only_that_item(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        # It ended the run before, in the same place every time, so nothing after that page was ever synced.
+        connector.data_source.list_spaces = AsyncMock(return_value=response(spring_page([{"id": 12}])))
+        connector.data_source.list_pages = AsyncMock(side_effect=lambda space_id, **_: response(spring_page(
+            [page_payload(1), page_payload(2)] if space_id == 12 else [page_payload(3, space_id=13)]
+        )))
+        connector.data_source.list_attachments = AsyncMock(side_effect=lambda page_id, **_: response(
+            [], status=401 if page_id == 1 else 200
+        ))
+
+        await connector._sync_pages({12: {"name": "Team"}, 13: {"name": "Next"}})
+
+        assert set(written_pages(processor)) == {"page:1", "page:2", "page:3"}
+        assert len(connector._failures) == 1 and "the attachments of page 1:" in connector._failures[0]
+        # What is stored of page 1 stays, and it is read again next time.
+        processor.delete_record_by_external_id.assert_not_awaited()
+        assert [key for key, _ in page_checkpoint_writes(connector)] == ["WEBPAGE/space_pages/13"]
+
+    @pytest.mark.asyncio
+    async def test_a_401_on_the_lookup_of_a_page_no_longer_listed_keeps_it(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        # Unlike a 403, it does not say that the token's user may no longer read the page.
+        connector.data_source.list_spaces = AsyncMock(return_value=response(spring_page([{"id": 12}])))
+        connector.data_source.list_pages = AsyncMock(return_value=response(spring_page([page_payload(1)])))
+        connector.data_source.list_attachments = AsyncMock(return_value=response([]))
+        connector.data_source.get_page = AsyncMock(return_value=response(status=401))
+        processor.get_records_in_record_group = AsyncMock(return_value=[stored_record(1), stored_record(5)])
+
+        await connector._sync_pages({12: {"name": "Team"}})
+
+        connector.data_source.get_page.assert_awaited_once_with(5)
+        processor.delete_record_by_external_id.assert_not_awaited()
+        assert len(connector._failures) == 1 and "page 5 still exists, so it stays" in connector._failures[0]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("answer", [
@@ -2355,6 +2491,7 @@ class TestErrorsCarryTheWikisReason:
     ) -> None:
         connector.notify = AsyncMock()
         connector.data_source.list_users = AsyncMock(return_value=response(self.PROBLEM_401, status=401))
+        connector.data_source.list_spaces = AsyncMock(return_value=response(self.PROBLEM_401, status=401))
 
         with pytest.raises(DrupalWikiAuthError, match="reading the list of people"):
             await run_with_no_filters(connector)
@@ -2373,7 +2510,7 @@ class TestErrorsCarryTheWikisReason:
         await connector._sync_groups({})
 
         assert connector._failures == [
-            "Drupal Wiki refused reading the members of group 5: "
+            "Drupal Wiki failed at reading the members of group 5: "
             "Not Found: Group 5 does not exist (HTTP 404)"
         ]
 
@@ -2403,7 +2540,7 @@ class TestErrorsCarryTheWikisReason:
         with pytest.raises(HTTPException):
             await connector.stream_record(stored_record(733))
 
-        assert "page 733 failed: Forbidden: No right to read node 733 (HTTP 403)" in caplog.text
+        assert "page 733 (record internal-733) failed: Forbidden: No right to read node 733 (HTTP 403)" in caplog.text
 
     @pytest.mark.asyncio
     async def test_reindex_logs_the_wikis_reason(
@@ -3123,6 +3260,7 @@ class TestSharedPages:
         del connector._space_status[14]
         connector._space_grants = {12: [alice], 13: [ORG_GRANT], 15: []}
         connector._spaces_kept = {14}
+        connector._reading_order = AsyncMock(return_value=[12, 13, 15])
 
         await connector._sync_pages({12: {"id": 12}, 13: {"id": 13}, 15: {"id": 15}})
 
@@ -3836,6 +3974,7 @@ class TestAttachmentsOfUnwrittenPages:
         wiki = QuietWiki(connector, processor, {1: [88, 89]})
         wiki.pages[1] = [88]
         connector.data_source.get_attachment = AsyncMock(return_value=response(status=401))
+        connector.data_source.list_spaces = AsyncMock(return_value=response(status=401))
 
         with pytest.raises(DrupalWikiAuthError):
             await connector._sync_pages({12: {"id": 12}})
@@ -4030,3 +4169,969 @@ class TestAttachmentsOfUnwrittenPages:
         assert not connector.full_sync_coverage().complete
         saved = {c.args[0]: c.args[1] for c in connector.record_sync_point.update_sync_point.await_args_list}
         assert saved["owed/space/all"] == {"pages": [1]}
+
+
+class TestNothingKeepsTheSyncForEver:
+    """A full sync that is cut off starts over. So one page or one listing that never ended kept every space after it out
+    for good, and the log only fell silent."""
+
+    ATTACHMENTS = [{"id": i, "fileName": f"f{i}.pdf", "lastModified": 1000} for i in range(1, 131)]
+    LIMITS = "app.connectors.sources.drupal_wiki.connector."
+
+    @staticmethod
+    def asked_at_most(limit: int, answer: Callable[..., object]) -> AsyncMock:
+        calls = 0
+
+        def give(**kwargs: object) -> MagicMock:
+            nonlocal calls
+            calls += 1
+            assert calls <= limit, "asked for ever"
+            return response(answer(**kwargs))
+
+        return AsyncMock(side_effect=give)
+
+    @staticmethod
+    def silent_for(page_id: int, answer: Callable[..., MagicMock]) -> AsyncMock:
+        """A wiki that never answers about one page."""
+        async def give(asked: int | None = None, **kwargs: object) -> MagicMock:
+            asked = kwargs.pop("page_id", asked)
+            if asked == page_id:
+                await asyncio.Event().wait()
+            return answer(asked, **kwargs)
+
+        return AsyncMock(side_effect=give)
+
+    @staticmethod
+    def two_spaces(connector: DrupalWikiConnector) -> dict[int, dict]:
+        connector.data_source.list_pages = AsyncMock(side_effect=lambda space_id, **_: response(spring_page(
+            [page_payload(1), page_payload(2)] if space_id == 12 else [page_payload(3, space_id=13)]
+        )))
+        connector.data_source.list_attachments = AsyncMock(return_value=response([]))
+        return {12: {"id": 12, "name": "Team"}, 13: {"id": 13, "name": "Next"}}
+
+    @staticmethod
+    def owed(connector: DrupalWikiConnector) -> list[int]:
+        """The pages the last run left for the next one."""
+        return [
+            c.args[1]["pages"] for c in connector.record_sync_point.update_sync_point.await_args_list
+            if c.args[0] == "owed/space/all"
+        ][-1]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("size_counts", [True, False])
+    async def test_a_wiki_that_repeats_the_attachment_list_gives_every_attachment(
+        self, connector: DrupalWikiConnector, processor: MagicMock, size_counts: bool
+    ) -> None:
+        spaces = self.two_spaces(connector)
+        connector.data_source.list_attachments = self.asked_at_most(5, lambda page_id, page, size: (
+            [] if page_id != 1 else self.ATTACHMENTS[:size] if size_counts else self.ATTACHMENTS
+        ))
+
+        await connector._sync_pages(spaces)
+
+        # Each of them once.
+        written = [r.external_record_id for c in processor.on_new_records.await_args_list for r, _ in c.args[0]]
+        assert sorted(written) == sorted(["page:1", "page:2", "page:3", *(f"attachment:{i}" for i in range(1, 131))])
+        assert connector._failures == []
+        assert len(page_checkpoint_writes(connector)) == 2
+
+    @pytest.mark.asyncio
+    async def test_an_attachment_list_read_in_windows_is_asked_for_nothing_more(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        rows = [{"id": i, "fileName": f"f{i}.pdf", "lastModified": 1000} for i in range(1, 2 * PAGE_SIZE + 1)]
+        connector.data_source.list_attachments = AsyncMock(
+            side_effect=lambda page_id, page, size: response(rows[page * size:(page + 1) * size])
+        )
+        found: list[dict] = []
+
+        await connector._list_page_attachments(1, found)
+
+        assert found == rows
+        assert [(c.kwargs["page"], c.kwargs["size"]) for c in connector.data_source.list_attachments.await_args_list] == [
+            (0, PAGE_SIZE), (1, PAGE_SIZE), (2, PAGE_SIZE),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_attachments_that_never_end_are_reported_and_the_rest_is_synced(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        endless = [{"id": i, "fileName": f"f{i}.pdf", "lastModified": 1000} for i in range(1, WIDE_ATTACHMENT_WINDOW + 1)]
+        spaces = self.two_spaces(connector)
+        connector.data_source.list_attachments = self.asked_at_most(
+            6, lambda page_id, page, size: endless[:size] if page_id == 1 else []
+        )
+
+        await connector._sync_pages(spaces)
+
+        assert {"page:1", "page:2", "page:3"} <= set(written_pages(processor))
+        assert connector._failures == [
+            "Drupal Wiki lists the same 2000 attachments of page 1 again and again, so the rest of them could not be read"
+        ]
+        # Read again next time, and nothing is removed on the word of that list.
+        assert [key for key, _ in page_checkpoint_writes(connector)] == ["WEBPAGE/space_pages/13"]
+        processor.delete_record_by_external_id.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_page_whose_attachments_time_out_is_still_written(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        spaces = self.two_spaces(connector)
+        connector.data_source.list_attachments = AsyncMock(side_effect=lambda page_id, **_: (
+            (_ for _ in ()).throw(httpx.ReadTimeout("")) if page_id == 1 else response([])
+        ))
+
+        await connector._sync_pages(spaces)
+
+        assert set(written_pages(processor)) == {"page:1", "page:2", "page:3"}
+        assert connector._failures == ["Drupal Wiki did not answer reading the attachments of page 1: ReadTimeout"]
+        assert [key for key, _ in page_checkpoint_writes(connector)] == ["WEBPAGE/space_pages/13"]
+        # One list that could be read since then: the wiki is not taken for one that gives none.
+        assert connector._no_attachments_since is None
+
+    # What the repeated answer says its number is: the first window's, the one asked for, or nothing
+    NUMBERS = [lambda _: {"number": 0}, lambda page: {"number": page}, lambda _: {}]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("number", NUMBERS)
+    async def test_a_space_that_repeats_its_pages_does_not_stop_the_next(
+        self, connector: DrupalWikiConnector, processor: MagicMock, number: Callable[[int], dict]
+    ) -> None:
+        spaces = self.two_spaces(connector)
+        connector.data_source.list_pages = self.asked_at_most(3, lambda space_id, page, size: (
+            {**spring_page([page_payload(1), page_payload(2)], last=False), **number(page)} if space_id == 12
+            else spring_page([page_payload(3, space_id=13)])
+        ))
+
+        await connector._sync_pages(spaces)
+
+        assert set(written_pages(processor)) == {"page:1", "page:2", "page:3"}
+        assert connector._failures == [
+            "Drupal Wiki answered the pages of space 12 with the same rows again instead of the next ones, so the rest of it "
+            "could not be read"
+        ]
+        assert [key for key, _ in page_checkpoint_writes(connector)] == ["WEBPAGE/space_pages/13"]
+
+    @pytest.mark.asyncio
+    async def test_windows_with_new_rows_are_read_to_the_last(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        self.two_spaces(connector)
+        connector.data_source.list_pages = self.asked_at_most(3, lambda space_id, page, size: {
+            **spring_page([page_payload(page + 1)], last=page == 2), "number": 0,
+        })
+
+        await connector._sync_pages({12: {"id": 12, "name": "Team"}})
+
+        assert set(written_pages(processor)) == {"page:1", "page:2", "page:3"}
+        assert connector._failures == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("number", NUMBERS)
+    @pytest.mark.parametrize(("listing", "sync", "row", "what"), [
+        ("list_users", lambda c: c._sync_users(), {"id": 1, "email": "a@x.io", "status": "ENABLED"}, "list of people"),
+        ("list_groups", lambda c: c._sync_groups({}), {"id": None}, "list of groups"),
+    ])
+    async def test_a_directory_that_repeats_itself_fails(
+        self, connector: DrupalWikiConnector, listing: str, sync: Callable[[DrupalWikiConnector], Awaitable[object]],
+        row: dict, what: str, number: Callable[[int], dict],
+    ) -> None:
+        setattr(connector.data_source, listing, self.asked_at_most(
+            2, lambda page, **_: {**spring_page([row], last=False), **number(page)}
+        ))
+
+        with pytest.raises(DrupalWikiSyncError, match=f"the {what} with the same rows again"):
+            await sync(connector)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("number", NUMBERS)
+    async def test_a_list_of_spaces_that_repeats_itself_keeps_the_spaces_it_read(
+        self, connector: DrupalWikiConnector, number: Callable[[int], dict]
+    ) -> None:
+        space = {"id": 12, "type": "BASIC", "accessStatus": "AUTHENTICATED"}
+        connector.data_source.list_spaces = self.asked_at_most(
+            2, lambda page, **_: {**spring_page([space], last=False), **number(page)}
+        )
+
+        assert set(await connector._sync_spaces()) == {12}
+        assert len(connector._failures) == 1 and "with the same rows again" in connector._failures[0]
+        assert not connector.full_sync_coverage().complete
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stored_before", [False, True])
+    async def test_whatever_holds_up_one_page_the_next_page_and_space_are_reached(
+        self, connector: DrupalWikiConnector, processor: MagicMock, caplog: pytest.LogCaptureFixture, stored_before: bool
+    ) -> None:
+        spaces = self.two_spaces(connector)
+        if stored_before:
+            processor.get_records_in_record_group = AsyncMock(
+                side_effect=lambda _c, space, *_a, **_k: [stored_record(1)] if space == "12" else []
+            )
+        connector.data_source.list_attachments = self.silent_for(1, lambda *_a, **_k: response([]))
+
+        with patch(self.LIMITS + "PAGE_TIME_LIMIT_S", 0.05):
+            await asyncio.wait_for(connector._sync_pages(spaces), timeout=10)
+
+        assert set(written_pages(processor)) == {"page:2", "page:3"}
+        assert connector._failures == [
+            "Could not read the Drupal Wiki page 'Page 1' (TimeoutError: not done after 0 s). It will be tried again on the "
+            "next sync."
+        ]
+        assert [key for key, _ in page_checkpoint_writes(connector)] == ["WEBPAGE/space_pages/13"]
+        # Asked about once, not again by the checks after the spaces, and first thing next time.
+        assert [c.kwargs["page_id"] for c in connector.data_source.list_attachments.await_args_list].count(1) == 1
+        assert self.owed(connector) == [1]
+        # Nobody stopped this sync.
+        assert "Cancelled" not in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_a_page_held_up_in_the_attachment_recheck_does_not_stop_the_ones_after_it(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        wiki = QuietWiki(connector, processor, {1: [88], 2: [89]})
+        listed = connector.data_source.list_attachments.side_effect
+        connector.data_source.list_attachments = self.silent_for(1, listed)
+        wiki.pages[2] = []
+
+        with patch(self.LIMITS + "PAGE_TIME_LIMIT_S", 0.05):
+            await asyncio.wait_for(connector._sync_pages({12: {"id": 12}}), timeout=10)
+
+        assert wiki.attachments() == {"attachment:88"}
+        assert connector._watch.item == "page 2" and connector._watch.done >= 4  # two pages listed, two rechecked
+
+    @pytest.mark.asyncio
+    async def test_a_page_held_up_while_it_is_looked_up_does_not_stop_the_ones_after_it(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        wiki = QuietWiki(connector, processor, {1: [], 2: [], 3: []})
+        del wiki.pages[1], wiki.pages[2]  # no longer listed
+        connector.data_source.get_page = self.silent_for(1, lambda *_a, **_k: response(status=404))
+
+        with patch(self.LIMITS + "PAGE_TIME_LIMIT_S", 0.05):
+            await asyncio.wait_for(connector._sync_pages({12: {"id": 12}}), timeout=10)
+
+        assert set(wiki.store) == {"page:1", "page:3"}
+        assert connector._failures == [
+            "Could not check whether the Drupal Wiki page 1 still exists, so it stays until the next sync: TimeoutError: "
+            "not done after 0 s"
+        ]
+
+    @pytest.mark.asyncio
+    async def test_checks_there_is_no_time_for_are_made_by_the_next_runs(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        wiki = QuietWiki(connector, processor, {1: [], 2: [], 3: [], 7: [], 8: [], 9: []})
+        for page_id in (7, 8, 9):
+            del wiki.pages[page_id]  # no longer listed
+        # Kept by the lookup and by the second miss alike, so every run has the same three to look up.
+        connector.data_source.get_page = AsyncMock(return_value=response(status=500))
+        rechecked, looked_up = [], []
+
+        with patch(self.LIMITS + "CHECKS_TIME_LIMIT_S", -1):
+            for _ in range(3):
+                connector.data_source.list_attachments.reset_mock()
+                connector.data_source.get_page.reset_mock()
+                wiki.checkpoints["removals/space/all"] = {
+                    **wiki.checkpoints.get("removals/space/all", {}), "missing": [],
+                }
+                await connector._sync_pages({12: {"id": 12}})
+                rechecked += [c.kwargs["page_id"] for c in connector.data_source.list_attachments.await_args_list]
+                looked_up += [c.args[0] for c in connector.data_source.get_page.await_args_list]
+                # Two of the three are still to be looked up, so a full sync must not unlink them.
+                assert not connector.full_sync_coverage().complete
+
+        assert (rechecked, looked_up) == ([1, 2, 3], [7, 8, 9])
+
+    @pytest.mark.asyncio
+    async def test_a_wiki_that_gives_no_attachments_at_all_does_not_cost_every_page_its_tries(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        spaces = self.two_spaces(connector)
+        connector.data_source.list_attachments = AsyncMock(return_value=response(status=500))
+
+        with patch(self.LIMITS + "ATTACHMENTS_PATIENCE_S", -1):
+            await connector._sync_pages(spaces)
+
+        connector.data_source.list_attachments.assert_awaited_once()
+        assert set(written_pages(processor)) == {"page:1", "page:2", "page:3"}
+        assert len(connector._failures) == 2
+        assert connector._failures[1] == (
+            "Drupal Wiki has not given one list of attachments for 0 min, so this sync reads the other pages without "
+            "asking for theirs. The next sync asks for them again"
+        )
+        # Nothing stands as finished: not the page that failed, and not the space read after it without a failure of its own.
+        assert self.owed(connector) == [1, 2, 3]
+        assert page_checkpoint_writes(connector) == []
+        assert not connector.full_sync_coverage().complete
+
+    @pytest.mark.asyncio
+    async def test_a_wiki_given_up_on_is_not_asked_by_the_recheck_either(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        wiki = QuietWiki(connector, processor, {1: [88], 2: [89]})
+        connector.data_source.list_pages = AsyncMock(return_value=response(spring_page([
+            page_payload(1, last_modified=9000), page_payload(2),  # one page to write, one to recheck
+        ])))
+        connector.data_source.list_attachments = AsyncMock(return_value=response(status=500))
+
+        with patch(self.LIMITS + "ATTACHMENTS_PATIENCE_S", -1):
+            await connector._sync_pages({12: {"id": 12}})
+
+        assert [c.kwargs["page_id"] for c in connector.data_source.list_attachments.await_args_list] == [1]
+        assert wiki.attachments() == {"attachment:88", "attachment:89"}
+
+    @pytest.mark.asyncio
+    async def test_the_next_run_asks_for_the_attachments_again(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        wiki_with_spaces(connector, {"id": 12, "name": "Team", "type": "BASIC", "accessStatus": "AUTHENTICATED"})
+        connector.data_source.list_attachments = AsyncMock(return_value=response(status=500))
+        with patch(self.LIMITS + "ATTACHMENTS_PATIENCE_S", -1):
+            await run_that_reads_only_part(connector)
+        connector.data_source.list_attachments = AsyncMock(return_value=response(self.ATTACHMENTS[:1]))
+
+        await run_with_no_filters(connector)
+
+        assert "attachment:1" in written_pages(processor)
+        assert self.owed(connector) == []
+
+    @pytest.mark.asyncio
+    async def test_the_spaces_nothing_is_stored_of_are_read_first(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        processor.get_records_in_record_group = AsyncMock(
+            side_effect=lambda _c, space, *_a, **_k: [stored_record(1, space_id=int(space))] if space in {"12", "13"} else []
+        )
+        spaces = {i: {"id": i} for i in (12, 13, 14, 15)}
+
+        with patch(self.LIMITS + "random.sample", SHUFFLED):
+            orders = [await connector._reading_order(spaces) for _ in range(100)]
+
+        assert all(set(order[:2]) == {14, 15} and set(order[2:]) == {12, 13} for order in orders)
+        # In the same order every time, one space that ends each run would keep the ones after it out for good.
+        assert {order[0] for order in orders} == {14, 15} and {order[2] for order in orders} == {12, 13}
+
+    @pytest.mark.asyncio
+    async def test_a_store_that_does_not_answer_while_the_order_is_made_keeps_no_space_out(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        spaces = self.two_spaces(connector)
+        reads = iter([RuntimeError("store hiccup")])
+
+        async def stored(*_a: object, **_k: object) -> list:
+            if error := next(reads, None):
+                raise error
+            return []
+
+        processor.get_records_in_record_group = AsyncMock(side_effect=stored)
+
+        await connector._sync_pages(spaces)
+
+        assert set(written_pages(processor)) == {"page:1", "page:2", "page:3"}
+        assert connector._failures == []
+
+    @pytest.mark.asyncio
+    async def test_another_order_does_not_tell_the_admin_the_same_again(
+        self, connector: DrupalWikiConnector
+    ) -> None:
+        wiki_with_spaces(connector, *(
+            {"id": i, "name": f"S{i}", "type": "BASIC", "accessStatus": "AUTHENTICATED"} for i in range(3, 15)
+        ))
+        connector.graphql.get_space_tree = AsyncMock(side_effect=refused("SpaceContentStructure"))
+
+        await run_with_no_filters(connector)
+        with patch(self.LIMITS + "random.sample", lambda spaces, _: list(reversed(spaces))):
+            await run_with_no_filters(connector)
+
+        connector.notify.assert_awaited_once()
+
+
+def wiki_listing(connector: DrupalWikiConnector, *spaces: dict) -> None:
+    """A wiki whose people and groups are read and whose spaces are these; no attachments."""
+    connector.data_source.list_users = AsyncMock(return_value=response(spring_page([])))
+    connector.data_source.list_groups = AsyncMock(return_value=response(spring_page([])))
+    connector.data_source.list_spaces = AsyncMock(return_value=response(spring_page(list(spaces))))
+    connector.data_source.list_attachments = AsyncMock(return_value=response([]))
+    connector.notify = AsyncMock()
+
+
+class TestTheLogSaysWhy:
+    """What the log has to answer: which spaces and pages are not synced and why, where a sync is, what it waits for, and
+    where and why it ended."""
+
+    OPEN = {"type": "BASIC", "accessStatus": "AUTHENTICATED"}
+
+    @staticmethod
+    def lines(caplog: pytest.LogCaptureFixture, level: int = logging.INFO) -> list[str]:
+        return [r.getMessage() for r in caplog.records if r.levelno >= level]
+
+    @staticmethod
+    async def run_with_spaces_filter(connector: DrupalWikiConnector, *space_ids: str) -> None:
+        filters = FilterCollection(filters=[
+            Filter(key="space_ids", value=list(space_ids), type=FilterType.MULTISELECT, operator=MultiselectOperator.IN),
+            Filter(key="file_extensions", value=[], type=FilterType.MULTISELECT, operator=MultiselectOperator.IN),
+        ])
+        with patch("app.connectors.sources.drupal_wiki.connector.load_connector_filters",
+                   AsyncMock(return_value=(filters, FilterCollection()))):
+            await connector.run_sync()
+
+    @pytest.mark.asyncio
+    async def test_a_whole_run_can_be_followed(
+        self, connector: DrupalWikiConnector, processor: MagicMock, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.INFO)
+        wiki_listing(connector, {"id": 13, "name": "Next", **self.OPEN}, {"id": 12, "name": "Team", **self.OPEN},
+                     {"id": 14, "name": "Notes", **self.OPEN})
+        connector.data_source.list_pages = AsyncMock(side_effect=lambda space_id, **_: response(spring_page(
+            [page_payload(1), page_payload(2, space_id=13), page_payload(7, space_id=14), page_payload(8, space_id=99)]
+            if space_id == 12 else [page_payload(2, space_id=13)]
+        )))
+        processor.get_records_in_record_group = AsyncMock(
+            side_effect=lambda _c, space, *_a, **_k: [stored_record(2, space_id=13)] if space == "13" else []
+        )
+
+        await self.run_with_spaces_filter(connector, "12", "13", "77")
+
+        lines = self.lines(caplog)
+        for line in (
+            "Drupal Wiki sync starts. Its filters: space_ids in ['12', '13', '77']",
+            "Drupal Wiki lists 3 space(s) to this token. Left out by the Spaces filter: 14 'Notes'. Never synced, because they are "
+            "no content spaces: none",
+            "Drupal Wiki does not list 1 space(s) of the Spaces filter to this token, so they are not synced: 77. What to do: "
+            "Make the token's user a member of these spaces, or take them out of the Spaces filter",
+            "Drupal Wiki: 1 of the 2 space(s) have nothing stored yet (new, empty or never finished). They are read first",
+            "Reading the Drupal Wiki space 12 'Team' (1 of 2)",
+            "Synced 1 changed page(s) in the Drupal Wiki space 12 'Team' in 0 s. Of the others it lists, 0 are unchanged, "
+            "0 could not be read and 3 live in other spaces",
+            "Drupal Wiki: 2 page(s) shown in synced spaces live in spaces that are not synced, so PipesHub does not have "
+            "them. Page ids: 7, 8. The spaces they live in: 14 'Notes' left out by the Spaces filter, 99 not open to the "
+            "token's user. What to do: Nothing, unless these pages belong in PipesHub. Then sync those spaces too, and let the "
+            "token's user read them",
+            # People, groups, spaces, two page trees, two lists of pages and the attachments of two pages
+            "Drupal Wiki sync finished after 0 s, with a problem named next: 2 record(s) saved, 9 answer(s) from the wiki",
+        ):
+            assert line in lines, line
+        # Not a failure, but a reason why something is missing, so the last lines give it again.
+        assert "at 18:00:00: Drupal Wiki does not list 1 space(s) of the Spaces filter" in lines[-1]
+        assert "ended early" not in caplog.text
+        assert connector._watch._timer is None
+
+    @pytest.mark.asyncio
+    async def test_pages_of_a_space_left_out_on_purpose_are_no_warning(
+        self, connector: DrupalWikiConnector, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.INFO)
+        wiki_listing(connector, {"id": 12, "name": "Team", **self.OPEN}, {"id": 14, "name": "Notes", **self.OPEN})
+        connector.data_source.list_pages = AsyncMock(return_value=response(spring_page([page_payload(7, space_id=14)])))
+
+        await self.run_with_spaces_filter(connector, "12")
+
+        assert [r.levelno for r in caplog.records if "live in spaces that are not synced" in r.getMessage()] == [logging.INFO]
+
+    @pytest.mark.asyncio
+    async def test_a_cut_off_list_of_spaces_is_not_taken_for_the_whole_of_it(
+        self, connector: DrupalWikiConnector, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.INFO)
+        wiki_listing(connector)
+        connector.data_source.list_spaces = AsyncMock(
+            return_value=response(spring_page([{"id": 12, "name": "Team", **self.OPEN}], last=False))
+        )
+        connector.data_source.list_pages = AsyncMock(return_value=response(spring_page([page_payload(7, space_id=14)])))
+
+        connector.graphql.get_space_tree = AsyncMock(side_effect=refused("SpaceContentStructure"))
+
+        await run_that_reads_only_part(connector)
+
+        assert ("Drupal Wiki lists 1 space(s) to this token, and maybe more: the list could not be read in full. Left out by "
+                "the Spaces filter: none. Never synced, because they are no content spaces: none") in self.lines(caplog)
+        # The page tree a wiki refuses for good is a problem to tell of, but it leaves no page out.
+        assert "finished after 0 s, but could not read everything" in caplog.text
+        assert self.lines(caplog)[-1].startswith("Drupal Wiki sync, limit of this wiki: Could not read the page structure of 'Team'")
+        assert "live in spaces that are not synced" not in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_a_space_that_is_never_synced_is_logged_by_its_type_instead_of_its_name(
+        self, connector: DrupalWikiConnector, processor: MagicMock, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # The name of a personal one can be its owner's, and no person's name goes into the log.
+        caplog.set_level(logging.INFO)
+        wiki_listing(connector, {"id": 12, "name": "Team", **self.OPEN}, {"id": 13, "name": "Jane Doe", "type": "DESKTOP"},
+                     {"id": 14, "name": "Bin", "type": "TRASH"})
+        connector.data_source.list_pages = AsyncMock(return_value=response(spring_page([page_payload(7, space_id=14)])))
+        processor.get_nodes_by_filters = AsyncMock(return_value=[{"externalGroupId": "13"}])
+
+        await run_with_no_filters(connector)
+
+        lines = self.lines(caplog)
+        assert ("Drupal Wiki lists 3 space(s) to this token. Left out by the Spaces filter: none. Never synced, because they are no "
+                "content spaces: 13 (desktop), 14 (trash)") in lines
+        assert "Removing the Drupal Wiki space 13 (desktop) with its pages from PipesHub: only content spaces are synced" in lines
+        assert "The spaces they live in: 14 (trash) never synced. What to do: " in caplog.text
+        assert "Jane Doe" not in caplog.text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("cause", "why"), [
+        ("requested", "somebody pressed Stop, switched the connector off or deleted it"),
+        ("shutdown", "the service was shutting down"),
+        ("something else", "PipesHub ended it from outside the connector, the wiki is not the reason. The sync_run.end line after "),
+        ("no coordinator", "PipesHub ended it from outside the connector, the wiki is not the reason. The sync_run.end line after "),
+    ])
+    async def test_a_stopped_sync_says_where_it_was_and_who_stopped_it(
+        self, connector: DrupalWikiConnector, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, cause: str,
+        why: str,
+    ) -> None:
+        coordinator = LocalSyncCoordinator(logging.getLogger("test.drupal_wiki")) if cause != "no coordinator" else None
+        monkeypatch.setattr("app.connectors.sources.drupal_wiki.progress.get_coordinator", lambda: coordinator)
+        if coordinator is not None:
+            await coordinator.begin(connector.connector_id)
+        wiki_listing(connector, {"id": 12, "name": "Team", **self.OPEN}, {"id": 13, "name": "Next", **self.OPEN})
+        connector.data_source.list_pages = AsyncMock(return_value=response(spring_page([page_payload(1)])))
+        reached = asyncio.Event()
+
+        async def attachments(**_: object) -> MagicMock:
+            reached.set()
+            await asyncio.Event().wait()
+
+        connector.data_source.list_attachments = AsyncMock(side_effect=attachments)
+        run = asyncio.create_task(run_with_no_filters(connector))
+        await asyncio.wait_for(reached.wait(), timeout=10)
+        if cause == "requested":
+            await coordinator.request_stop(connector.connector_id)
+        elif cause == "shutdown":
+            await coordinator.cancel_all()
+        run.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run
+
+        [line] = [line for line in self.lines(caplog, logging.WARNING) if "ended early" in line]
+        assert line.startswith(
+            "Drupal Wiki sync ended early, after 0 s, in the pages of the space 12 'Team' (1 of 2) (last begun: page 1). "
+            f"The next sync goes on from there. Why: {why}"
+        )
+        assert ("reason=lease_lost" in line and "What to do: Check PipesHub's Redis" in line) is why.startswith("PipesHub ended it")
+        assert connector._watch._timer is None
+
+    @pytest.mark.asyncio
+    async def test_a_rejected_token_says_where_and_what_the_wiki_said(
+        self, connector: DrupalWikiConnector, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        wiki_listing(connector)
+        connector.data_source.list_groups = AsyncMock(return_value=response(status=403))
+        connector.data_source.list_spaces = AsyncMock(return_value=response(status=403))
+
+        with pytest.raises(DrupalWikiAuthError):
+            await run_with_no_filters(connector)
+
+        [line] = [line for line in self.lines(caplog, logging.WARNING) if "ended early" in line]
+        assert line.startswith("Drupal Wiki sync ended early, after 0 s, in groups. The next sync goes on from there. "
+                               "Why: DrupalWikiAuthError: Drupal Wiki rejected the personal access token while reading the list "
+                               "of groups")
+        assert "What to do: Create a new token in Drupal Wiki (User settings > API-Token) and save it in the connector" in line
+
+    @pytest.mark.asyncio
+    async def test_a_space_that_lists_fewer_pages_than_the_wiki_counts_is_named(
+        self, connector: DrupalWikiConnector, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        connector.data_source.list_attachments = AsyncMock(return_value=response([]))
+        for total, warned in ((2, True), (1, False), (None, False)):
+            caplog.clear()
+            connector.data_source.list_pages = AsyncMock(
+                return_value=response({**spring_page([page_payload(1)]), "totalElements": total})
+            )
+            await connector._sync_pages({12: {"id": 12, "name": "Team"}})
+            assert any(line.startswith("Drupal Wiki counts 2 page(s) in the space 12 but lists only 1, so up to 1 may be missing "
+                                       "in PipesHub") for line in self.lines(caplog)) is warned
+
+    @pytest.mark.asyncio
+    async def test_an_attachment_list_that_repeats_itself_is_named(
+        self, connector: DrupalWikiConnector, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        wiki = TestNothingKeepsTheSyncForEver
+        connector.data_source.list_attachments = wiki.asked_at_most(3, lambda page_id, page, size: wiki.ATTACHMENTS[:size])
+
+        await connector._list_page_attachments(733, [])
+
+        assert self.lines(caplog, logging.WARNING) == [
+            "Drupal Wiki sends the same attachments of page 733 whichever part of the list is asked for, so PipesHub asked for "
+            "all of them at once and got 130. None is missing"
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_404_and_a_graphql_reply_are_answers_too(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        # Not counted, the log called a wiki silent that had just answered.
+        connector.data_source.get_page = AsyncMock(return_value=response(status=404))
+        connector.data_source.get_user = AsyncMock(return_value=response(status=404))
+        watch = connector._watch
+
+        assert await connector._current_page(5) is None
+        assert (watch.answers, watch.answer) == (1, "reading page 5")
+        assert not await connector._still_enabled(MagicMock(source_user_id="6", email="a@x.io"))
+        assert (watch.answers, watch.answer) == (2, "reading user 6")
+        await connector._remove_unlisted_attachments({"attachment:7": "internal-att-7"}, PageListing())
+        assert (watch.answers, watch.answer) == (3, "looking up attachment 7")
+        await connector._fetch_space_tree(12, "Team")
+        assert (watch.answers, watch.answer) == (4, "a GraphQL query")
+        connector.graphql.get_space_tree = AsyncMock(side_effect=refused("SpaceContentStructure"))
+        await connector._fetch_space_tree(12, "Team")
+        assert watch.answers == 5
+
+    @pytest.mark.asyncio
+    async def test_the_log_can_say_which_group_and_which_space_is_read(self, connector: DrupalWikiConnector) -> None:
+        connector.data_source.list_groups = AsyncMock(return_value=response(spring_page([{"id": 5}, {"id": 6}])))
+        connector.data_source.get_group = AsyncMock(return_value=response({"members": []}))
+        await connector._sync_groups({})
+        assert (connector._watch.item, connector._watch.done) == ("group 6", 2)
+
+        connector.data_source.list_spaces = AsyncMock(return_value=response(spring_page([{"id": 12, **self.OPEN}])))
+        await connector._sync_spaces()
+        assert (connector._watch.item, connector._watch.done) == ("", 3)  # and then on to the removed spaces
+
+    @pytest.mark.asyncio
+    async def test_the_checks_after_the_spaces_count_what_they_save(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        wiki = QuietWiki(connector, processor, {1: [88], 2: [], 3: []})
+        wiki.pages[1] = [88, 89]  # written again by the recheck: the page and two attachments
+        listed = connector.data_source.list_pages.side_effect
+        connector.data_source.list_pages = AsyncMock(side_effect=lambda space_id, **_: response(spring_page([
+            row for row in listed(space_id).json()["content"] if row["id"] != 3
+        ])))  # skipped by the listing, and written again by the lookup
+
+        await connector._sync_pages({12: {"id": 12}})
+
+        assert connector._watch.saved == 4
+
+
+class TestTheLogIsEnoughOnItsOwn:
+    """A log that reaches support is often only its last lines, or only its warnings. So each problem is a warning that
+    says what to do, the last lines of a run give all of them again, and nothing goes from PipesHub without a line."""
+
+    OPEN, PRIVATE = {"type": "BASIC", "accessStatus": "AUTHENTICATED"}, {"type": "BASIC", "accessStatus": "PRIVATE"}
+    lines = staticmethod(TestTheLogSaysWhy.lines)
+
+    @pytest.mark.asyncio
+    async def test_the_last_lines_give_each_kind_of_problem_with_what_to_do(
+        self, connector: DrupalWikiConnector, processor: MagicMock, caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        caplog.set_level(logging.INFO)
+        monkeypatch.setenv("APP_VERSION", "1.6.0")
+        monkeypatch.setenv("GIT_COMMIT", "744b832ca8c189c69489")
+        wiki_listing(connector, {"id": 12, "name": "Team", **self.OPEN})
+        connector.data_source.list_pages = AsyncMock(return_value=response(spring_page([page_payload(p) for p in range(1, 5)])))
+        connector.data_source.list_attachments = AsyncMock(side_effect=lambda page_id, **_: response(
+            [] if page_id == 4 else {"status": 500, "title": "Fault"}, status=200 if page_id == 4 else 500
+        ))
+        processor.get_records_by_parent = AsyncMock(side_effect=RuntimeError("failed to obtain a connection from the pool"))
+
+        await run_that_reads_only_part(connector)
+
+        start = next(line for line in self.lines(caplog) if line.startswith("Drupal Wiki sync"))
+        assert start == "Drupal Wiki sync starts (1.6.0 744b832ca8c). Its filters: none"
+        refused_one = ("Drupal Wiki failed at reading the attachments of page 1: Fault (HTTP 500). What to do: Ask the wiki's "
+                       "administrator to look into the wiki's own log at that time (the times here are those of the PipesHub "
+                       "container, usually UTC). The wiki itself failed")
+        pool = ("Could not remove from PipesHub the attachments the Drupal Wiki page 4 no longer has: RuntimeError: failed to obtain "
+                "a connection from the pool. What to do: Check PipesHub's own database: its container, memory and disk. It did not answer, the "
+                "wiki is not the reason")
+        assert self.lines(caplog, logging.WARNING)[-7:] == [
+            # The advice comes with the first of its kind: the end of the run can be hours away, or never come.
+            refused_one,
+            "Drupal Wiki failed at reading the attachments of page 2: Fault (HTTP 500)",
+            "Drupal Wiki failed at reading the attachments of page 3: Fault (HTTP 500)",
+            pool,
+            "Drupal Wiki sync (1.6.0 744b832ca8c) finished after 0 s, but could not read everything: 4 record(s) saved, 9 "
+            "answer(s) from the wiki",
+            f"Drupal Wiki sync, problem that came 3 times from 18:00:00 to 18:00:00, the first was: {refused_one}",
+            f"Drupal Wiki sync, problem at 18:00:00: {pool}",
+        ]
+
+    def test_only_so_many_kinds_come_again_and_the_rest_is_counted(
+        self, connector: DrupalWikiConnector, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        for status in range(500, 512):
+            connector._fail(f"Drupal Wiki failed at reading the pages of space 12: Fault (HTTP {status})")
+        caplog.clear()
+
+        connector._log_the_end()
+
+        assert len([line for line in self.lines(caplog) if line.startswith("Drupal Wiki sync, problem at ")]) == 10
+        assert self.lines(caplog)[-1] == "Drupal Wiki sync: 2 more kinds of problems, each on a line of its own above"
+
+    def test_what_hides_pages_from_people_is_more_than_a_limit(
+        self, connector: DrupalWikiConnector, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        for problem in (MEMBERS_REFUSED, TREE_UNREADABLE):
+            connector._report_space_problem(problem, "'HR'", "QUERY_NOT_ALLOWED")
+        caplog.clear()
+
+        connector._log_the_end()
+
+        _, members, tree = self.lines(caplog, logging.WARNING)
+        assert members.startswith("Drupal Wiki sync, lasting problem: Drupal Wiki refused to list the members of the protected spaces")
+        assert tree.startswith("Drupal Wiki sync, limit of this wiki: Could not read the page structure of 'HR'")
+
+    @pytest.mark.asyncio
+    async def test_a_run_without_a_problem_warns_of_nothing(
+        self, connector: DrupalWikiConnector, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.INFO)
+        wiki_listing(connector, {"id": 12, "name": "Team", **self.OPEN})
+        connector.data_source.list_users = AsyncMock(return_value=response(spring_page([
+            {"id": 1, "email": "a@x.io", "status": "ENABLED"},
+        ])))
+        connector.data_source.list_pages = AsyncMock(return_value=response(spring_page([page_payload(1)])))
+
+        await run_with_no_filters(connector)
+
+        assert self.lines(caplog, logging.WARNING) == []
+        assert self.lines(caplog)[-1] == "Drupal Wiki sync finished after 0 s: 1 record(s) saved, 6 answer(s) from the wiki"
+
+    @pytest.mark.asyncio
+    async def test_the_next_run_does_not_repeat_the_problems_of_this_one(
+        self, connector: DrupalWikiConnector, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # The service keeps the connector between two runs.
+        wiki_listing(connector, {"id": 12, "name": "Team", **self.OPEN})
+        connector.data_source.list_users = AsyncMock(return_value=response(spring_page([
+            {"id": 1, "email": "a@x.io", "status": "ENABLED"},
+        ])))
+        connector.data_source.list_pages = AsyncMock(return_value=response({"title": "Fault"}, status=500))
+        await run_that_reads_only_part(connector)
+        assert any("problem at" in line for line in self.lines(caplog, logging.WARNING))
+        caplog.clear()
+
+        connector.data_source.list_pages = AsyncMock(return_value=response(spring_page([page_payload(1)])))
+        await run_with_no_filters(connector)
+
+        assert self.lines(caplog, logging.WARNING) == []
+
+    @pytest.mark.asyncio
+    async def test_a_slow_wiki_is_named_as_the_reason(
+        self, connector: DrupalWikiConnector, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        for each, named in ((1.9, False), (3.3, True)):
+            caplog.clear()
+            connector._watch.start()
+            connector._watch.answers, connector._watch.answers_s = 10, 10 * each
+            connector._log_the_end()
+            connector._watch.stop()
+            assert ("Drupal Wiki took 3 s for each answer on average, so this sync took long. What to do: Check the load of the "
+                    "wiki, and the network and proxy in between" in self.lines(caplog)) is named
+
+    @pytest.mark.asyncio
+    async def test_a_page_title_never_gets_into_the_log(
+        self, connector: DrupalWikiConnector, processor: MagicMock, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # The notice to the admin names it. The log, and with it whoever it is sent to, gets the id.
+        caplog.set_level(logging.DEBUG)
+        wiki_listing(connector, {"id": 12, "name": "Team", **self.OPEN})
+        connector.data_source.list_pages = AsyncMock(return_value=response(spring_page([page_payload(1)])))
+        connector.graphql.get_space_tree = AsyncMock(side_effect=DrupalWikiGraphQLTransientError("ReadTimeout"))
+        processor.get_record_by_external_id = AsyncMock(side_effect=RuntimeError("store hiccup"))
+        connector.data_source.list_attachments = AsyncMock(return_value=response([{"id": 5, "fileName": "a.pdf"}]))
+
+        await run_that_reads_only_part(connector)
+
+        notice = connector.notify.await_args.kwargs["message"]
+        assert "'Page 1'" in notice and "Page 1" not in caplog.text
+        assert "could not read page 1 in space 12: RuntimeError: store hiccup" in caplog.text
+        # One search has to find them all.
+        assert all("Drupal Wiki" in line for line in self.lines(caplog, logging.WARNING))
+
+    @pytest.mark.asyncio
+    async def test_what_a_wiki_refuses_for_every_space_is_one_warning_and_one_summary(
+        self, connector: DrupalWikiConnector, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # Two lines for each of 35 spaces, every hour, hid the line that mattered.
+        caplog.set_level(logging.INFO)
+        wiki_with_spaces(connector, *({"id": i, "name": f"S{i}", **self.OPEN} for i in (3, 4, 5)))
+        connector.graphql.get_space_tree = AsyncMock(side_effect=refused("SpaceContentStructure"))
+
+        await run_with_no_filters(connector)
+
+        about = [r for r in caplog.records if "page structure of" in r.getMessage()]
+        assert [r.levelno for r in about if "'S4', 'S5'" not in r.getMessage()] == [logging.WARNING] + [logging.INFO] * 2
+        assert "The reason: SpaceContentStructure failed: QUERY_NOT_ALLOWED" in about[0].getMessage()
+        last = self.lines(caplog, logging.WARNING)[-1]
+        assert last.startswith("Drupal Wiki sync, limit of this wiki: Could not read the page structure of 'S3', 'S4', 'S5', so "
+                               "their pages keep")
+        assert "What to do: Nothing, no page is missing because of it" in last
+
+    @pytest.mark.asyncio
+    async def test_a_space_that_goes_says_whether_the_filter_or_the_wiki_took_it(
+        self, connector: DrupalWikiConnector, processor: MagicMock, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.INFO)
+        wiki_listing(connector, {"id": 12, "name": "Team", **self.OPEN}, {"id": 13, "name": "Next", **self.OPEN})
+        connector.data_source.list_pages = AsyncMock(return_value=response(spring_page([])))
+        processor.get_nodes_by_filters = AsyncMock(return_value=[{"externalGroupId": i} for i in ("12", "13", "14")])
+
+        await TestTheLogSaysWhy.run_with_spaces_filter(connector, "12")
+
+        assert [(r.levelno, r.getMessage()) for r in caplog.records if r.getMessage().startswith("Removing")] == [
+            (logging.INFO, "Removing the Drupal Wiki space 13 'Next' with its pages from PipesHub: the Spaces filter leaves it out"),
+            (logging.WARNING, "Removing the Drupal Wiki space 14 with its pages from PipesHub: the wiki no longer lists it to this "
+                              "token. It was deleted there, or the token's user is no longer a member. If it should stay, make "
+                              "that user a member and sync again"),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_every_page_and_attachment_that_goes_is_named(
+        self, connector: DrupalWikiConnector, processor: MagicMock, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.INFO)
+        wiki = QuietWiki(connector, processor, {1: [88, 89], 2: [], 3: []})
+        wiki.pages[1] = [88]
+        del wiki.pages[2], wiki.pages[3]
+
+        await connector._sync_pages({12: {"id": 12}})
+
+        assert [line for line in self.lines(caplog) if line.startswith("Removed")] == [
+            "Removed 2 page(s) from PipesHub that Drupal Wiki no longer has or no longer shows to this token: 2, 3",
+            "Removed 1 attachment(s) from PipesHub that Drupal Wiki no longer has or no longer shows to this token: 89",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_attachments_the_types_filter_leaves_out_are_counted(
+        self, connector: DrupalWikiConnector, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.INFO)
+        connector.sync_filters = _extension_filter(MultiselectOperator.IN, ["pdf"])
+        connector.data_source.list_pages = AsyncMock(return_value=response(spring_page([page_payload(1), page_payload(2)])))
+        connector.data_source.list_attachments = AsyncMock(side_effect=lambda page_id, **_: response(
+            [{"id": page_id * 10, "fileName": "a.pdf"}, {"id": page_id * 10 + 1, "fileName": "b.exe"}]
+        ))
+
+        await connector._sync_pages({12: {"id": 12, "name": "Team"}})
+
+        [line] = [line for line in self.lines(caplog) if line.startswith("Synced")]
+        assert line.endswith("live in other spaces. The Attachment types filter left out 2 attachment(s)")
+
+    @pytest.mark.asyncio
+    async def test_people_who_see_nothing_can_be_found(
+        self, connector: DrupalWikiConnector, processor: MagicMock, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.INFO)
+        connector.data_source.list_users = AsyncMock(return_value=response(spring_page([
+            {"id": 1, "email": "a@x.io", "status": "ENABLED"}, {"id": 2, "email": "b@x.io", "status": "DISABLED"},
+            {"id": 3, "email": "", "status": "ENABLED"},
+        ])))
+        connector.data_source.get_user = AsyncMock(return_value=response(status=404))
+        processor.get_all_app_users = AsyncMock(return_value=[MagicMock(source_user_id="7", email="gone@x.io")])
+        processor.get_all_active_users = AsyncMock(return_value=[
+            MagicMock(user_id="u-1", email="A@x.io"), MagicMock(user_id="u-2", email="b@x.io"), MagicMock(user_id="u-9", email="c@x.io"),
+        ])
+        await connector._sync_users()
+        await connector._withdraw_people_without_access()
+
+        assert self.lines(caplog) == [
+            "Synced 1 Drupal Wiki user(s). 1 more are blocked in the wiki, so they see nothing of it here either",
+            "1 Drupal Wiki user(s) have no email address (their ids in the wiki: 3). They cannot be matched to a PipesHub account, "
+            "so they will not see any wiki content until an email is added for them in Drupal Wiki.",
+            "Withdrew Drupal Wiki from 1 person(s) it no longer shows enabled under the stored address. Their ids in the wiki: 7",
+            "2 of 3 PipesHub account(s) have no enabled Drupal Wiki user with the same email address, so nothing in the wiki gives "
+            "them access here: u-2, u-9",
+        ]
+        assert "@x.io" not in caplog.text
+
+        # That line is all the accounts are read for, so not having them fails nothing.
+        processor.get_all_active_users = AsyncMock(side_effect=RuntimeError("failed to obtain a connection from the pool"))
+        await connector._withdraw_people_without_access()
+        assert self.lines(caplog, logging.WARNING)[-1].startswith(
+            "Could not compare the PipesHub accounts with the users of Drupal Wiki: RuntimeError: failed to obtain a connection "
+            "from the pool. What to do: Check PipesHub's own database"
+        )
+
+    @pytest.mark.asyncio
+    async def test_who_can_read_a_protected_space_is_counted(
+        self, connector: DrupalWikiConnector, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.INFO)
+        connector._enabled_emails = {"a@x.io"}
+        connector.graphql.get_space_members = AsyncMock(return_value={
+            "users": [{"email": "a@x.io"}, {"email": "blocked@x.io"}], "groups": [{"id": 5}],
+        })
+        connector.data_source.list_spaces = AsyncMock(return_value=response(spring_page([{"id": 12, "name": "HR", **self.PRIVATE}])))
+        connector.data_source.list_groups = AsyncMock(return_value=response(spring_page([{"id": 5}])))
+        connector.data_source.get_group = AsyncMock(return_value=response({"members": [{"id": 1}, {"id": 2}]}))
+
+        await connector._sync_groups({"1": MagicMock(is_active=True)})
+        await connector._sync_spaces()
+
+        assert ("Synced 1 Drupal Wiki group(s). 1 of their members are blocked in the wiki or have no email address, so they were "
+                "left out") in self.lines(caplog)
+        assert ("The protected Drupal Wiki space 12 'HR' can be read by 1 member(s) and 1 group(s). 1 more members are blocked in "
+                "the wiki or have no email address there, so they cannot read it here") in self.lines(caplog)
+
+    @staticmethod
+    def attachment(connector: DrupalWikiConnector, download: Callable[..., AsyncIterator[bytes]]) -> Record:
+        connector.data_source.get_attachment = AsyncMock(return_value=response({"id": 88}))
+        connector.data_source.download_attachment = download
+        record = attachment_record(88)
+        record.mime_type = "application/pdf"
+        return record
+
+    @pytest.mark.asyncio
+    async def test_a_page_that_cannot_be_opened_is_named_with_its_record(
+        self, connector: DrupalWikiConnector, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # The indexing service gets a status and logs the record id. Only here is known which page that was, and why.
+        connector.data_source.get_page = AsyncMock(side_effect=httpx.ConnectError("[Errno -2] Name or service not known"))
+
+        with pytest.raises(HTTPException):
+            await connector.stream_record(stored_record(733))
+
+        assert self.lines(caplog, logging.WARNING) == [
+            "Opening Drupal Wiki page 733 (record internal-733) failed: ConnectError: [Errno -2] Name or service not known. What to "
+            "do: Check the wiki's address in the connector, and the DNS of the PipesHub container. It does not find this name"
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_file_the_wiki_refuses_is_named(
+        self, connector: DrupalWikiConnector, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        record = self.attachment(connector, MagicMock())
+        connector.data_source.get_attachment = AsyncMock(return_value=response({"title": "Not Found"}, status=404))
+
+        with pytest.raises(HTTPException):
+            await connector.stream_record(record)
+
+        [line] = self.lines(caplog, logging.WARNING)
+        assert line.startswith("Opening Drupal Wiki attachment 88 (record internal-att-88) failed: Not Found (HTTP 404). What to do: ")
+
+    @pytest.mark.asyncio
+    async def test_a_download_that_breaks_off_is_named(
+        self, connector: DrupalWikiConnector, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        async def broken(*_a: object, **_k: object) -> AsyncIterator[bytes]:
+            yield b"half"
+            raise httpx.RemoteProtocolError("peer closed connection without sending complete message body")
+
+        answer = await connector.stream_record(self.attachment(connector, broken))
+        assert await anext(answer.body_iterator) == b"half"
+        with pytest.raises(httpx.RemoteProtocolError):
+            await anext(answer.body_iterator)
+
+        [line] = self.lines(caplog, logging.WARNING)
+        assert line.startswith("Opening Drupal Wiki attachment 88 (record internal-att-88) failed: the download broke off: "
+                               "RemoteProtocolError: peer closed connection without sending complete message body. What to do: ")
+
+    @pytest.mark.asyncio
+    async def test_a_shared_page_whose_readers_change_is_named(
+        self, connector: DrupalWikiConnector, processor: MagicMock, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.INFO)
+        listing = PageListing(home={12: {1}}, stored={12: {1: ["internal-1"]}}, stored_shared={1}, settled={12})
+        connector._space_status = {12: "PRIVATE"}
+        processor.get_record_by_external_id = AsyncMock(return_value=stored_record(1))
+
+        await connector._sync_shares(listing)
+
+        processor.on_updated_record_permissions.assert_awaited_once()
+        assert self.lines(caplog) == [
+            "Drupal Wiki: updated who can read 1 shared page(s), because their shares or the members of those spaces changed: 1"
+        ]
