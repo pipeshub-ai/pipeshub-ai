@@ -1844,10 +1844,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             has_more, next_cursor = data.get("has_more"), data.get("next_cursor")
             if not results and has_more:
                 return None
-            if not has_more or not next_cursor:
+            if not has_more:
                 return found
-            if next_cursor == cursor:
-                return None
+            if not next_cursor or next_cursor == cursor:
+                return None  # more is listed but cannot be reached: the listing is cut short
             cursor = next_cursor
 
     async def _reconcile_with_source(self) -> None:
@@ -3865,11 +3865,11 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             if should_stop:
                 break
 
-            if not has_more or not next_cursor:
+            if not has_more:
                 break
-            if next_cursor == cursor:
+            if not next_cursor or next_cursor == cursor:
                 self.logger.warning(
-                    "Notion %s search cursor did not advance (cursor=%s); holding the checkpoint",
+                    "Notion %s search said more follows but gave no new cursor (cursor=%s); holding the checkpoint",
                     object_type,
                     cursor,
                 )
@@ -6034,10 +6034,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 self._bot_user_ids.update(
                     u["id"] for u in data.get("results") or [] if u.get("type") == "bot" and u.get("id"))
                 next_cursor = data.get("next_cursor")
-                if not data.get("has_more") or not next_cursor:
+                if not data.get("has_more"):
                     self._bot_ids_complete = True
                     return
-                if next_cursor == cursor:
+                if not next_cursor or next_cursor == cursor:
                     return
                 cursor = next_cursor
         except Exception as e:

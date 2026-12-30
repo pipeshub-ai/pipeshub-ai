@@ -334,6 +334,7 @@ def test_a_new_run_forgets_the_last_runs_checkpoint_walk_and_reasons() -> None:
 
 @pytest.mark.parametrize("response", [
     _search([], has_more=True, next_cursor="c1"),
+    _search([_page("a")], has_more=True, next_cursor=None),
     _search([_page("a")], request_status={"type": "incomplete", "incomplete_reason": "query_result_limit_reached"}),
 ])
 @pytest.mark.asyncio
@@ -344,7 +345,24 @@ async def test_incomplete_walk_does_not_move_the_checkpoint(response) -> None:
     conn.pages_sync_point.read_sync_point = AsyncMock(return_value={"last_sync_time": OLD})
     await conn._sync_objects_by_type("page")
     conn.pages_sync_point.update_sync_point.assert_not_awaited()
-    assert conn.full_sync_coverage().complete is False
+    coverage = conn.full_sync_coverage()
+    # A walk from a checkpoint that was cut short is a read failure, not just a partial walk by design.
+    assert (coverage.complete, coverage.read_failed) == (False, True)
+    assert conn._incomplete_reasons == {"Notion's list of changed pages stopped before the end.": 1}
+
+
+@pytest.mark.parametrize(("has_more", "next_cursor", "listed"), [
+    (False, None, {"a"}),  # the end of the list
+    (True, None, None),  # more follows but cannot be reached: cut short
+    (True, "c0", None),  # the cursor did not advance
+])
+@pytest.mark.asyncio
+async def test_the_visible_listing_is_whole_only_when_it_reaches_the_end(has_more, next_cursor, listed) -> None:
+    ds = MagicMock()
+    ds.search = AsyncMock(side_effect=[_search([_page("z")], has_more=True, next_cursor="c0"),
+                                       _search([_page("a")], has_more=has_more, next_cursor=next_cursor)])
+    found = await _connector_with(ds)._list_visible_objects("page")
+    assert (None if found is None else set(found) - {"z"}) == listed
 
 
 @pytest.mark.asyncio
@@ -755,6 +773,7 @@ async def test_a_page_that_says_more_without_a_cursor_leaves_the_creator_unknown
     await conn._sync_users()
 
     assert conn._user_listing.presence(CREATOR) is Presence.UNKNOWN
+    assert conn._bot_ids_complete is False
 
 
 @pytest.mark.asyncio
