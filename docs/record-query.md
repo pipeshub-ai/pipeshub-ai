@@ -217,7 +217,9 @@ list of them: assignee `ASSIGNED_TO`; reporter `REPORTED_BY`; creator
 editor `LAST_MODIFIED_BY`; shared_with `SHARED_WITH`; recipient
 `ADDRESSED_TO`; lead `LEAD_BY`; mentioned `MENTIONED_IN`; involved
 `INVOLVED_IN` (also asked as participant); commenter `COMMENTED_BY` (also
-asked as commented; see "Commenters" below). No role means any of them. A
+asked as commented; see "Commenters" below). A chat record (record type `MESSAGE`, a
+Slack run of messages) names every writer in it as author, so author holds one person
+everywhere but there (`record_people.holds_one_person`). No role means any of them. A
 question that means either of two roles ("who wrote it": creator or author)
 says so with `any_of`. `find_records_by_person` takes the same roles, in the
 same order. `MENTIONED_IN` and

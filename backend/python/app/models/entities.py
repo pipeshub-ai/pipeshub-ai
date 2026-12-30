@@ -1434,6 +1434,9 @@ class MessageRecord(Record):
     # Source user IDs of all users who authored messages in a burst/single record
     # Used by the processor to create INVOLVED_IN entity relations
     involved_user_source_ids: list[str] = Field(default_factory=list)
+    # Who wrote the messages the record holds (a burst holds several writers), linked as AUTHORED_BY. None when
+    # this save did not read them, so the stored author edges stay. Not stored on the record.
+    authors: list[SourcePerson] | None = None
 
     def to_llm_context(self, frontend_url: str | None = None, *, include_full_semantic: bool = True) -> str:
         """Returns formatted message-specific metadata for LLM context"""

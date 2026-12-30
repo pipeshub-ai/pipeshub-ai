@@ -46,10 +46,10 @@ from app.modules.retrieval.record_fields import (
     ROLE_EDGES,
     ROLE_OF_EDGE,
     ROW_SECTIONS,
-    SINGLE_PERSON_ROLES,
     FieldKind,
     RecordField,
     Store,
+    holds_one_person_in_role,
 )
 from app.modules.retrieval.record_fields import field as field_spec
 from app.modules.retrieval.record_query import attributes as attr
@@ -326,7 +326,7 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
         if cond.asks_missing:
             return _role_held(row, edges, str(cond.person.role), missing=bool(cond.person.missing))
         return _person(row, edges, set(cond.person.ids or ()), recall=recall,
-                       one_person_role=cond.person.role in SINGLE_PERSON_ROLES)
+                       one_person_role=holds_one_person_in_role(cond.person.role, row.get("recordType")))
     if isinstance(cond, MentionCondition):
         if cond.record_ids is not None and row.get("_key") in cond.record_ids:
             return Verdict(True)

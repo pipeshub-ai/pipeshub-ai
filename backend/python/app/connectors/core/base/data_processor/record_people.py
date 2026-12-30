@@ -37,9 +37,11 @@ from app.models.entities import (
     CommentRecord,
     DealRecord,
     MailRecord,
+    MessageRecord,
     Person,
     ProjectRecord,
     PullRequestRecord,
+    RecordType,
     TicketRecord,
 )
 from app.schema.node_validator import SchemaValidationError
@@ -67,6 +69,17 @@ SINGLE_PERSON_EDGES: frozenset[EntityRelations] = frozenset({
     EntityRelations.REPORTED_BY, EntityRelations.CREATED_BY, EntityRelations.AUTHORED_BY,
     EntityRelations.LAST_MODIFIED_BY, EntityRelations.LEAD_BY,
 })
+# Record types that hold several writers' content: a chat record is a run of messages, each with its own writer, so
+# every writer is an author of it.
+MULTI_AUTHOR_RECORD_TYPES: frozenset[str] = frozenset({RecordType.MESSAGE.value})
+
+
+def holds_one_person(edge_type: EntityRelations, record_type: object) -> bool:
+    """Whether a record of ``record_type`` names at most one person in ``edge_type``."""
+    if edge_type is EntityRelations.AUTHORED_BY and getattr(record_type, "value", record_type) in MULTI_AUTHOR_RECORD_TYPES:
+        return False
+    return edge_type in SINGLE_PERSON_EDGES
+
 
 # Edge types added with this module. During a rolling deploy an older pod can
 # restore an ArangoDB schema whose edge-type enum lacks them; these edges are
@@ -198,6 +211,17 @@ def _mail_links(mail: MailRecord) -> list[PersonLink]:
                    display_name=parseaddr(mail.from_email or "")[0] or None),
         *(PersonLink(EntityRelations.ADDRESSED_TO, email=a, source_timestamp=sent)
           for a in _addresses([*(mail.to_emails or []), *(mail.cc_emails or [])])),
+    ]
+
+
+@_links_for(MessageRecord)
+def _message_links(message: MessageRecord) -> list[PersonLink]:
+    return [
+        PersonLink(EntityRelations.AUTHORED_BY, email=person.email, source_id=person.source_id,
+                   source_timestamp=message.source_created_at, display_name=person.display_name,
+                   is_account_id=person.is_account_id)
+        for person in message.authors or []
+        if person.identifiable
     ]
 
 
@@ -412,6 +436,11 @@ class _PersonResolver:
         return self._must_propagate(exc) or is_programming_error(exc) or self._store.is_transient_error(exc) is True
 
 
+def _authors_unread(record: Record) -> bool:
+    """A chat record saved without reading who wrote it (``MessageRecord.authors`` None): its author edges stay."""
+    return isinstance(record, MessageRecord) and record.authors is None and record.authored_by is None
+
+
 def _rejects_edge_type(exc: Exception) -> bool:
     """The store refused the edges by schema, as an older pod's edge-type enum does during a rolling deploy."""
     return isinstance(exc, SchemaValidationError) or getattr(exc, "error_num", None) == _ARANGO_SCHEMA_VIOLATION or "schema" in str(exc).lower()
@@ -458,6 +487,7 @@ async def link_record_people(
     keep = list(dict.fromkeys([
         *record.people_unknown, *([EntityRelations.SHARED_WITH.value] if record.shared_with is None else []),
         *([EntityRelations.COMMENTED_BY.value] if commenters is None else []),
+        *([EntityRelations.AUTHORED_BY.value] if _authors_unread(record) else []),
     ]))
     links = [link for link in person_links(record) if link.edge_type.value not in keep]
     if not links and not may_have_edges and not isinstance(record, LINKED_RECORD_TYPES) and commenters is None:
@@ -487,7 +517,7 @@ async def link_record_people(
             commenter_targets[resolver.identity(link)] = target
         if target is None or (*target, link.edge_type.value) in seen:
             continue
-        if link.edge_type in SINGLE_PERSON_EDGES:
+        if holds_one_person(link.edge_type, record.record_type):
             if link.edge_type in held:
                 second_in_one_person_role += 1
                 continue
