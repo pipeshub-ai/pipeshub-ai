@@ -96,6 +96,7 @@ from .search import (
     _TEXT_SEARCH_FILES,
     DEFAULT_SEARCH_LIMIT,
     MAX_SEARCH_LIMIT,
+    NO_FILE_UNDER,
     page_of,
     search_code_impl,
 )
@@ -379,9 +380,11 @@ class CodeGraph:
                     limit=_SITES_SCANNED, max_limit=_SITES_SCANNED, include_tests=include_tests,
                 )
                 matches += found.get("matches") or []
+                # A sibling extension with no file (a repo without `.mts`) selects nothing: no call is missed.
+                no_file = str(found.get("error") or "").startswith(NO_FILE_UNDER) and not found.get("truncated")
                 # A capped scan, an unreadable file or a scan that failed: there may be calls this did not see.
                 incomplete = incomplete or bool(found.get("truncated") or found.get("files_unreadable")
-                                                or found.get("error"))
+                                                or (found.get("error") and not no_file))
         except Exception:
             # An outage is not an absence: what was found stays, marked as a floor.
             self._log.warning("codegraph: unlinked call sites unavailable", exc_info=True)

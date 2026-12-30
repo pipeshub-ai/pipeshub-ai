@@ -698,6 +698,9 @@ async def _in_repo(
     return records
 
 
+NO_FILE_UNDER = "No indexed file is under "  # the error of a `path` that selects no file
+
+
 async def _missing_path_message(
     graph_provider: IGraphDBProvider, org_id: str, connector_id: str, path: str, repo: str | None,
     access: RecordAccess,
@@ -720,9 +723,9 @@ async def _missing_path_message(
             subs = sorted({found[k][len(prefix):].split("/", 1)[0] for k in readable})
             # A capped scan read only the first paths in order, so later directories are missing.
             shown = ", ".join(subs[:25]) + (", ..." if len(subs) > 25 or capped else "")
-            return (f"No indexed file is under {path!r}; nothing was searched. "
+            return (f"{NO_FILE_UNDER}{path!r}; nothing was searched. "
                     f"{prefix or 'The repo root'!s} holds: {shown}. Paths are repo-relative.")
-    return f"No indexed file is under {path!r}; nothing was searched."
+    return f"{NO_FILE_UNDER}{path!r}; nothing was searched."
 
 
 def _remember(key: tuple[str, Any], lines: list[tuple[int, str]]) -> None:

@@ -11,7 +11,15 @@ from app.agents.actions.code_graph import diff_impact, neighbours
 from app.agents.actions.code_graph.results import with_completeness
 from app.api.routes import code_graph as routes
 
-from .conftest import BLOCKS, CONN, ORG, USER, QueryGraphProvider, _block
+from .conftest import (
+    BLOCKS,
+    CONN,
+    ORG,
+    USER,
+    FakeGraphProvider,
+    QueryGraphProvider,
+    _block,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -672,3 +680,28 @@ def test_fit_to_budget_files_cut_after_the_tests_still_replaces_the_symbol_offse
                                         "arguments) for the rest."}, max_chars=2000)
     assert out["omitted_for_size"]["impacted_files"] > 0
     assert out["next"] == routes._FILES_CUT and "offset=" not in out["next"]
+
+
+@pytest.mark.parametrize(("absent", "complete"), [
+    ({"error": "No indexed file is under '*.mts'; nothing was searched."}, True),
+    ({"error": "Blob storage is not available."}, False),
+])
+async def test_a_sibling_extension_with_no_file_keeps_the_scan_complete(monkeypatch, absent, complete) -> None:
+    """A `.ts`-only repo: `*.mts` selects no file, which misses no call; a failed search still does."""
+    async def search(**kwargs) -> dict:
+        return {"matches": []} if kwargs["path"] in ("*.ts", "*.tsx") else absent
+
+    monkeypatch.setattr(cg, "search_code_impl", search)
+    tool = cg.CodeGraph({"org_id": ORG, "user_id": USER,
+                         "graph_provider": FakeGraphProvider(), "blob_store": object()})
+    out = await tool._with_unlinked_sites({"neighbors": []}, CONN, None, "method:Fmt.render", set(),
+                                          include_tests=False, target_path="web/fmt.ts")
+    assert ("unlinked_call_sites" not in out) is complete
+    assert with_completeness(out)["complete"] is complete
+
+
+def test_fit_to_budget_counts_the_completeness_flags_it_adds() -> None:
+    """A symbol read cut to whole lines stays inside the budget once `complete: false` and its reasons are added."""
+    code = "\n".join("x" * 105 for _ in range(1000))
+    out = routes.fit_to_budget({"code": code, "start_line": 1, "end_line": 1000, "complete": True}, max_chars=32_000)
+    assert out["complete"] is False and routes._size(out) <= 32_000

@@ -212,7 +212,7 @@ async def _untested_callers(
     changed: list[dict[str, Any]], walk: Walk,
 ) -> tuple[list[dict[str, str]], int, list[dict[str, Any]]]:
     """Direct callers of a changed symbol that no test reaches within two hops (the change's unguarded edges), how
-    many callers were not checked (past the cap, or their check failed), and the caller lookups that failed (their
+    many callers were not checked (past the cap, or their check failed or was cut before it found a test), and the caller lookups that failed (their
     callers are unknown)."""
     symbols = [r for r in changed if r.get("qualified_name")]
     direct = await asyncio.gather(*(walk(r, depth=1, include_tests=False, edge_types=["CALLS"]) for r in symbols))
@@ -221,6 +221,8 @@ async def _untested_callers(
     checked = callers[:_MAX_UNTESTED_CHECKS]
     reached = await asyncio.gather(*(walk({"file_path": p, "qualified_name": q}, depth=2, include_tests=False)
                                      for p, q in checked))
-    untested = [{"file_path": p, "qualified_name": q} for (p, q), w in zip(checked, reached)
-                if not w.get("error") and not w.get("impacted_tests")]
-    return untested, len(callers) - len(checked) + sum(1 for w in reached if w.get("error")), _failures(symbols, direct)
+    # A failed check, or a cut one that found no test, proves nothing either way: unchecked, not untested.
+    unknown = [bool(w.get("error") or (w.get("truncated") and not w.get("impacted_tests"))) for w in reached]
+    untested = [{"file_path": p, "qualified_name": q} for (p, q), w, u in zip(checked, reached, unknown)
+                if not u and not w.get("impacted_tests")]
+    return untested, len(callers) - len(checked) + sum(unknown), _failures(symbols, direct)

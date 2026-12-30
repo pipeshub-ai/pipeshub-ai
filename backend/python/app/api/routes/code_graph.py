@@ -298,9 +298,14 @@ def fit_to_budget(result: dict[str, Any], max_chars: int = MAX_RESULT_CHARS) -> 
     """
     if _size(result) <= max_chars:
         return result
-    out = _fit(dict(result), max_chars)
-    if "complete" in out and "error" not in out:
-        because = [*(out.get("incomplete_because") or []), *(k for k in ("omitted_for_size", "truncated") if out.get(k))]
+    flagged = "complete" in result and "error" not in result
+    prior = list(result.get("incomplete_because") or []) if flagged else []
+    # Cut with the widest flags this adds already in place, so the final (no longer) flags still fit.
+    seed = {**result, "complete": False, "incomplete_because": list(dict.fromkeys(
+        [*prior, "omitted_for_size", "truncated"]))} if flagged else dict(result)
+    out = _fit(seed, max_chars)
+    if flagged:
+        because = [*prior, *(k for k in ("omitted_for_size", "truncated") if out.get(k))]
         out.update(complete=False, incomplete_because=list(dict.fromkeys(because)))
     return out
 
