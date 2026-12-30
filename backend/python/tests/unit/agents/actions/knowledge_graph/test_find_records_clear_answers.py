@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import uuid
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
@@ -25,7 +26,8 @@ from app.agents.agent_loop.knowledge_graph_policy import (
     KnowledgeGraphPolicy,
 )
 from app.connectors.utils.value_mapper import ValueMapper
-from app.modules.retrieval.record_fields import VALUE_ALIASES
+from app.models.content_state import ContentState
+from app.modules.retrieval.record_fields import FIELDS, VALUE_ALIASES
 from app.modules.retrieval.record_query import policy
 from app.modules.retrieval.record_query.model import day_start_ms
 from app.utils.chat_helpers import RecordIdShortener
@@ -51,6 +53,7 @@ class Graph(WorkGraph):
     """The graph with the organisation's members beside its records, and what a ticket holds besides its state."""
 
     ticket: dict[str, dict[str, Any]] = dataclass_field(default_factory=dict)
+    project: dict[str, dict[str, Any]] = dataclass_field(default_factory=dict)
     # Record id -> the group it names; one in none is left out here.
     groups: dict[str, str] = dataclass_field(default_factory=dict)
 
@@ -61,7 +64,8 @@ class Graph(WorkGraph):
 
     def _row(self, node: Node, *, parents: bool) -> dict[str, Any]:
         row = super()._row(node, parents=parents)
-        return {**row, "ticket": row["ticket"] and {**row["ticket"], **self.ticket.get(node.id, {})}}
+        return {**row, "ticket": row["ticket"] and {**row["ticket"], **self.ticket.get(node.id, {})},
+                "project": row["project"] and {**row["project"], **self.project.get(node.id, {})}}
 
     async def get_person_nodes(self, org_id: str, ids: list[str], *, limit: int = 200) -> list[dict[str, Any]]:
         return [{"id": i, "collection": "users", "name": MEMBERS[i], "email": f"{i}@acme.example"} for i in ids if i in MEMBERS]
@@ -161,6 +165,19 @@ class TestOpenIsMoreThanTheStateOpen:
     async def test_every_state_left_out_is_named_however_few_groups_the_question_asks_for(self, ask: Asker) -> None:
         text = await ask(self.tracker(stored_open=5), field("state_category", "open"), group_by={"person_role": "assignee"}, top=1)
         assert policy.OPEN_LEFT_OUT.format(counts="3 not_started, 2 in_progress") in text.splitlines()
+
+    @pytest.mark.parametrize(("also", "asked", "left"), [
+        ([], {}, 3), ([], {"describe": ["content_state"]}, 4), ([], {"group_by": {"field": "content_state"}}, 4),
+        ([{"field": "content_state", "in": [ContentState.ARCHIVED.value]}], {}, 1),
+    ])
+    async def test_archived_records_are_in_it_when_the_question_counts_them(
+        self, ask: Asker, also: list[dict[str, Any]], asked: dict[str, Any], left: int,
+    ) -> None:
+        g = self.tracker(stored_open=5)
+        for name, readable in (("old", True), ("old, not for the asker", False)):
+            g.add(Node(name, name, state="not_started", content_state=ContentState.ARCHIVED.value), readable=readable)
+        text = await ask(g, field("state_category", "open", "in_progress"), *also, **asked)
+        assert policy.OPEN_LEFT_OUT.format(counts=f"{left} not_started") in text.splitlines()
 
     @pytest.mark.parametrize("states", [
         ("not_started", "in_progress", "open"), ("in_progress",), ("not_started",), ("done", "cancelled"),
@@ -433,11 +450,27 @@ class TestAPersonNobodyIsFoundFor:
 
 class TestTheSourcesOwnWords:
     async def test_a_word_of_the_source_asked_of_a_field_with_fixed_values_names_the_field_that_holds_it(self, ask: Asker) -> None:
-        for name in ("status", "state_category"):
+        for name, holds in (("status", "source_status"), ("state_category", "source_status for a ticket, project_status for a project, release or iteration")):
             text = await ask(Graph(), field(name, "Selected for Development"))
             assert "has no value ['Selected for Development']; values: " in text
-            assert " (for the source's own words use source_status)" in text
+            assert f" (for the source's own words use {holds})" in text
         assert "source's own words" not in await ask(Graph(), field("priority", "P0"))
+
+    def test_the_named_fields_hold_every_type_of_record_the_field_is_about(self) -> None:
+        """A project's "Planned" stands in project_status: told of source_status alone, "which projects are planned" found none."""
+        told = {name: spec for name, spec in FIELDS.items() if spec.own_words_in}
+        assert set(told) == {"status", "state_category"}
+        for spec in told.values():
+            named = [FIELDS[word] for word in re.findall(r"[a-z]+_status", spec.own_words_in or "")]
+            # A pull request's own words are in no field.
+            assert (spec.record_types or set()) - {t for f in named for t in f.record_types or ()} <= {"PULL_REQUEST"}, spec.name
+
+    async def test_a_project_is_found_by_the_field_named_for_it(self, ask: Asker) -> None:
+        g = Graph(project={"p": {"status": "Planned"}})
+        g.add(Node("p", "Apollo", record_type="PROJECT", state="not_started"))
+        for name, n in (("project_status", 1), ("source_status", 0)):
+            text = await ask(g, field("record_type", "PROJECT"), field(name, "Planned"))
+            assert f"Total: {n} matching records you can open" in text, name
 
     async def test_urgent_is_the_priority_the_connectors_store_for_it(self, ask: Asker) -> None:
         stored = ValueMapper().map_priority("Urgent")

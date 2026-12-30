@@ -87,6 +87,7 @@ from app.modules.retrieval.record_query.engine import (
 )
 from app.modules.retrieval.record_query.evaluate import (
     CLASSIFICATION_FAILED,
+    CONTENT_STATE,
     NO_TEXT,
     NOT_CLASSIFIED,
     STATE_CATEGORY,
@@ -846,8 +847,9 @@ async def _open_left_out(
     others = query.model_copy(update={
         "where": [FieldCondition.model_validate({"field": STATE_CATEGORY, "in": _states_left_out(c)}) if c is asked else c
                   for c in query.where],
-        "group_by": GroupBy(field=STATE_CATEGORY), "top": len(_NOT_DONE), "aggregate": Aggregate(), "limit": 0, "describe": [],
-        "text": None,
+        "group_by": GroupBy(field=STATE_CATEGORY), "top": len(_NOT_DONE), "aggregate": Aggregate(), "limit": 0, "text": None,
+        # Archived records are counted when the question counts them, wherever it names the field.
+        "describe": [] if leaves_out_archived(query) else [CONTENT_STATE],
     })
     try:
         found = await run_record_query(

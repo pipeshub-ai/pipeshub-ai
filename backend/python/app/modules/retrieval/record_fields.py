@@ -75,7 +75,8 @@ class RecordField:
     row_key: str | None = None
     # An empty string stored for the field is read as no value.
     blank_is_missing: bool = False
-    # The field that holds the same in the source's own words, named when one of those words is asked of this field.
+    # The field that holds the same in the source's own words (by record type where there are two), named when one of those
+    # words is asked of this field.
     own_words_in: str | None = None
 
     @property
@@ -108,7 +109,8 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
     RecordField("state_category", FieldKind.VALUE, Store.WORK, "stateCategory", WORK_ITEM_TYPES,
                 tuple(c.value for c in StateCategory),
                 description="the source's status mapped to a category every source shares: "
-                            + ", ".join(c.value for c in StateCategory), own_words_in="source_status"),
+                            + ", ".join(c.value for c in StateCategory),
+                own_words_in="source_status for a ticket, project_status for a project, release or iteration"),
     RecordField("content_state", FieldKind.VALUE, Store.RECORD, CONTENT_STATE_PROPERTY, None,
                 tuple(c.value for c in ContentState),
                 description="whether a page or document is live at its source: "

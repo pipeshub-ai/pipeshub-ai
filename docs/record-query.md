@@ -71,7 +71,8 @@ declared ("Not started" is `not_started`). A word many trackers use for such
 a value is read as the one the connectors store for it (`VALUE_ALIASES`:
 "Urgent" is `HIGHEST`); any other word is refused with the values and, where
 the source's own words have a field (`own_words_in`: `source_status` for
-`status` and `state_category`), with that field.
+`status` and `state_category`, `project_status` for the `state_category` of a
+project, release or iteration), with that field.
 
 **Normalised fields and source fields.** `points` is the normalised
 estimate, one number per item: a source's story points, estimate or weight,
@@ -203,7 +204,8 @@ description names the three states that belong together (`not_started`,
 three, one line after the total says how many records its other conditions
 match in the states left out (`policy.OPEN_LEFT_OUT`): a second count by the
 engine, through the same access check, on the first page of such a question
-only. One that names `not_started` or `in_progress` alone means just that.
+only. It holds archived records when the question's own count does. One that
+names `not_started` or `in_progress` alone means just that.
 
 A top-level `state_category` or list-field `in` is pushed into the scan as a
 prune of known misses (`state_categories`, `lists`): a record whose type

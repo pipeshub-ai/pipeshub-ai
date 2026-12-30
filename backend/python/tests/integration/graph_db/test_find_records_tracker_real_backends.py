@@ -191,10 +191,12 @@ async def _cleanup(graph: IGraphDBProvider, org: str) -> None:
         await graph.client.execute_query("MATCH (n) WHERE n.id STARTS WITH $org OR n.orgId = $org DETACH DELETE n", parameters={"org": org})
         return
     aql = graph.http_client.execute_aql
+    ours = {"org": org, "tickets": [World(graph, org).ticket(t.n) for t in TICKETS]}      # a ticket's id does not name the organization
     for edges in (C.ENTITY_RELATIONS, C.IS_OF_TYPE, C.NODE_RELATIONS, C.BELONGS_TO, C.INHERIT_PERMISSIONS, C.PERMISSION, C.USER_APP_RELATION):
-        await aql(f"FOR e IN {edges.value} FILTER CONTAINS(e._from, @org) OR CONTAINS(e._to, @org) REMOVE e IN {edges.value}", {"org": org})
+        await aql(f"FOR e IN {edges.value} FILTER CONTAINS(e._from, @org) OR CONTAINS(e._to, @org) OR PARSE_IDENTIFIER(e._from).key IN @tickets "
+                  f"OR PARSE_IDENTIFIER(e._to).key IN @tickets REMOVE e IN {edges.value}", ours)
     for docs in (C.RECORDS, C.TICKETS, C.USERS, C.PEOPLE, C.RECORD_GROUPS, C.APPS):
-        await aql(f"FOR d IN {docs.value} FILTER STARTS_WITH(d._key, @org) REMOVE d IN {docs.value}", {"org": org})
+        await aql(f"FOR d IN {docs.value} FILTER STARTS_WITH(d._key, @org) OR d._key IN @tickets REMOVE d IN {docs.value}", ours)
 
 
 @pytest.fixture(params=["neo4j", "arango", "postgres", "postgres_kg"])

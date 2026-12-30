@@ -28,6 +28,7 @@ from app.models.entities import Record, RecordType, TicketRecord
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.common.utils import jira_issue_browse_url_regex
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from tests.support.log_capture import assert_not_logged
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -303,10 +304,15 @@ async def test_a_ticket_whose_fields_cannot_be_read_is_still_found_by_its_key() 
 async def test_a_stored_address_is_compared_and_never_told(caplog: pytest.LogCaptureFixture) -> None:
     """A record may hide its link. In the wrong workspace it reads as a key nobody has; found, its link stays unsaid."""
     caplog.set_level("DEBUG")
-    ticket = _stored_ticket(hide_weburl=True)
-    for address in ("https://linear.app/beta/issue/ENG-1", "https://linear.app/beta/issue/ENG-1/a-title-nobody-typed"):
-        assert await _over_records(ticket, hides=True).resolve_many([address]) == await _over_records(None).resolve_many([address])
+    ticket, elsewhere = _stored_ticket(hide_weburl=True), "https://linear.app/beta/issue/ENG-1"
+
+    async def like_a_key_nobody_has(address: str) -> bool:
+        return await _over_records(ticket, hides=True).resolve_many([address]) == await _over_records(None).resolve_many([address])
+
+    assert await like_a_key_nobody_has(elsewhere)
     for loads in (True, False):
         found = await _over_records(ticket, hides=True, loads=loads).resolve_many([f"{LINEAR}/ENG-1"])
         assert [m.web_url for m in found.matches] == [None] and "a-title-nobody-typed" not in render_lookup_result(found)
-    assert "a-title-nobody-typed" not in caplog.text.replace("https://linear.app/beta/issue/ENG-1/a-title-nobody-typed", "")
+    assert_not_logged(caplog.records, "a-title-nobody-typed")
+    # The title typed by the asker is in the log as their own words, so this comes after the look at the log.
+    assert await like_a_key_nobody_has(f"{elsewhere}/a-title-nobody-typed")
