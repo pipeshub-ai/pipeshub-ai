@@ -32,6 +32,8 @@ def linked_issue(num: int, updated: str, to: int) -> dict[str, Any]:
         "type": {"name": "Blocks", "inward": "is blocked by", "outward": "blocks"},
         "outwardIssue": {"id": str(to), "key": f"ENG-{to}"},
     }]
+    # The search asks for `comment`, so Jira always answers it; without it the links are unknown and kept as stored.
+    found["fields"]["comment"] = {"comments": [], "total": 0}
     return found
 
 
