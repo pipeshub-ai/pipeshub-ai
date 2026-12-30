@@ -229,3 +229,22 @@ def test_main_refuses_a_selection_that_measures_nothing_for_a_shape(monkeypatch,
     with pytest.raises(SystemExit) as e:
         ul.main(["--pg", "127.0.0.1:1", *argv])
     assert e.value.code == 2
+
+
+def test_the_previous_release_comes_with_the_tls_note_if_it_has_one(monkeypatch, tmp_path):
+    repo, note = tmp_path / "repo", "python/app/core/db/tls.py"
+    git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=repo, check=True, capture_output=True)
+    for file, tag in (("db/migrate.py", "v1"), (note, "v2")):        # v1 has no such note: archiving it by name would fail
+        (repo / "backend" / file).parent.mkdir(parents=True)
+        (repo / "backend" / file).write_text("x = 1\n")
+        if tag == "v1":
+            git("init", "-q")
+        git("add", ".")
+        git("commit", "-qm", tag)
+        git("tag", tag)
+    monkeypatch.setattr(ul, "BACKEND", repo / "backend")
+    for tag, has_note in (("v1", False), ("v2", True)):
+        out = tmp_path / tag
+        out.mkdir()
+        old = ul.previous_release(tag, out)
+        assert ((old / "db/migrate.py").is_file(), (old / note).is_file()) == (True, has_note)

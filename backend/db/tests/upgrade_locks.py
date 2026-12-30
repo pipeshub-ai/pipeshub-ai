@@ -5,7 +5,7 @@ that blocks writers (SHARE and above), and how long application sessions wait me
 
 Point it at a throwaway server (superuser ``postgres``, trust authentication): it creates the ``pipeshub_*`` roles and the
 databases ``lock_base_<shape>`` and ``lock_run``. The previous release (default: the ``release`` of db/released_heads.json) is built
-with its own code from ``git archive <tag> backend/db``, once per shape:
+with its own code from ``git archive <tag>``, once per shape:
 
 - ``realistic``: as that release's own code builds it, with its own month leaves;
 - ``leaves64``: plus month leaves on ``platform.notifications`` and ``platform.mail_log``, 64 in all (an upper bound for now);
@@ -190,11 +190,14 @@ def _connect(pg: tuple[str, int], db: str = "postgres"):
 
 
 def previous_release(tag: str, dest: Path) -> Path:
-    """backend/ of the tag, as its own code: `git archive <tag> backend/db`. A missing tag fails (exit 2): a skip would pass the gate."""
+    """What `db.migrate` of the tag runs on: its backend/db, and the TLS note db/tls.py reads by path (from v2.0.0 on). A missing tag
+    fails (exit 2): a skip would pass the gate."""
     top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=BACKEND, capture_output=True, text=True, check=True).stdout.strip()
     if subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}"], cwd=top, capture_output=True).returncode:
         sys.exit(f"upgrade_locks: no tag {tag} in this checkout (fetch the tags, e.g. fetch-depth: 0)")
-    tar = subprocess.run(["git", "archive", tag, "backend/db"], cwd=top, capture_output=True, check=True).stdout
+    paths = subprocess.run(["git", "ls-tree", "--name-only", tag, "backend/db", "backend/python/app/core/db/tls.py"], cwd=top,
+                           capture_output=True, text=True, check=True).stdout.split()      # only those the tag has
+    tar = subprocess.run(["git", "archive", tag, *paths], cwd=top, capture_output=True, check=True).stdout
     subprocess.run(["tar", "-x", "-C", str(dest)], input=tar, check=True)
     return dest / "backend"
 
