@@ -110,6 +110,7 @@ from app.connectors.sources.slack.common.bursts import (
     channel_burst_id,
     channel_record_ids,
     is_tombstone,
+    joins_burst,
     live_messages,
     reconcile_window_start,
     thread_burst_id,
@@ -3195,6 +3196,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         sorted_msgs = sorted(msgs, key=lambda m: float(m.get("ts", "0")))
         bursts: list[ConversationalBurst] = []
         cur:    list[dict[str, Any]]      = [sorted_msgs[0]]
+        writers: set[str] = set()
+        joins_burst(writers, sorted_msgs[0])
 
         for i in range(1, len(sorted_msgs)):
             curr = sorted_msgs[i]
@@ -3208,6 +3211,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                     end_ts=float(cur[-1].get("ts", "0")),
                 ))
                 cur = [curr]
+                writers = set()
+                joins_burst(writers, curr)
                 continue
 
             within_time = (
@@ -3215,7 +3220,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 <= BURST_WINDOW_SECONDS
             )
 
-            if within_time:
+            if within_time and joins_burst(writers, curr):
                 cur.append(curr)
             else:
                 bursts.append(ConversationalBurst(
@@ -3224,6 +3229,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                     end_ts=float(cur[-1].get("ts", "0")),
                 ))
                 cur = [curr]
+                writers = set()
+                joins_burst(writers, curr)
 
         # Flush final burst
         bursts.append(ConversationalBurst(

@@ -237,8 +237,9 @@ editor `LAST_MODIFIED_BY`; shared_with `SHARED_WITH`; recipient
 `INVOLVED_IN` (also asked as participant); commenter `COMMENTED_BY` (also
 asked as commented; see "Commenters" below). A chat record (record type `MESSAGE`, a
 Slack run of messages) names every writer in it as author, so author holds one person
-everywhere but there (`record_people.holds_one_person`). Only writers that resolve to a person get an
-edge (an app or a stranger from another workspace does not), so on a chat record no author edge is
+everywhere but there (`record_people.holds_one_person`). A writer gets an edge only when they
+resolve to a person here: an app or bot, a user of another PipesHub organization, a writer past the
+per-record person limits, or one whose person node could not be written gets none, so on a chat record no author edge is
 unknown, never "no author" (`record_fields.writers_may_lack_edges`). A total counts records, and a
 group by author counts a record under each of its writers.
 Chat records stored before their connector named every writer as author hold
@@ -542,7 +543,7 @@ there are.
   not judge a record (`unknown`), and when a match could be in a group that is not
   known: by organisation, a record whose classification has not succeeded; by
   person, a record with nobody in the role, unless its connector is known to
-  write the role; by either, every match when the request may not see people and
+  write the role (a chat record with no author edge counts even then: a writer can lack an edge); by either, every match when the request may not see people and
   companies; by a field or a month, a record whose value is not known (stored
   before the field was, no stored content state, its type's node not written
   yet, a status that maps to
@@ -565,9 +566,14 @@ there are.
   organisation a record, groups plus these add up to the total; a record
   naming two organisations counts in both groups. For a field, a month or a role,
   records known to hold none are `(no <name>)` and those whose value is not
-  known (a value not read, a chat record with no author edge, a role its
-  connector is not known to write) are `unknown (<name> not known)`, never
-  merged.
+  known (a chat record with no author edge, a role its connector is not known
+  to write, a value never written) are `unknown (<name> not known)`, never
+  merged; a source's attribute says `unknown (<name> not read)` and the
+  commenter role `unknown (commenters not read)`. A list field and state
+  category add `(no <name> kept)` for a type that keeps none and say
+  `unknown (<name> not stored)` (or `not stored or not read`); state category
+  also gives `no state category: status '<status>'` per raw status; a parent
+  grouping says `(no parent you can open)`.
 - When records not classified yet or failed outnumber the matches (over half
   of matches plus those), one line says the answer is mostly unknown and a
   classification pass would make it exact.
