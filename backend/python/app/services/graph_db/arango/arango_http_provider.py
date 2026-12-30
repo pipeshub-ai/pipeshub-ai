@@ -135,6 +135,7 @@ from app.modules.retrieval.record_types import CONTENT_TYPES, family_type_sets
 from app.schema.arango.documents import (
     AGENT_SKILLS_SCHEMA_GENERATION,
     APP_SCHEMA_GENERATION,
+    MAIL_SCHEMA_GENERATION,
     RECORD_GROUP_SCHEMA_GENERATION,
     RECORD_SCHEMA_GENERATION,
     USER_SCHEMA_GENERATION,
@@ -584,6 +585,14 @@ if TYPE_CHECKING:
 # Constants for ArangoDB document ID format
 ARANGO_ID_PARTS_COUNT = 2  # ArangoDB document IDs are in format "collection/key"
 MAX_REINDEX_DEPTH = 100  # Maximum depth for reindexing records (unlimited depth is capped at this value)
+
+# Typed record collections whose schema is applied by generation through a guard: (collection, schema, generation). A collection
+# gets its row when its strict rule is first widened for a gated writer; without one the last process to start wins, so an
+# older start puts the narrow rule back and every later update of a document holding a newer field is refused. The start, the
+# poll and the 1620 handling of the client all read this table. Neo4j and PostgreSQL store no schema, so they have no counterpart.
+TYPED_SCHEMA_GUARDS: tuple[tuple[str, dict[str, Any], int], ...] = (
+    (CollectionNames.MAILS.value, mail_record_schema, MAIL_SCHEMA_GENERATION),
+)
 
 # Collection definitions with their schemas
 NODE_COLLECTIONS = [
@@ -1930,6 +1939,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         self._role_carrier_owner = uuid.uuid4().hex
         # The skills collections' schema guards for the current client (start and poll only), by collection name.
         self._skill_schema_guards: dict[str, RecordSchemaGuard] = {}
+        # The guards of TYPED_SCHEMA_GUARDS for the current client, by collection name; the client holds the same table for its 1620 handling.
+        self._typed_schema_guards: dict[str, RecordSchemaGuard] = {}
         # The walk index's actual name, found by its fields (is_trash_walk_index_ready).
         self._purge_walk_index = PURGE_WALK_INDEX
         self._index_names: dict[tuple[str, tuple[str, ...], bool], str] = {}
@@ -2132,6 +2143,11 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                     (CollectionNames.AGENT_SKILL_VERSIONS.value, agent_skill_versions_schema),
                 )
             }
+            self._typed_schema_guards = {
+                name: RecordSchemaGuard(self.http_client, self.logger, schema=schema, generation=generation, collection=name)
+                for name, schema, generation in TYPED_SCHEMA_GUARDS
+            }
+            self.http_client.typed_guards = self._typed_schema_guards
 
             # Ensure database exists
             if not await self.http_client.database_exists(arango_db):
@@ -2163,7 +2179,11 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         client = self.http_client
         if client is None:
             return []
-        return [g for g in (client.record_guard, client.apps_guard, client.user_guard, client.record_group_guard, *self._skill_schema_guards.values()) if g is not None]
+        return [
+            g for g in (client.record_guard, client.apps_guard, client.user_guard, client.record_group_guard,
+                        *self._skill_schema_guards.values(), *self._typed_schema_guards.values())
+            if g is not None
+        ]
 
     async def _stop_schema_guards(self) -> None:
         """Cancel the polls of the current client's schema guards (they hold the client, so they would keep polling after a disconnect)."""
@@ -2190,7 +2210,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             return False
 
     async def _apply_schema(self, name: str, schema: dict[str, Any]) -> bool:
-        """Apply ``schema`` to a collection. The records, apps, record groups and agent skills schemas are applied only while the live generation is
+        """Apply ``schema`` to a collection. The records, apps, record groups, agent skills and typed (``TYPED_SCHEMA_GUARDS``) schemas are applied only while the live generation is
         lower than this process's, through the guard's lock and last-look checks. That narrows, but cannot close, the window in which an
         older start puts its schema over a newer one (a schema change is not transactional with the lock); the newer process's poll
         repairs it, eventually (see ``record_schema_guard``)."""
@@ -2205,7 +2225,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         elif client is not None and name == CollectionNames.USERS.value:
             guard = client.user_guard
         elif client is not None:
-            guard = self._skill_schema_guards.get(name)
+            guard = self._skill_schema_guards.get(name) or self._typed_schema_guards.get(name)
         if guard is not None:
             # The guard's locked recheck decides from reads that can be out of date by the time the schema is written; the schema
             # update itself is not fenced, so a paused older start can still overwrite a newer schema, and the newer process's
@@ -2235,7 +2255,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         return bool(guard and await guard.ensure_wide(trigger))
 
     def start_record_schema_poll(self, interval: float = 10.0) -> None:
-        """Check the live guarded schemas (records, apps, record groups, agent skills) every ``interval`` seconds on the running loop and widen each when it is
+        """Check the live guarded schemas (records, apps, record groups, agent skills, typed collections) every ``interval`` seconds on the running loop and widen each when it is
         narrower than this process's."""
         for guard in self._schema_guards():
             guard.start(interval)
@@ -28366,6 +28386,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         FILTER IS_SAME_COLLECTION("{CollectionNames.PROJECTS.value}", v) LIMIT 1 RETURN v)
                     LET pull = FIRST(FOR v IN 1..1 OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
                         FILTER IS_SAME_COLLECTION("{CollectionNames.PULLREQUESTS.value}", v) LIMIT 1 RETURN v)
+                    LET fl = FIRST(FOR v IN 1..1 OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
+                        FILTER IS_SAME_COLLECTION("{CollectionNames.FILES.value}", v) LIMIT 1 RETURN v)
                     LET people = {people}
                     LET organizations = {organizations}
                     LET links = {links}
@@ -28402,10 +28424,12 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         "deal": d == null ? null : {{
                             amount: d.amount, closeDate: d.closeDate, isWon: d.isWon, isClosed: d.isClosed,
                         }},
+                        "file": fl == null ? null : {{extension: fl.extension, isFile: fl.isFile, sizeInBytes: fl.sizeInBytes}},
                         "people": people, "organizations": organizations, "links": links,
                         "extractionStatus": r.extractionStatus, "indexingStatus": r.indexingStatus,
                         "hasIndexedCopy": r.hasIndexedCopy,
                         "virtualRecordId": r.virtualRecordId, "contentRev": r.contentRev, "mimeType": r.mimeType,
+                        "sizeInBytes": r.sizeInBytes,
                         "commenterCount": r.commenterCount, "commenterEdges": commenterEdges,
                         "assigneeStated": t != null
                             ? ((t.assignee || "") != "" OR (t.assigneeEmail || "") != "" OR LENGTH(t.assignee_source_id || []) > 0)

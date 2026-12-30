@@ -19,6 +19,7 @@ import pytest
 from app.agents.actions.knowledge_graph.identifiers import (
     CanonicalRef,
     RefKind,
+    external_id_forms,
     normalize_weburl,
     resolve_canonical_ref,
 )
@@ -260,3 +261,24 @@ class TestRecordId:
         ref = resolve_canonical_ref("1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgVE2upms")
         assert ref is not None
         assert ref.kind == RefKind.DRIVE_FILE
+
+    def test_a_bare_id_of_drive_shape_names_no_connector(self) -> None:
+        ref = resolve_canonical_ref("a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6")
+        assert ref is not None
+        assert ref.connector_hint is None
+
+
+class TestExternalIdForms:
+    def test_undashed_uuid_is_also_tried_with_dashes(self) -> None:
+        assert external_id_forms("A1B2C3D4E5F6A7B8C9D0E1F2A3B4C5D6") == [
+            "A1B2C3D4E5F6A7B8C9D0E1F2A3B4C5D6",
+            "a1b2c3d4-e5f6-a7b8-c9d0-e1f2a3b4c5d6",
+        ]
+
+    @pytest.mark.parametrize("external_id", [
+        "450625553",
+        "a1b2c3d4-e5f6-a7b8-c9d0-e1f2a3b4c5d6",
+        "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgVE2upms",
+    ])
+    def test_any_other_id_has_one_form(self, external_id: str) -> None:
+        assert external_id_forms(external_id) == [external_id]
