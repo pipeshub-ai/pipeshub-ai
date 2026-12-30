@@ -3210,6 +3210,9 @@ engines_on_at_restart() {
   engines_previously_on || [[ "${HARNESS_ENGINE_RUNS:-false}" != false ]]
 }
 
+# Where an app image keeps its release's engine allowlist.
+ENGINES_IMAGE_ALLOWLIST=/app/python/harness_engines/allowlist.json
+
 # What .env (the file the stack was started with) says about coding engines, for the summaries. Whether the release has
 # arm64 engines takes running its app image, so only the summary after the signature check asks (arg: verified).
 engines_state_line() { # args: [verified]
@@ -3455,7 +3458,6 @@ for kind in kinds:
         sys.exit(f"{kind} is not in the allowlist")
     print(entry["image"] + "\t" + json.dumps(entry, sort_keys=True, separators=(",", ":")))
 '
-ENGINES_IMAGE_ALLOWLIST=/app/python/harness_engines/allowlist.json
 
 # The allowlist read with the app image's own python, so the host needs none: --pull=never, since a pull would fetch
 # an image other than the one this install runs (or need a network an air-gapped host lacks). args: image path|-
