@@ -557,7 +557,7 @@ def _expected_row(g: Graph, name: str, pushed: Pushdown | None = None) -> dict[s
         "version": 1, "sourceAttributes": None, "extractedAttributes": None, "valuesAsOf": None, "sourceVersion": None,
         "contentState": None,
         # No seeded record has commenters read.
-        "commenterCount": None, "commenterEdges": 0,
+        "commenterCount": None, "commenterEdges": 0, "assigneeStated": False if spec.kind == "ticket" else None,
         "entities": [e for e in (pushed or {}).get("entities", [])
                      if e["type"] in CLASSIFIED_ENTITY_TYPES and _entity_holds(g, name, e)],
     }
@@ -807,7 +807,7 @@ async def test_hydration_shapes_and_missing_values(seeded: Graph) -> None:
                             "webUrl", "createdAt", "updatedAt", "ticket", "deal", "project", "pullRequest", "people", "organizations", "links",
                             "extractionStatus", "indexingStatus", "hasIndexedCopy", "virtualRecordId", "contentRev", "mimeType", "version",
                             "sourceAttributes", "extractedAttributes", "valuesAsOf", "sourceVersion", "contentState", "entities",
-                            "commenterCount", "commenterEdges"}
+                            "commenterCount", "commenterEdges", "assigneeStated"}
     assert by_key["u3"]["extractionStatus"] == "FAILED"
     assert by_key["u1"]["extractionStatus"] == "NOT_STARTED" and by_key["t1"]["extractionStatus"] == "COMPLETED"
     assert by_key["u1"]["indexingStatus"] == "COMPLETED" and by_key["u1"]["entities"] == []
@@ -3102,6 +3102,37 @@ async def _row_of(g: Graph, name: str) -> dict[str, Any]:
         g.org, admitted=AdmittedIds.for_system_job(g.org, [g.rid(name)]), pushdown=Pushdown(), timeout_seconds=30)
     assert len(rows) == 1
     return rows[0]
+
+
+@pytest.mark.parametrize("named", [{"assignee": "Lee"}, {"assignee_email": "lee@example.test"}, {"assignee_source_id": ["src-1"]}])
+async def test_a_row_says_whether_the_ticket_names_an_assignee_with_or_without_an_edge(seeded: Graph, named: dict[str, Any]) -> None:
+    g = seeded
+    record = _record(g, "t4", SPECS["t4"])
+    for name, value in named.items():
+        setattr(record, name, value)
+    # Saved without linking its people, as when the assignee could not be written.
+    await g.graph.batch_upsert_records([record])
+    row = await _row_of(g, "t4")
+    assert row["assigneeStated"] is True and "Lee" not in str(row) and "lee@example.test" not in str(row)
+    # Nobody assigned any more: the stored name goes with the next sync.
+    await g.graph.batch_upsert_records([_record(g, "t4", SPECS["t4"])])
+    assert (await _row_of(g, "t4"))["assigneeStated"] is False
+
+
+async def test_a_row_says_whether_a_pull_request_names_an_assignee_and_nothing_for_a_record_that_cannot(seeded: Graph) -> None:
+    g = seeded
+    base = {"org_id": g.org, "origin": OriginTypes.CONNECTOR, "connector_name": JIRA, "connector_id": g.app(JIRA), "version": 1,
+            "record_type": RecordType.PULL_REQUEST, "status": "OPEN"}
+    named = {"login": {"assignee": ["lee"]}, "mail": {"assignee_email": ["lee@example.test"]}, "none": {}}
+    pulls = {key: PullRequestRecord(**base, id=f"{g.org}-pr-{key}", external_record_id=f"pr-{key}", record_name=key, **who)
+             for key, who in named.items()}
+    await g.graph.batch_upsert_records(list(pulls.values()))
+    ids = [p.id for p in pulls.values()]
+    rows = await g.graph.get_record_query_rows(
+        g.org, admitted=AdmittedIds.for_system_job(g.org, ids), pushdown=Pushdown())
+    assert {r["recordName"]: r["assigneeStated"] for r in rows} == {"login": True, "mail": True, "none": False}
+    deal = next(name for name in LIVE if SPECS[name].kind == "deal")
+    assert (await _row_of(g, deal))["assigneeStated"] is None
 
 
 async def test_a_row_carries_the_commenter_count_and_the_stores_own_count_of_commenter_edges(seeded: Graph) -> None:

@@ -1862,7 +1862,7 @@ _OPENAI_GPT5_MODEL_PATTERN = re.compile(r"(?:^|/)gpt-[5-9](?:\.\d+)?(?:[-_]|$)",
 # reason — langchain-openai itself special-cases them the same way
 # (`"chat" not in model_lower`, `validate_temperature`/
 # `_construct_responses_api_payload` in langchain_openai's chat_models/base.py).
-_OPENAI_GPT5_CHAT_PATTERN = re.compile(r"(?:^|/)gpt-[5-9](?:\.\d+)?-chat(?:[-_]|$)", re.IGNORECASE)
+_OPENAI_GPT5_CHAT_PATTERN = re.compile(r"(?:^|/|\bopenai\.)gpt-[5-9](?:\.\d+)?-chat(?:[-_]|$)", re.IGNORECASE)
 
 
 def _is_openai_gpt5_model(model_name: str | None) -> bool:
@@ -2370,6 +2370,17 @@ def bedrock_is_openai_gpt(model_name: str | None) -> bool:
     if "gpt-oss" in lowered:
         return False
     return bool(_BEDROCK_OPENAI_GPT_RE.search(lowered))
+
+
+def gateway_omits_temperature(model_name: str | None) -> bool:
+    """Whether a gateway in front of this model must send no ``temperature``.
+
+    Gateways refuse one these models don't take (Claude 5 takes only its own, Bedrock's GPT none while reasoning), so
+    the model uses its own. GPT's -chat variants don't reason.
+    """
+    return not _anthropic_supports_sampling_params(model_name) or (
+        bedrock_is_openai_gpt(model_name) and not _OPENAI_GPT5_CHAT_PATTERN.search(model_name or "")
+    )
 
 
 def bedrock_inference_profile_hint(model_name: str | None) -> str | None:
@@ -3156,10 +3167,11 @@ def _get_generator_model_impl(
 
     elif provider == LLMProvider.OPENAI_COMPATIBLE.value:
         from langchain_openai import ChatOpenAI
-        temperature = _default_temperature(configuration, config, model_name, provider=provider)
         openai_compat_kwargs: Dict[str, Any] = dict(
             model=model_name,
-            temperature=temperature,
+            temperature=None if gateway_omits_temperature(model_name) else _default_temperature(
+                configuration, config, model_name, provider=provider,
+            ),
             timeout=DEFAULT_LLM_TIMEOUT,  # 6 minute timeout
             api_key=configuration["apiKey"],
             base_url=configuration["endpoint"],
@@ -3195,14 +3207,9 @@ def _get_generator_model_impl(
 
     elif provider == LLMProvider.LITELLM_PROXY.value:
         from langchain_openai import ChatOpenAI
-        # LiteLLM refuses a temperature these models don't take (Claude 5 only takes 1, Bedrock's GPT none
-        # while reasoning), so leave it out and let the model use its own. GPT's -chat variants don't reason.
-        omits_temperature = not _anthropic_supports_sampling_params(model_name) or (
-            bedrock_is_openai_gpt(model_name) and not _OPENAI_GPT5_CHAT_PATTERN.search(model_name or "")
-        )
         litellm_proxy_kwargs: Dict[str, Any] = dict(
             model=model_name,
-            temperature=None if omits_temperature else _default_temperature(
+            temperature=None if gateway_omits_temperature(model_name) else _default_temperature(
                 configuration, config, model_name, provider=provider,
             ),
             timeout=DEFAULT_LLM_TIMEOUT,

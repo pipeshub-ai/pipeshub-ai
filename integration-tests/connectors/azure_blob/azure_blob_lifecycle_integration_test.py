@@ -38,7 +38,12 @@ from connector_lifecycle import RESOURCE_NAME, create_connector_and_await_sync
 from pipeshub_client import PipeshubClient  # type: ignore[import-not-found]
 
 from connectors.azure_blob.azure_blob_storage_helper import AzureBlobStorageHelper
-from connectors.azure_blob.conftest import azure_blob_connector_config
+from connectors.azure_blob.conftest import (
+    azure_blob_connector_config,
+    azure_blob_connector_service,
+    connector_scope,
+    refused_credential_codes,
+)
 from helper.graph_provider import GraphProviderProtocol
 from helper.graph_provider_utils import (
     wait_for_sync_completion,
@@ -75,8 +80,11 @@ def with_wrong_key(conn_str: str) -> str:
 
 
 def sas_connection_string(storage: AzureBlobStorageHelper, expiry: datetime) -> str:
-    """A read and list SAS for the whole account, as an admin following the setup guidance would make."""
-    service = storage._service
+    """A read and list SAS for the whole account, as an admin following the setup guidance would make.
+
+    For the connector, so on the connector's endpoint: against the simulator the test process's own
+    endpoint (the published port) is not one the connector can reach."""
+    service = azure_blob_connector_service()
     token = generate_account_sas(
         account_name=service.account_name,
         account_key=service.credential.account_key,
@@ -85,6 +93,11 @@ def sas_connection_string(storage: AzureBlobStorageHelper, expiry: datetime) -> 
         expiry=expiry,
     )
     return f"BlobEndpoint={service.primary_endpoint};SharedAccessSignature={token}"
+
+
+def names_refused_credentials(text: str, *, status: bool = False) -> bool:
+    """Whether ``text`` gives the service's code for a refused key or SAS ("HTTP 403 <code>" with ``status``)."""
+    return any((f"HTTP 403 {code}" if status else code) in text for code in refused_credential_codes())
 
 
 def delete_quietly(client: PipeshubClient, connector_id: str) -> None:
@@ -108,19 +121,21 @@ class TestAzureBlobLifecycle:
         """TC-WRONG-KEY: the refusal used to say only "verify your credentials", and the notice held Azure's raw text."""
         name = f"azure-blob-wrong-key-{uuid.uuid4().hex[:8]}"
         config = {"auth": {"azureBlobConnectionString": with_wrong_key(connection_string(azure_blob_storage))}}
-        connector = pipeshub_client.create_connector("Azure Blob", name, config=config)
+        connector = pipeshub_client.create_connector("Azure Blob", name, scope=connector_scope(), config=config)
         try:
             resp = pipeshub_client.request("POST", f"/api/v1/connectors/{connector.connector_id}/toggle", json={"type": "sync"})
 
             assert resp.status_code == 400, f"enable with a wrong key must be refused; got HTTP {resp.status_code}: {resp.text[:300]}"
-            assert "HTTP 403 AuthenticationFailed" in resp.text, f"the refusal must give Azure's reason; body: {resp.text[:300]}"
+            assert names_refused_credentials(resp.text, status=True), (
+                f"the refusal must give Azure's reason ({' or '.join(refused_credential_codes())}); body: {resp.text[:300]}"
+            )
             for marker in SECRET_MARKERS:
                 assert marker not in resp.text, f"the refusal holds {marker!r}: {resp.text[:300]}"
             assert not pipeshub_client.get_connector(connector.connector_id).get("isActive")
 
             notice = wait_for_notification(pipeshub_client, f"{name}: Connection test failed")
             assert notice is not None, "no connection-test notice"
-            assert "AuthenticationFailed" in notice["message"]
+            assert names_refused_credentials(notice["message"]), notice["message"]
             for marker in SECRET_MARKERS:
                 assert marker not in notice["message"], f"the notice holds {marker!r}"
         finally:
@@ -150,7 +165,7 @@ class TestAzureBlobLifecycle:
                     "auth": {"azureBlobConnectionString": sas_connection_string(azure_blob_storage, expiry)},
                     "filters": filters,
                 },
-                expected_records=1,
+                expected_records=1, scope=connector_scope(),
             )
             connector_id = state["connector_id"]
             external_id = f"{RESOURCE_NAME}/{key}"
@@ -164,7 +179,7 @@ class TestAzureBlobLifecycle:
 
             notice = wait_for_notification(pipeshub_client, f"{name}: Credentials rejected", timeout=180)
             assert notice is not None, "no credentials-rejected notice after the SAS expired"
-            assert "AuthenticationFailed" in notice["message"] and RESOURCE_NAME in notice["message"]
+            assert names_refused_credentials(notice["message"]) and RESOURCE_NAME in notice["message"], notice["message"]
             for marker in SECRET_MARKERS:
                 assert marker not in notice["message"], f"the notice holds {marker!r}"
             assert await graph_provider.get_record_by_external_id(connector_id, external_id) is not None, (
@@ -193,7 +208,7 @@ class TestAzureBlobLifecycle:
             await create_connector_and_await_sync(
                 pipeshub_client, graph_provider, first, connector_type="Azure Blob",
                 connector_name=f"azure-blob-recreate-{uuid.uuid4().hex[:8]}", connector_config=config,
-                expected_records=len(keys),
+                expected_records=len(keys), scope=connector_scope(),
             )
             first_count = await graph_provider.count_records(first["connector_id"])
 
@@ -204,7 +219,7 @@ class TestAzureBlobLifecycle:
             await create_connector_and_await_sync(
                 pipeshub_client, graph_provider, second, connector_type="Azure Blob",
                 connector_name=f"azure-blob-recreate-{uuid.uuid4().hex[:8]}", connector_config=config,
-                expected_records=len(keys),
+                expected_records=len(keys), scope=connector_scope(),
             )
             connector_id = second["connector_id"]
             assert await graph_provider.count_records(connector_id) == first_count, "the second instance has a different record count"
@@ -233,7 +248,7 @@ class TestAzureBlobLifecycle:
                 pipeshub_client, graph_provider, state, connector_type="Azure Blob",
                 connector_name=f"azure-blob-disable-{uuid.uuid4().hex[:8]}",
                 connector_config={**azure_blob_connector_config(), "filters": folder_filter(folder)},
-                expected_records=2,
+                expected_records=2, scope=connector_scope(),
             )
             connector_id = state["connector_id"]
             pipeshub_client.toggle_sync(connector_id, enable=False)
