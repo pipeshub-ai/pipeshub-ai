@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from fastapi import FastAPI, Request, Response
 from fastapi.testclient import TestClient
@@ -20,6 +20,9 @@ from tests.unit.agents.actions.code_graph.conftest import (
     FakeGraphProvider,
     _block,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 SYNC_POINTS = CollectionNames.SYNC_POINTS.value
 OTHER_CONN = "conn-2"

@@ -141,7 +141,9 @@ def test_a_failed_stats_read_is_the_graph_503_never_ready_with_no_records(world)
 @pytest.mark.parametrize("path", READS, ids=["list", "status"])
 def test_a_limit_check_that_cannot_answer_is_the_graph_503_with_its_reason_code(world, path: str) -> None:  # noqa: F811
     """The shared check answers its own string-detail 503; this API's clients read ``detail.reasonCode``."""
-    from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+    from app.exceptions.graph_db_exceptions import (
+        PermissionVerificationUnavailableError,
+    )
     from tests.unit.api.routes.test_local_repos import _limited
 
     _synced(world)
