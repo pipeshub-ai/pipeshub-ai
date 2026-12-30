@@ -4857,7 +4857,13 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         index_fields = _REPOSITORY_INDEX_FIELDS.get(collection)
         if index_fields is None or not {"orgId", "recordGroupId"} <= set(fields):
             return ""
-        name = await self._index_name_by_fields(collection, index_fields)
+        try:
+            name = await self._index_name_by_fields(collection, index_fields)
+        except Exception as error:
+            # The hint only speeds the read up: an unreadable index list leaves it unhinted rather than unanswered.
+            error_class.log_failure(self.logger, "graph.provider.failed", error, include_error_text=False,
+                                    level=logging.WARNING, op="_repository_hint", collection=collection)
+            return ""
         if name is None:
             return ""
         bind_vars["repository_index"] = name
@@ -7948,7 +7954,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         conditions, bind_vars = self._filter_conditions(filters, in_filters)
         filter_clause = f"FILTER {' AND '.join(conditions)}" if conditions else ""
         query = f"""
-        FOR doc IN {collection}
+        FOR doc IN {collection} {await self._repository_hint(collection, filters or (), bind_vars)}
             {filter_clause}
             LIMIT 1
             RETURN 1

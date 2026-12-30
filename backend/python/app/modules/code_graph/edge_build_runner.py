@@ -19,6 +19,7 @@ from app.modules.code_graph.build_state import (
     needs_full_build,
     still_owed,
 )
+from app.modules.code_graph.synced_commit import LAST_SYNCED_COMMIT
 from app.services.graph_db.common.app_visibility import is_app_deleting
 from app.utils.env_config import env_int
 
@@ -196,6 +197,11 @@ class CodeEdgeBuildRunner:
         """One build: whether it settled (so a request it missed can follow), when it started and under which request."""
         token = lease[1]
         start = await self._state.begin(org_id, connector_id, record_group_id, token)
+        # Read before the drain check: a sync writes its records before it stamps the commit, so every file of the
+        # commit read here is indexed once the check passes.
+        group = await self._graph_provider.get_document(
+            record_group_id, CollectionNames.RECORD_GROUPS.value, raise_on_error=True) or {}
+        graph_commit = group.get(LAST_SYNCED_COMMIT) or None
         if await edge_build_trigger.group_has_unfinished_records(
             self._graph_provider,
             org_id,
@@ -228,7 +234,7 @@ class CodeEdgeBuildRunner:
             if not touched_record_ids and not deleted.keys and not start.skipped:
                 await self._state.settle_built(
                     org_id, record_group_id, lease_token=token, start=start,
-                    started_at_ms=started_at_ms, advance_watermark=False, full=False,
+                    started_at_ms=started_at_ms, advance_watermark=False, full=False, graph_commit=graph_commit,
                 )
                 platform_events.emit("code_graph.build.settled", outcome="ready")
                 return True, started_at_ms, start.request_id
@@ -282,6 +288,7 @@ class CodeEdgeBuildRunner:
             org_id, record_group_id, lease_token=token, start=start,
             started_at_ms=started_at_ms, advance_watermark=not result.facts_missing,
             full=touched_record_ids is None or result.full, result=result, skipped=result.skipped_files,
+            graph_commit=None if result.facts_missing else graph_commit,
         )
         if settled and not result.facts_missing:
             # Kept while the watermark stays: the next build covers the same

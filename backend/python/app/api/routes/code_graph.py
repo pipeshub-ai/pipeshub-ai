@@ -8,6 +8,7 @@ owning record, exactly as in-product.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Literal
@@ -43,8 +44,9 @@ from app.agents.agent_loop.public_error import PUBLIC_ERROR_KEY
 from app.api.connection_limit import groups_outside_limit
 from app.api.middlewares.auth import connection_limit, require_scopes
 from app.config.constants.service import OAuthScopes
-from app.modules.code_graph.build_state import BuildStateStore, graph_status
+from app.modules.code_graph.build_state import BuildStateStore, reported_graph_status
 from app.modules.transformers.blob_storage import BlobStorage
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from app.containers.query import QueryAppContainer
@@ -435,18 +437,21 @@ async def code_repos(request: Request) -> JSONResponse:
             "connector_id": r.connector_id,
             **({"indexed_commit": r.synced_commit} if r.synced_commit else {}),
         }
+        state = None
         try:
             state = await store.read(org_id, r.group_id)
-        except Exception:
-            container.logger().warning("code-graph build state unreadable for %s", r.group_id,
-                                       exc_info=True)
+            entry["graph_status"] = (await reported_graph_status(graph_provider, org_id, r.group_id, state)).value
+        except Exception as exc:
+            log_failure(container.logger(), "code_graph.status_unreadable", exc, include_error_text=False,
+                        level=logging.WARNING, record_group_id=r.group_id)
             entry["graph_status"] = "unknown"
-        else:
-            entry["graph_status"] = graph_status(state).value
-            if state is not None and state.last_build is not None:
-                entry["last_built_at"] = state.last_build
-            if state is not None and state.last_error:
-                entry["last_error"] = state.last_error
+        # A state that was read is still reported when only the indexing check failed.
+        if state is not None and state.graph_commit:
+            entry["graph_commit"] = state.graph_commit
+        if state is not None and state.last_build is not None:
+            entry["last_built_at"] = state.last_build
+        if state is not None and state.last_error:
+            entry["last_error"] = state.last_error
         out.append(entry)
     return _response({"repos": out})
 
