@@ -46,7 +46,10 @@ from app.connectors.sources.microsoft.common.sign_in_errors import (
     describe_sign_in_error,
 )
 from app.models.entities import AppUser, FileRecord, RecordType, SourcePerson
-from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.graph_db.common.record_visibility import (
+    RecordVisibility,
+    is_live_record,
+)
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.microsoft.microsoft import MSGraphClient
 from app.sources.client.microsoft.send_safe_middleware import ONE_MAILBOX
@@ -370,7 +373,7 @@ async def read_delta_pages(
     ``FILTERED_DELTA_CAP`` messages without saying so, whether it started the read or continued a link, so a
     round that reaches it is not trusted: the folder is read again in full by ``fetch_page(None, filtered=False)``,
     and older mail is left out here. That read's link has no filter either, so no later round is cut. An older mail
-    it reports as changed is handed on only when ``is_stored``: it may be a stored mail that was edited or moved here.
+    it reports as changed is handed on only when ``is_stored``: it may be a live stored mail that was edited or moved here.
     """
     url = delta_link
     first_page = True
@@ -634,9 +637,17 @@ class OutlookFolderInventoryMixin:
         return bool(running(self.connector_id)) if callable(running) else True
 
     async def _is_mail_stored(self, message_id: str) -> bool:
-        return await self.data_entities_processor.get_record_by_external_id(
+        """Whether a mail older than the Received Date start is still live here: stored, out of the trash, and linked
+        to its folder. After the start is narrowed, a full sync unlinks such mail but keeps the record when its
+        deletion is off, in dry run or stopped at its limit; a change to it must not write it back with its access."""
+        stored = await self.data_entities_processor.get_record_by_external_id(
             self.connector_id, message_id, raise_on_error=True,
-        ) is not None
+        )
+        if stored is None or not is_live_record(stored):
+            return False
+        return await self.data_entities_processor.inheritance_when_unreadable(
+            CollectionNames.RECORDS.value, stored.id, raise_on_error=True, written_back=False,
+        )
 
     async def _nothing_to_write(self, update: RecordUpdate) -> bool:
         """Whether a stored mail that was read again can be left as it is: same content, same folder (a read or flag change).

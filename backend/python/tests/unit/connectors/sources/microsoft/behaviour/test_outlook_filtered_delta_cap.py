@@ -255,6 +255,60 @@ class _CapContract:
         assert "old00002" not in store.records, "older than the window and not stored"
         assert "m00011" in store.records
 
+    async def _narrowed_after_old_mail_was_stored(self, outlook, store, serve, small_cap) -> CappedFolder:
+        """old00001 is stored before the Received Date start moves past it; the folder is then read whole, so its link
+        has no filter and later rounds list older mail too."""
+        box = serve([*(mail(n) for n in range(10)), mail(1, old=True)], cap=small_cap)
+        await outlook.run_sync()
+        filter_by_date(outlook)
+        box.expired = True
+        await outlook.run_sync()
+        assert box.rounds == ["whole", "filtered", "whole"]
+        box.expired = False
+        return box
+
+    async def test_older_mail_unlinked_by_a_full_sync_in_dry_run_is_not_written_back(
+        self, outlook, store, serve, small_cap,
+    ) -> None:
+        box = await self._narrowed_after_old_mail_was_stored(outlook, store, serve, small_cap)
+        # The sweep after the full sync takes the links and grants of mail it did not see; in dry run the record stays.
+        kept = store.records["old00001"]
+        store.records["old00001"] = kept.model_copy(update={"inherit_permissions": False})
+        store.record_permissions["old00001"] = []
+        store.inherit_edges["old00001"] = False
+        written = times_written(store)["old00001"]
+        box.change({**mail(1, old=True, change_key="ck2"), "subject": "Edited"})
+
+        await outlook.run_sync()
+
+        assert times_written(store)["old00001"] == written, "an unlinked mail outside the window is not written again"
+        assert store.inherit_edges["old00001"] is False
+        assert store.record_permissions["old00001"] == []
+
+    async def test_older_mail_still_linked_is_written_on_a_change(self, outlook, store, serve, small_cap) -> None:
+        box = await self._narrowed_after_old_mail_was_stored(outlook, store, serve, small_cap)
+        written = times_written(store)["old00001"]
+        box.change({**mail(1, old=True, change_key="ck2"), "subject": "Edited"})
+
+        await outlook.run_sync()
+
+        assert times_written(store)["old00001"] == written + 1
+        assert store.records["old00001"].record_name == "Edited"
+
+    async def test_older_mail_in_the_trash_is_not_restored_by_a_change(self, outlook, store, serve, small_cap) -> None:
+        box = await self._narrowed_after_old_mail_was_stored(outlook, store, serve, small_cap)
+        store.keep_trash()
+        store._remove("old00001")
+        written = times_written(store)["old00001"]
+        box.change({**mail(1, old=True, change_key="ck2"), "subject": "Edited"})
+
+        await outlook.run_sync()
+
+        assert times_written(store)["old00001"] == written
+        assert "old00001" not in store.records
+        assert "old00001" in store.trash
+        assert "old00001" not in getattr(store, "restored", [])
+
     async def test_a_failure_in_the_second_read_keeps_the_mail_and_saves_no_link(self, outlook, store, serve, small_cap) -> None:
         box = serve([mail(n) for n in range(10)], cap=small_cap)
         filter_by_date(outlook)
