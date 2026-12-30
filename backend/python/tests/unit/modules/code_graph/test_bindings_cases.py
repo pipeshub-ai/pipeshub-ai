@@ -351,3 +351,31 @@ async def test_a_local_that_shadows_the_imported_module_is_no_extension_call(gra
     await index_file("py", "geom/util.py", b"from geom import _fastmath\n\n" + body, "python")
     await _build(graph)
     assert _binding_calls(graph) == set()
+
+
+# --- CodeRabbit round 3 ----------------------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_commented_out_package_is_not_the_package(graph, index_file) -> None:
+    java = b"/*\npackage wrong;\n*/\n// package wrong2;\npackage com.example;\nclass Calc {\n  native int add(int a, int b);\n}\n"
+    await index_file("j", "src/Calc.java", java, "java")
+    await index_file("c", "jni/calc.c", C, "c")
+    await _build(graph)
+    assert _binds(graph) == {("function:Java_com_example_Calc_add", "method:Calc.add")}
+
+
+def test_a_lambda_in_a_class_chain_ends_no_registration() -> None:
+    src = (b"struct Pet { int name; void bark() {} };\nPYBIND11_MODULE(example, m) {\n"
+           b"  py::class_<Pet>(m, \"Pet\")\n    .def(\"name\", [](Pet &p) { return p.name; })\n"
+           b"    .def(\"bark\", &Pet::bark);\n  m.def(\"other\", &other);\n}\n")
+    assert _facts(src, "src/ext.cpp") == {("py:example.Pet", "Pet", None), ("py:example.Pet.bark", "bark", "Pet"),
+                                          ("py:example.other", "other", None)}
+
+
+@pytest.mark.asyncio
+async def test_a_submodules_stub_is_bound_to_its_registration(graph, index_file) -> None:
+    from .test_bindings_pybind import EXT
+    await index_file("cpp", "src/ext.cpp", EXT, "cpp")
+    await index_file("pyi", "example/sub.pyi", b"def mul(a: int, b: int) -> int: ...\n", "python")
+    await _build(graph)
+    assert _binds(graph) == {("function:mul", "function:mul")}

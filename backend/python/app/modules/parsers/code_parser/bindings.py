@@ -32,6 +32,7 @@ _CALLABLE = ("function", "method")
 _PY_DEFS = ("function", "method", "class")
 _JAVA_PACKAGE = re.compile(rb"^\s*package\s+([\w.]+)\s*;", re.M)
 _COMMENTS = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+_JAVA_COMMENTS = re.compile(rb"/\*.*?\*/|//[^\n]*", re.S)
 # A C++ string literal (kept: a registration's names), or a raw string, character literal or comment (blanked: no
 # registration is read in them). A `"//"` in a string is no comment.
 _CPP_STRING_OR_COMMENT = re.compile(
@@ -47,7 +48,6 @@ _DEF = re.compile(r"\b(\w+)\s*\.\s*def\s*\(\s*\"(\w+)\"\s*,\s*&\s*([\w:]+)")
 _CLASS = re.compile(r"\bclass_\s*<\s*([\w:]+)(?![\w:])(?:[^<>]|<[^<>]*>)*>\s*\(\s*(\w+)\s*,\s*\"(\w+)\"")
 _CHAINED = re.compile(r"\.\s*def(?:_static)?\s*\(\s*\"(\w+)\"\s*,\s*&\s*([\w:]+)")
 _SUB = re.compile(r"\b(\w+)\s*=\s*(\w+)\s*\.\s*def_submodule\s*\(\s*\"(\w+)\"")
-_STATEMENT_END = re.compile(r";")
 
 
 def binding_key_of(word: str) -> str | None:
@@ -176,7 +176,7 @@ def _add_word(parsed: ParsedFile, i: int, word: str) -> None:
 def _java(parsed: ParsedFile, src: bytes) -> None:
     if b"native" not in src:
         return
-    found = _JAVA_PACKAGE.search(src)
+    found = _JAVA_PACKAGE.search(_JAVA_COMMENTS.sub(b" ", src))   # `/* package old; */` is no package
     package = found.group(1).decode() if found else ""
     long_forms: dict[str, list[int]] = {}
     for i, sym in enumerate(parsed.symbols):
@@ -217,9 +217,22 @@ def _jni_impls(parsed: ParsedFile) -> None:
         _add_word(parsed, i, f"{BINDS_MARK}jni:{key}{signature or ''}")
 
 
-def _statement(body: str, start: int) -> str:
-    end = _STATEMENT_END.search(body, start)
-    return body[start:end.start() if end else len(body)]
+def _statement_end(code: str, start: int) -> int:
+    """Where the statement ends that *start* is inside the first parentheses of (`class_<Pet>(m, "Pet"|`): its
+    `;` outside brackets (a lambda's `return x;` is inside its braces), or the close of the block holding it.
+    Comments and literal contents are blank in *code*."""
+    depth = 1
+    for i in range(start, len(code)):
+        ch = code[i]
+        if ch in "({[":
+            depth += 1
+        elif ch in ")}]":
+            if not depth:
+                return i
+            depth -= 1
+        elif ch == ";" and not depth:
+            return i
+    return len(code)
 
 
 def _body_end(code: str, start: int) -> int:
@@ -270,7 +283,7 @@ def _pybind(parsed: ParsedFile, src: bytes) -> None:
                 continue
             prefix = f"{prefixes[cls.group(2)]}.{cls.group(3)}"
             registrations.append((prefix, cls.group(1), cls.start()))
-            chain = _statement(code, cls.end())
+            chain = code[cls.end():_statement_end(braces, cls.end())]
             class_spans.append((cls.start(), cls.end() + len(chain)))
             registrations.extend((f"{prefix}.{meth.group(1)}", meth.group(2), cls.end() + meth.start())
                                  for meth in _CHAINED.finditer(chain))
@@ -295,18 +308,24 @@ def _pybind(parsed: ParsedFile, src: bytes) -> None:
                 _add_word(parsed, i, f"{BINDS_MARK}py:{key}")
 
 
-def _stub_module(path: str) -> str:
-    """`pkg/_core.pyi` -> `_core`; `pkg/example/__init__.pyi` -> `example`."""
+def _stub_modules(path: str) -> list[str]:
+    """`pkg/_core.pyi` -> `_core`, `pkg._core`; `example/sub.pyi` -> `sub`, `example.sub` (a submodule's stub,
+    `py:example.sub.<name>`); `pkg/example/__init__.pyi` -> `example`, `pkg.example`. The leaf alone is the module
+    of an extension installed in a package; each longer path a submodule's."""
     parts = path.replace("\\", "/").split("/")
-    stem = parts[-1].rsplit(".", 1)[0]
-    return parts[-2] if stem == "__init__" and len(parts) > 1 else stem
+    parts[-1] = parts[-1].rsplit(".", 1)[0]
+    if parts[-1] == "__init__" and len(parts) > 1:
+        parts.pop()
+    return [".".join(parts[i:]) for i in range(len(parts) - 1, -1, -1) if parts[i]]
 
 
 def _pyi(parsed: ParsedFile, path: str) -> None:
-    module = _stub_module(path)
+    modules = _stub_modules(path)
     for i, sym in enumerate(parsed.symbols):
         if sym.kind in _PY_DEFS and sym.name and not sym.name.startswith("_"):
-            _add_word(parsed, i, f"{BOUND_MARK}py:{module}.{'.'.join((*sym.parent_chain, sym.name.rpartition('.')[2]))}")
+            name = ".".join((*sym.parent_chain, sym.name.rpartition(".")[2]))
+            for module in modules:
+                _add_word(parsed, i, f"{BOUND_MARK}py:{module}.{name}")
 
 
 def mark_bindings(parsed: ParsedFile, src: bytes, language: str, path: str) -> None:

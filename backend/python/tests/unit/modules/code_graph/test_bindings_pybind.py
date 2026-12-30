@@ -185,8 +185,10 @@ async def test_registrations_key_functions_methods_under_their_class_and_submodu
 
 
 async def test_stub_keys_use_the_module_name_of_the_file() -> None:
-    assert _words(b"def add(a, b): ...\ndef _private(): ...\n", "pkg/_core.pyi") == {"function:add": ["bound:py:_core.add"]}
-    assert _words(b"def add(a, b): ...\n", "pkg/example/__init__.pyi") == {"function:add": ["bound:py:example.add"]}
+    assert _words(b"def add(a, b): ...\ndef _private(): ...\n", "pkg/_core.pyi") == {
+        "function:add": ["bound:py:_core.add", "bound:py:pkg._core.add"]}
+    assert _words(b"def add(a, b): ...\n", "pkg/example/__init__.pyi") == {
+        "function:add": ["bound:py:example.add", "bound:py:pkg.example.add"]}
     assert _words(b"def add(a, b): ...\n", "pkg/example.py") == {}
 
 
