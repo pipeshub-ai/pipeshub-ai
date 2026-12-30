@@ -15,6 +15,7 @@ from app.connectors.core.base.data_processor.record_people import (
     link_record_people,
     person_links,
 )
+from app.connectors.sources.slack.common.people import message_authors
 from app.models.entities import (
     CommentRecord,
     DealRecord,
@@ -807,6 +808,13 @@ class TestChatMessageAuthors:
         }
         assert written == 3
         assert all(e["sourceTimestamp"] == 1000 for e in _written(store))
+
+    async def test_a_rebuild_with_no_email_or_name_cached_keeps_the_member_as_author(self) -> None:
+        # A reindex in a fresh process has empty user caches: the member is still found by their source id.
+        store = _store()
+        authors = message_authors([{"user": "src-ann", "text": "hi"}], {}, {})
+        await link_record_people(_message(authors=authors), store, logging.getLogger("t"), may_have_edges=True)
+        assert _edges(store) == {("users/u-ann", "AUTHORED_BY")}
 
     async def test_an_app_or_bot_writer_is_never_linked(self) -> None:
         store = _store()
