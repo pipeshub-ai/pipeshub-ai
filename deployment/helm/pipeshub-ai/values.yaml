@@ -657,6 +657,11 @@ config:
   # Node API processes in each app pod, 1 to 8 (NODEJS_WORKERS; app default 1). Each can use one CPU and takes a few
   # hundred MB, so raise the pod's limits with it.
   nodejsWorkers: ""
+  # An upload to the Node API that sends nothing for this many seconds is cut (UPLOAD_IDLE_TIMEOUT_SECONDS; app default 60).
+  uploadIdleTimeoutSeconds: ""
+  # MiB that uploads held in memory may share in each Node process; past it a new upload is refused with "try again in a
+  # minute" (UPLOAD_MEMORY_BUDGET_MB; app default 512). docker-compose/env.template explains how to size the pod for it.
+  uploadMemoryBudgetMb: ""
   # Seconds one write into Neo4j may last before it is rolled back whole (NEO4J_TRANSACTION_TIMEOUT; app default 120, 0
   # for no limit). The first sync of a large shared folder tree can need several minutes in one write.
   neo4jTransactionTimeout: 900

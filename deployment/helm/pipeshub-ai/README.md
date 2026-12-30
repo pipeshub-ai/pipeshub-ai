@@ -1715,6 +1715,7 @@ These values are empty by default, which leaves the variable unset, except where
 | `config.janitorConversationRecordRedactionDryRun` | `JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN` (`false` empties chat answers that cite a file deleted by an earlier version; `true` makes the whole clean-up of deleted files' text report only. Empty follows the switch stored in the app: if that one turns the removal on, an empty value does not turn it off. With no stored switch they are only counted) |
 | `config.queryMaxTurnsPerWorker` | `QUERY_MAX_TURNS_PER_WORKER` |
 | `config.nodejsWorkers` | `NODEJS_WORKERS` |
+| `config.uploadIdleTimeoutSeconds`, `config.uploadMemoryBudgetMb` | `UPLOAD_IDLE_TIMEOUT_SECONDS`, `UPLOAD_MEMORY_BUDGET_MB` (an upload that sends nothing for that long is cut; uploads held in memory share that many MiB per Node process) |
 | `config.neo4jTransactionTimeout` | `NEO4J_TRANSACTION_TIMEOUT` (seconds one write into Neo4j may last; 900 by default, as with Compose, `0` for no limit) |
 | `config.searchContainerFilter` | `SEARCH_CONTAINER_FILTER` |
 | `config.reranker.url`, `.model`, `.wireFormat` | `RERANKER_URL`, `RERANKER_MODEL`, `RERANKER_WIRE_FORMAT` |
