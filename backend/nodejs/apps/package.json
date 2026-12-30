@@ -120,7 +120,7 @@
     "kysely": "^0.29.7",
     "marked": "^18.1.1",
     "mongodb": "^7.9.0",
-    "mongoose": "^9.13.0",
+    "mongoose": "^9.13.5",
     "multer": "^2.5.0",
     "nodemailer": "^10.2.1",
     "passport": "^0.7.0",
