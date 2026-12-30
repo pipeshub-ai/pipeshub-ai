@@ -35,6 +35,10 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
 _ROUTER = "app.connectors.api.router"
+_COMMENT = {
+    "id": "c1", "discussion_id": "d1", "created_time": _EDITED, "last_edited_time": _EDITED,
+    "rich_text": [{"type": "text", "plain_text": "kept note", "text": {"content": "kept note"}}], "attachments": [],
+}
 
 
 def _record(record_type: RecordType = RecordType.WEBPAGE, revision: str = _EDITED) -> object:
@@ -151,14 +155,40 @@ async def _body(connector: NotionConnector, revision: str = _EDITED) -> bytes:
 async def test_the_syncs_comments_outlive_an_attempt(first: str) -> None:
     notion = _Notion(_page({}))
     connector = _synced(notion)
+    connector._sync_comments[_PAGE_ID] = (_EDITED, {_PAGE_ID: [(_COMMENT, _PAGE_ID)]})
     if first == "fails_after_comments":
         connector._resolve_child_reference_blocks.side_effect = [RuntimeError("boom"), None]
         with pytest.raises(Exception, match="."):
             await _body(connector)
     else:
         await connector._stream_record_once(_record())
-    await _body(connector)
+    assert [b["data"] for b in json.loads(await _body(connector))["blocks"]].count("kept note") == 1
     assert notion.requests["comments"] == 0
+
+
+async def test_a_delivered_page_gives_its_comment_slot_back() -> None:
+    notion = _Notion(_page({}))
+    connector = _synced(notion)
+    await _body(connector)
+    assert connector._sync_comments == {}
+
+
+async def test_delivery_leaves_the_comments_a_later_sync_read() -> None:
+    connector = _synced(_Notion(_page({})))
+    response = await connector._stream_record_once(_record())
+    connector._sync_comments[_PAGE_ID] = ("a-later-revision", {})
+    _ = [chunk async for chunk in response.body_iterator]
+    assert connector._sync_comments[_PAGE_ID] == ("a-later-revision", {})
+
+
+@pytest.mark.parametrize("per_user", [True, False])
+async def test_a_reindex_drops_the_syncs_comments(per_user: bool) -> None:
+    connector = _synced(_Notion(_page({})))
+    connector._load_access_mode = AsyncMock(return_value=per_user)
+    connector.data_entities_processor.reindex_existing_records = AsyncMock()
+    with contextlib.suppress(Exception):  # only the per-user path is fully wired here
+        await connector.reindex_records([_record()])
+    assert connector._sync_comments == {}
 
 
 async def test_a_changed_revision_reads_its_comments_live() -> None:

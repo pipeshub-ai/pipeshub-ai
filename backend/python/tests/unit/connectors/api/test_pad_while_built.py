@@ -25,6 +25,7 @@ from app.connectors.core.base.error.stream_errors import STREAM_PADDED_HEADER
 from app.services.messaging import config as messaging_config
 from app.utils import api_call
 from app.utils.api_call import ApiCallError, ApiCallTimedOut, make_api_call
+from tests.support.eventually import until
 from tests.unit.services.messaging.spool_support import spool  # noqa: F401
 
 if TYPE_CHECKING:
@@ -74,21 +75,23 @@ def blocks() -> StreamingResponse:
 
 
 class Build:
-    """A connector's build: takes ``seconds``, then answers or raises. Records how it ended."""
+    """A connector's build: takes ``seconds`` (or until ``release``), then answers or raises. Records how it ended."""
 
-    def __init__(self, seconds: float, error: Exception | None = None) -> None:
-        self.seconds, self.error = seconds, error
+    def __init__(self, seconds: float, error: Exception | None = None, release: asyncio.Event | None = None) -> None:
+        self.seconds, self.error, self.release = seconds, error, release
         self.cancelled = asyncio.Event()
         self.started = asyncio.Event()
+        self.failed = asyncio.Event()
 
     async def __call__(self, _key: str = "") -> Response:
         self.started.set()
         try:
-            await asyncio.sleep(self.seconds)
+            await (self.release.wait() if self.release else asyncio.sleep(self.seconds))
         except asyncio.CancelledError:
             self.cancelled.set()
             raise
         if self.error:
+            self.failed.set()
             raise self.error
         return blocks()
 
@@ -189,21 +192,23 @@ async def test_the_build_stops_when_the_client_leaves(limits, response_ended, ph
             headers = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 2)
             assert STREAM_PADDED_HEADER.lower().encode() in headers.lower()
         if phase == "quiet":
-            await asyncio.sleep(1.0)  # the build has failed; the response is held open
-            assert not response_ended.is_set()
+            await asyncio.wait_for(build.failed.wait(), 2)
+            assert not await until(response_ended.is_set, timeout=0.5)  # held open although the build failed
         writer.close()
         await asyncio.wait_for((response_ended if phase == "quiet" else build.cancelled).wait(), 1)
 
 
 async def test_past_the_cap_a_download_is_not_padded(limits) -> None:
     limits.setattr(padded_stream, "MAX_PADDED_PER_CONNECTOR", 1)
-    builds = {"first": Build(TOTAL_S + 1), "second": Build(TOTAL_S + 1)}
+    release = asyncio.Event()
+    builds = {"first": Build(0, release=release), "second": Build(60)}
 
     async with served(lambda key: builds[key]()) as url:
         first = asyncio.create_task(download(f"{url}?key=first"))
-        await asyncio.sleep(HEAD_S + 0.2)
+        assert await until(lambda: padded_stream._padded["c-1"] == 1)
         with pytest.raises(ApiCallTimedOut):
             await download(f"{url}?key=second")
+        release.set()
         assert (await first)["data"].strip() == BODY
         await asyncio.wait_for(builds["second"].cancelled.wait(), 1)
     assert padded_stream._padded == {}
@@ -244,10 +249,14 @@ async def test_the_header_lifts_the_overall_limit_only_for_a_spooled_download(li
 
 @pytest.mark.parametrize("connectors", [["c-1"] * 8, ["c-a"] * 4 + ["c-b"] * 4], ids=["one", "two"])
 async def test_each_connector_gets_two_padded_downloads_and_gives_them_back(limits, connectors: list[str]) -> None:
-    builds = {str(i): Build(TOTAL_S + 0.5) for i in range(len(connectors))}
+    release = asyncio.Event()
+    builds = {str(i): Build(0, release=release) for i in range(len(connectors))}
+    refused = len(connectors) - 2 * len(set(connectors))
     async with served(lambda key: builds[key]()) as url:
-        got = await asyncio.gather(
-            *(download(f"{url}?key={i}&cid={cid}") for i, cid in enumerate(connectors)), return_exceptions=True)
+        downloads = [asyncio.create_task(download(f"{url}?key={i}&cid={cid}")) for i, cid in enumerate(connectors)]
+        assert await until(lambda: sum(task.done() for task in downloads) == refused)
+        release.set()
+        got = await asyncio.gather(*downloads, return_exceptions=True)
     padded = [cid for cid, answer in zip(connectors, got, strict=True) if isinstance(answer, dict)]
     assert sorted(padded) == sorted(list(set(connectors)) * 2)
     assert all(isinstance(answer, (dict, ApiCallTimedOut)) for answer in got)
@@ -255,11 +264,12 @@ async def test_each_connector_gets_two_padded_downloads_and_gives_them_back(limi
 
 
 async def test_a_padded_download_that_fails_or_is_left_gives_its_place_back(limits) -> None:
-    builds = {"raises": Build(0.6, ValueError("v")), "left": Build(60)}
+    release = asyncio.Event()
+    builds = {"raises": Build(0, ValueError("v"), release), "left": Build(60)}
     async with served(lambda key: builds[key]()) as url:
         raises, left = (asyncio.create_task(download(f"{url}?key={key}")) for key in builds)
-        await asyncio.sleep(HEAD_S + 0.2)
-        assert padded_stream._padded == {"c-1": 2}
+        assert await until(lambda: padded_stream._padded == {"c-1": 2})
+        release.set()
         left.cancel()
         await asyncio.gather(raises, left, return_exceptions=True)
         await asyncio.wait_for(builds["left"].cancelled.wait(), 1)

@@ -3068,6 +3068,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     encoded = json_str.encode('utf-8')
                     for i in range(0, len(encoded), chunk_size):
                         yield encoded[i:i + chunk_size]
+                    # Reached only once every chunk was taken: the delivered page gives its cache slot back.
+                    cached = self._sync_comments.get(record.external_record_id)
+                    if cached is not None and cached[0] == record.external_revision_id:
+                        del self._sync_comments[record.external_record_id]
 
                 return StreamingResponse(
                     generate_blocks_json(),
@@ -3102,7 +3106,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             if b.source_id and b.sub_type != BlockSubType.CHILD_RECORD and b.source_id != page_id
         ))
         comments_by_block: dict[str, list[tuple[dict[str, Any], str]]] = defaultdict(list)
-        # Kept, not popped: an attempt that fails or is not delivered must not read every block's comments again.
+        # Read here, freed on delivery: an attempt that fails or is not delivered must not read every block's comments again.
         cached = self._sync_comments.get(page_id)
         if cached is not None and revision and cached[0] == revision:
             # The sync read these comments for this very revision: no comments call per block again.
@@ -3134,6 +3138,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 self.logger.debug("No records to reindex")
                 return
 
+            # A reindex reads comments live: ones changed since the sync keep its revision.
+            for record in records:
+                self._sync_comments.pop(record.external_record_id, None)
+
             if await self._load_access_mode():
                 # The source check below reads with one credential and deletes what it cannot
                 # see: in per-user mode that is one user's view, not the source's. The sync
@@ -3157,8 +3165,6 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             gone_count = 0
             gone: list[Record] = []
             for record in records:
-                # A reindex reads comments live: ones changed since the sync keep its revision.
-                self._sync_comments.pop(record.external_record_id, None)
                 try:
                     updated = await self._check_and_fetch_updated_record(record, unchanged_rows)
                     if updated is RECORD_GONE:
