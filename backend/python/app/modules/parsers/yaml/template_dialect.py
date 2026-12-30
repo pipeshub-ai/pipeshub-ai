@@ -215,13 +215,15 @@ _ERB_TAG = TagScan(("<%", "%>"), same_line=True)
 _MUSTACHE_SECTION = re.compile(r"\{\{[#/^]")
 _GO_MARKERS = re.compile(
     r"\{\{-|-\}\}|\.Values\b|\.Release\b|\.Chart\b|\.Capabilities\b"
-    r"|\binclude \"|\btemplate \"|\btoYaml\b|\bnindent\b|\{\{\s*-?\s*(end|if|range|with|define)\b"
+    r"|\binclude \"|\btemplate \"|\btoYaml\b|\bnindent\b|\{\{\s*+(?:-\s*+)?(end|if|range|with|define)\b"
 )
 # A tag where YAML expects a plain scalar to start: at line start (after
 # optional ``- `` list markers) or right after ``key: ``. Quoted positions
 # are excluded because YAML parses those.
+# The repeats are possessive, so a long line is read a fixed number of times. A key may also start at a list marker
+# (``- "a": {{ x }}``); all markers of a line lead to the same colon, so only the first is tried, in a branch of its own.
 _BARE_TAG_POSITION = re.compile(
-    r"^\s*(?:-\s+)*(?:[^\s\"'#{<][^:]*:\s+)?(?:\{\{|\{%|<%)"
+    r"^\s*+(?:(?:-\s++)*+(?:[^\s\"'#{<][^:]*+:\s++)?|-[^:]*+:\s++)(?:\{\{|\{%|<%)"
 )
 
 

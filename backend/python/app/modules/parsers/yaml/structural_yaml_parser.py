@@ -567,10 +567,25 @@ def _mask_tags(text: str, spec: DialectSpec | None) -> str:
     return spec.tag.sub(lambda tag: _MASK_CHAR * len(tag), text)
 
 
+def _after_list_marker(masked: str, at: int) -> int | None:
+    """Offset of what follows the list marker at *at*, or None when there is no marker.
+
+    Markers are walked by offset: cutting each one off would copy the rest of the line every time.
+    """
+    if not masked.startswith("- ", at) and not (at == len(masked) - 1 and masked[at] == "-"):
+        return None
+    at += 1
+    while at < len(masked) and masked[at] == " ":
+        at += 1
+    return at
+
+
 def _opens_block_scalar(text: str, indent: int, spec: DialectSpec | None) -> bool:
-    body = _mask_tags(text.split("\n", 1)[0], spec)[indent:]
-    while body.startswith("- "):
-        body = body[2:].lstrip(" ")
+    masked = _mask_tags(text.split("\n", 1)[0], spec)
+    offset = indent
+    while (after := _after_list_marker(masked, offset)) is not None:
+        offset = after
+    body = masked[offset:]
     split = _split_key(body)
     value = body[split[1]:] if split else body
     return bool(_BLOCK_SCALAR.match(value.strip()))
@@ -596,9 +611,8 @@ def _analyze_content(line: _Line, stack: list[_Frame], spec: DialectSpec | None)
     masked = _mask_tags(first, spec)
     offset = len(first) - len(first.lstrip(" \t"))
     indent = line.indent
-    body = masked[offset:]
 
-    while body.startswith("- ") or body == "-":
+    while (after := _after_list_marker(masked, offset)) is not None:
         while stack and stack[-1].indent > indent:
             stack.pop()
         count = 0
@@ -606,13 +620,10 @@ def _analyze_content(line: _Line, stack: list[_Frame], spec: DialectSpec | None)
             count = stack.pop().count + 1
         item = _path_below(_path_of(stack), f"[{count}]", is_item=True)
         stack.append(_Frame(indent, item, is_seq=True, count=count))
-        skip = 1
-        while skip < len(body) and body[skip] == " ":
-            skip += 1
-        body, offset, indent = body[skip:], offset + skip, indent + skip
+        offset, indent = after, indent + after - offset
 
     is_item = indent != line.indent
-    split = _split_key(body)
+    split = _split_key(masked[offset:])
     if split is not None:
         key_end, value_start = split
         while stack and stack[-1].indent >= indent:
