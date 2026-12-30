@@ -22,6 +22,7 @@ from fastapi.responses import JSONResponse
 
 import app.utils.runtime_threads  # must precede all ML library imports
 from app.api.middlewares.body_limit import BodyLimitMiddleware
+from app.api.middlewares.request_context import RequestContextMiddleware
 from app.api.routes.extraction import (
     CLASSIFY_PATH,
     ENTITIES_PATH,
@@ -142,6 +143,8 @@ app = FastAPI(
 configure_app(app, "extraction")
 # Refuse before the block container is parsed into memory (see the cap in the route module).
 app.add_middleware(BodyLimitMiddleware, limits=dict.fromkeys((CLASSIFY_PATH, ENTITIES_PATH), MAX_CLASSIFY_REQUEST_BYTES))
+# Outermost: each request starts with its own trace id and no org bound.
+app.add_middleware(RequestContextMiddleware)
 
 app.include_router(extraction_router)
 

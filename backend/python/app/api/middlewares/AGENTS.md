@@ -16,14 +16,14 @@ flowchart LR
 
 - `install_request_logging(app)` adds `RequestLogMiddleware`, then `RequestContextMiddleware` outside it, the `HTTPException` hand-over handler and the uvicorn filter. `query_main`, `connectors_main` and `kh_read_main` call it after adding their auth middleware, so the line sees every HTTP refusal (a refused websocket connection writes no request line); `indexing_main` has no auth middleware and calls it too. Those three run uvicorn with its access log off.
 - `query_main` wraps `authMiddleware` in a raw ASGI class of its own (`AuthenticateRequests`). `connectors_main` and `kh_read_main` (the Knowledge Hub read service) both call `install_service_auth(app, open_paths)` (`service_auth.py`), a `BaseHTTPMiddleware`, so the two cannot drift. Both kinds mark a refusal with `mark_request_failure` and answer it themselves. Neither sees a websocket connection, so both apps also add `AuthenticateWebSockets` (`websocket_auth.py`) with their own `authMiddleware` and open-path rule; it closes a refused connection before accepting it (the client gets HTTP 403).
-- `docling_main`, `embedding_main` and `parsing_main` add `RequestContextMiddleware` without `install_request_logging`, so they write no `http.request.end`.
+- `docling_main`, `embedding_main`, `extraction_main` and `parsing_main` add `RequestContextMiddleware` without `install_request_logging`, so they write no `http.request.end`.
 
 ## Files
 
 | File | What it does |
 | --- | --- |
 | `request_log.py` | `install_request_logging`, `RequestLogMiddleware`, `mark_request_failure`, `bind_request_log_fields`, `add_request_log_fields`, `path_log_fields` |
-| `request_context.py` | `RequestContextMiddleware`: sanitises `X-Request-ID` and binds it for the request |
+| `request_context.py` | `RequestContextMiddleware`: sanitises `X-Request-ID` and binds it for the request; starts every HTTP request and websocket connection with no org bound (`fresh_request`) |
 | `auth.py` | `authMiddleware`, `AuthRejected`, `require_scopes`, `require_service_token`, `deny_service_tokens`, `service_token_org`, `PRE_ORG_SERVICE_ROUTES`; `confirmed_role`: wrap `fetch_caller_role` with it in any role check made after sign-in, so no answer from Node is the sign-in 503, never "not an administrator". The one exception is `may_receive_measurement_frames`: it gates optional fields of an answer, not the answer, so no answer from Node within `MEASUREMENT_ROLE_TIMEOUT_S` drops the fields and the turn goes on (a refused token is still 401) |
 | `token_policy.py` | Regular vs service tokens, `ACCEPTED_SERVICE_SCOPES` |
 | `ingest_scope.py` | `accepts_ingest_token`, `route_accepts_ingest`: the only routes a `connector:ingest` token reaches |

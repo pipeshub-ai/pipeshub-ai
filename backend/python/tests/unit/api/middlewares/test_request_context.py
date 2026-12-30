@@ -7,6 +7,7 @@ refactor that drops the sanitizer call or mis-wires the contextvar is caught.
 import pytest
 
 from app.api.middlewares.request_context import RequestContextMiddleware
+from app.core import org_context
 from app.utils import request_context as rc
 
 
@@ -64,6 +65,35 @@ class TestRequestContextMiddleware:
     async def test_context_is_reset_after_request(self):
         await _run([("x-request-id", "clean-id")])
         assert rc.get_context() is None
+
+
+class TestOrgOfAnEarlierRequest:
+    """A server may start a request from the context of an earlier one, with that request's org still bound."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("kind", ["http", "websocket"])
+    async def test_a_request_starts_unbound_and_binds_its_own_org(self, kind: str) -> None:
+        seen: list[str | None] = []
+
+        async def app(scope: dict[str, object], receive: object, send: object) -> None:
+            seen.append(org_context.bound_org_id())
+            org_context.set_request_context(org_context.OrgContext("org-b", "user-b", "user", "jwt", "-"))
+            seen.append(org_context.bound_org_id())
+
+        with org_context.bind(org_context.OrgContext("org-a", "user-a", "user", "jwt", "-")):
+            await RequestContextMiddleware(app)({"type": kind, "headers": []}, _noop_receive, _noop_send)
+            assert org_context.bound_org_id() == "org-a"
+        assert seen == [None, "org-b"]
+
+    @pytest.mark.asyncio
+    async def test_the_org_a_request_bound_is_gone_after_it_even_when_it_fails(self) -> None:
+        async def app(scope: dict[str, object], receive: object, send: object) -> None:
+            org_context.set_request_context(org_context.OrgContext("org-b", "user-b", "user", "jwt", "-"))
+            raise RuntimeError("boom")
+
+        with pytest.raises(RuntimeError, match="boom"):
+            await RequestContextMiddleware(app)(_http_scope(), _noop_receive, _noop_send)
+        assert org_context.peek() is None
 
 
 class TestAdmittedInHeader:
