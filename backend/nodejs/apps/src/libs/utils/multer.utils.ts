@@ -167,7 +167,8 @@ export function meterRequestBytes(
       return;
     }
     let share: UploadReservation | null = null;
-    if (bounds.budget) {
+    // multer passes over a body that is not multipart (one a JSON parser already read), so it holds no upload in memory.
+    if (bounds.budget && isMultipart(req)) {
       share = bounds.budget.tryReserve(isDeclared ? declared : 0);
       if (share === null) {
         res.setHeader('Connection', 'close');
@@ -193,6 +194,7 @@ export function meterRequestBytes(
       settled = true;
       clearTimeout(idle);
       req.off('data', count);
+      req.off('resume', restartIdle);
       next(error);
     };
     const refuse = (error: Error): void => {
@@ -220,6 +222,10 @@ export function meterRequestBytes(
         );
       }
     };
+    // A reader resuming after it paused the request gives the client a full interval again, not the rest of the old one.
+    const restartIdle = (): void => {
+      idle?.refresh();
+    };
     const { idleTimeoutMs } = bounds;
     if (idleTimeoutMs !== undefined) {
       idle = setTimeout(function onIdle() {
@@ -241,8 +247,10 @@ export function meterRequestBytes(
         );
       }, idleTimeoutMs);
       idle.unref();
+      req.on('resume', restartIdle);
       res.once('close', () => {
         clearTimeout(idle);
+        req.off('resume', restartIdle);
       });
     }
     // Attached in the same tick as the reader pipes the request, so no chunk is seen by one and not the other.
@@ -250,6 +258,9 @@ export function meterRequestBytes(
     void upload(req, res, settle);
   };
 }
+
+const isMultipart = (req: Request): boolean =>
+  /^multipart\//i.test(req.headers['content-type'] ?? '');
 
 const meteredMulter = (
   inner: multer.Multer,
@@ -293,7 +304,8 @@ export function createMulter(
     defParamCharset: 'utf8',
   };
   const { idleTimeoutMs, budget } = guard ?? processUploadGuard();
-  const onDisk = rest.dest !== undefined || isOnDisk(rest.storage);
+  // multer's own precedence: an explicit storage engine wins over `dest`, and an empty `dest` means memory.
+  const onDisk = rest.storage ? isOnDisk(rest.storage) : Boolean(rest.dest);
   return meteredMulter(
     multer(withUtf8Names),
     requestByteCap(options),

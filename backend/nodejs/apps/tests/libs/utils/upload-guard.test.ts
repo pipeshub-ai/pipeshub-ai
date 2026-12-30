@@ -266,6 +266,45 @@ describe('F11: an upload that stops arriving is cut', () => {
       await s.close();
     }
   });
+
+  it('a reader that resumes after pausing the request gives the client a full interval again', () => {
+    const clock = sinon.useFakeTimers();
+    try {
+      let paused = true;
+      const req = Object.assign(new EventEmitter(), {
+        headers: {},
+        isPaused: () => paused,
+        pause: () => undefined,
+        unpipe: () => undefined,
+        destroy: () => undefined,
+      });
+      const res = Object.assign(new EventEmitter(), {
+        destroyed: false,
+        setHeader: () => undefined,
+      });
+      let refusal: { statusCode?: number } | undefined;
+      void meterRequestBytes(
+        () => undefined,
+        Number.POSITIVE_INFINITY,
+        undefined,
+        { idleTimeoutMs: 1000 },
+      )(req as unknown as Request, res as unknown as Response, (error) => {
+        refusal = error as { statusCode?: number };
+      });
+      // Paused by the reader at the first tick, so the cutoff waits another interval.
+      clock.tick(1999);
+      paused = false;
+      req.emit('resume');
+      clock.tick(999);
+      expect(refusal, 'cut before a full interval after resuming').to.equal(
+        undefined,
+      );
+      clock.tick(1);
+      expect(refusal?.statusCode).to.equal(408);
+    } finally {
+      clock.restore();
+    }
+  });
 });
 
 describe('F11: uploads held in memory share one budget', () => {
@@ -423,6 +462,70 @@ describe('F11: a share of the budget is given back on every way an upload ends',
     expect([uploadRan, nextCalls]).to.deep.equal([false, 0]);
     expect(guard.budget.holderCount).to.equal(0);
   });
+
+  it('a body that is not multipart takes no share: multer passes over it, so it is answered while the budget is full', async () => {
+    const guard = guardOf(60_000, 6000);
+    const held = guard.budget.tryReserve(6000);
+    const app = express();
+    app.use(express.json());
+    app.post(
+      '/json',
+      createMulter({ storage: multer.memoryStorage(), limits, guard }).single(
+        'file',
+      ),
+      (_req, res) => {
+        res.json({ handled: true });
+      },
+    );
+    app.use(ErrorMiddleware.handleError());
+    const s = await listen(app);
+    try {
+      const answer = await fetch(`http://127.0.0.1:${String(s.port)}/json`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'x' }),
+        signal: AbortSignal.timeout(3000),
+      }).then((r) => r.status);
+      expect(answer).to.equal(200);
+      expect(guard.budget.holderCount).to.equal(1);
+    } finally {
+      held?.release();
+      await s.close();
+    }
+  });
+
+  for (const [name, options] of [
+    [
+      'an explicit memory storage beside `dest`',
+      { storage: multer.memoryStorage(), dest: 'uploads' },
+    ],
+    ['an empty `dest`, which multer keeps in memory', { dest: '' }],
+  ] as const) {
+    it(`${name} takes a share, as multer holds the files in memory`, () => {
+      const guard = guardOf(60_000, 6000);
+      const held = guard.budget.tryReserve(6000);
+      const req = Object.assign(new EventEmitter(), {
+        headers: {
+          'content-type': `multipart/form-data; boundary=${BOUNDARY}`,
+          'content-length': '4000',
+        },
+      });
+      const res = Object.assign(new EventEmitter(), {
+        destroyed: false,
+        setHeader: () => undefined,
+      });
+      let refusal: { statusCode?: number } | undefined;
+      void createMulter({ ...options, limits, guard }).single('file')(
+        req as unknown as Request,
+        res as unknown as Response,
+        (error?: unknown) => {
+          refusal = error as { statusCode?: number };
+        },
+      );
+      expect(refusal?.statusCode).to.equal(503);
+      held?.release();
+    });
+  }
 
   it('a body a parser already read still gets its answer: the request is destroyed but the client is waiting', async () => {
     const guard = guardOf(60_000, 6000);
