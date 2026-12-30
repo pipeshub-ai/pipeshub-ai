@@ -362,6 +362,22 @@ class BuildStateStore:
         )
         return _state_from_row(rows[0]) if rows else None
 
+    async def read_many(self, org_id: str, record_group_ids: list[str]) -> dict[str, BuildState]:
+        """The state of each repo that has one, in one read; raises like ``read``."""
+        if not record_group_ids:
+            return {}
+        rows = await self._graph.get_nodes_by_field_in(
+            collection=CollectionNames.SYNC_POINTS.value, field_name="syncPointKey",
+            field_values=[sync_point_key_for(g) for g in record_group_ids],
+            return_fields=["orgId", "syncPointKey", *_STATE_FIELDS], raise_on_error=True,
+        ) or []
+        out: dict[str, BuildState] = {}
+        for row in rows:
+            group = record_group_id_from_key(row.get("syncPointKey"))
+            if row.get("orgId") == org_id and group and group not in out:
+                out[group] = _state_from_row(row)
+        return out
+
     async def read_or_empty(self, org_id: str, record_group_id: str) -> BuildState:
         return await self.read(org_id, record_group_id) or BuildState(None, False, None)
 

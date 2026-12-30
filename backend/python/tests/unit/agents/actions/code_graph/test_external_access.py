@@ -440,7 +440,18 @@ async def test_repos_route_reports_each_repos_graph_status() -> None:
             return await super().get_nodes_by_filters(collection, filters, return_fields,
                                                       transaction, raise_on_error)
 
-    res = _client(Built()).get("/api/v1/code-graph/repos")
+        async def get_nodes_by_field_in(self, collection, field_name, field_values, return_fields=None,
+                                        transaction=None, raise_on_error=False) -> list[dict]:
+            if collection == "syncPoints":
+                self.state_reads = getattr(self, "state_reads", 0) + 1
+                return [{"orgId": ORG, "syncPointKey": k, **(await self.get_nodes_by_filters(
+                    collection, {"syncPointKey": k}))[0]} for k in field_values]
+            return await super().get_nodes_by_field_in(collection, field_name, field_values, return_fields,
+                                                       transaction, raise_on_error)
+
+    graph = Built()
+    res = _client(graph).get("/api/v1/code-graph/repos")
+    assert graph.state_reads == 1  # CG06 P3: one read for every repo
     by_repo = {r["repo"]: r for r in res.json()["repos"]}
     assert by_repo["acme/shop"]["graph_status"] == "ready"
     assert by_repo["acme/shop"]["last_built_at"] == 1700
@@ -461,6 +472,14 @@ class _Indexing(Repos):
         if collection == "syncPoints":
             return [{"lastEdgeBuildAt": 1700, "edgeBuildStatus": "ready", "graphCommit": "a" * 40}]
         return await super().get_nodes_by_filters(collection, filters, return_fields, transaction, raise_on_error)
+
+    async def get_nodes_by_field_in(self, collection, field_name, field_values, return_fields=None,
+                                    transaction=None, raise_on_error=False) -> list[dict]:
+        if collection == "syncPoints":  # /repos reads every repo's state in one call (CG06)
+            return [{"orgId": ORG, "syncPointKey": k, **(await self.get_nodes_by_filters(
+                collection, {"syncPointKey": k}))[0]} for k in field_values]
+        return await super().get_nodes_by_field_in(collection, field_name, field_values, return_fields,
+                                                   transaction, raise_on_error)
 
     async def has_nodes_by_filters(self, collection, filters=None, in_filters=None, transaction=None) -> bool:
         if self.down:
