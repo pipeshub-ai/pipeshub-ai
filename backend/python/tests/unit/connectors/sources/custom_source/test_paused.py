@@ -308,3 +308,25 @@ def test_a_change_call_removes_although_the_organization_is_owed(w: MemoryWriter
     owed(w)
     accepted(change(w, 6, 7, remove=(BOB,)))
     assert readers(w) == {"ann"}
+
+
+def test_a_stored_organization_grant_does_not_hold_a_removal_back(w: MemoryWriter) -> None:
+    put(w, "item", "i", access(6, "none", ANN, BOB, EVERYONE))
+    pause(w)
+    w.capabilities["org_grants_allowed"] = False
+    decision = only(w, "item", "i", access(7, "none", ANN, EVERYONE))
+    assert decision.writes is not None and decision.error.code == "org_grant_not_allowed"
+    assert "bob" not in readers(w)
+
+
+def test_old_content_with_a_newer_list_that_newly_names_the_organization_is_refused_whole(w: MemoryWriter) -> None:
+    put(w, "container", "c", access(1, "none", DAN))
+    decision = w.push(Change("item", "i", version=5, content=content("t", "b"), container="c",
+                             access=access(6, "none", ANN, BOB)))
+    assert decision.error is None, decision.error
+    pause(w)
+    w.capabilities["org_grants_allowed"] = False
+    stale = Change("item", "i", version=1, content=content("old", "b"), container="c", parent=None,
+                   access=access(7, "none", ANN, EVERYONE))
+    refused(w.push(stale), "source_paused")
+    assert readers(w) == {"ann", "bob"}
