@@ -49,7 +49,11 @@ from app.modules.retrieval.people_filter import (
     resolve_people_refs,
 )
 from app.modules.retrieval.person_identity import Viewer, labels_for
-from app.modules.retrieval.person_roles import PERSON_ROLES, ROLE_NAMES, edge_types_for
+from app.modules.retrieval.person_roles import (
+    OFFERED_ROLE_NAMES,
+    OFFERED_ROLES,
+    edge_types_for,
+)
 from app.modules.retrieval.turn_filters import token_user_id_of
 from app.services.graph_db.interface.graph_db_provider import STRICT_SCOPE_FILTER_KEY
 from app.utils.error_class import log_failure
@@ -86,7 +90,7 @@ NO_PEOPLE = PeopleArgs(clauses=None)
 
 def people_parameter(scope: str) -> ToolParameter:
     """The ``people`` parameter, its role enum and role descriptions taken from the registry."""
-    roles = "; ".join(f"{r.name}: {r.description}" for r in PERSON_ROLES)
+    roles = "; ".join(f"{r.name}: {r.description}" for r in OFFERED_ROLES)
     return ToolParameter(
         name="people",
         type=ParameterType.ARRAY,
@@ -107,7 +111,7 @@ def people_parameter(scope: str) -> ToolParameter:
                 "person": {"type": "string", "description": "A full name, an email, or \"me\"."},
                 "roles": {
                     "type": "array",
-                    "items": {"type": "string", "enum": list(ROLE_NAMES)},
+                    "items": {"type": "string", "enum": list(OFFERED_ROLE_NAMES)},
                     "minItems": 1,
                     "description": "One or more roles; any of them matches.",
                 },
@@ -155,13 +159,13 @@ def parse_people_args(people: object) -> list[_Entry]:
         if isinstance(raw_roles, str):
             raw_roles = [raw_roles]
         if not isinstance(raw_roles, list) or not raw_roles or not all(isinstance(r, str) for r in raw_roles):
-            raise PeopleArgsError(f"{where}.roles needs at least one role: any of {', '.join(ROLE_NAMES)}.")
+            raise PeopleArgsError(f"{where}.roles needs at least one role: any of {', '.join(OFFERED_ROLE_NAMES)}.")
         roles = list(dict.fromkeys(r.strip().lower() for r in raw_roles))
         try:
             edge_types_for(roles)
         except ValueError:
             raise PeopleArgsError(
-                f"{where}.roles names a role that is not known: pass any of {', '.join(ROLE_NAMES)}."
+                f"{where}.roles names a role that is not known: pass any of {', '.join(OFFERED_ROLE_NAMES)}."
             ) from None
         entries.append(_Entry(position=i, person=person, roles=roles))
     return entries

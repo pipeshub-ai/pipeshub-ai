@@ -229,7 +229,10 @@ from app.services.vector_db.symbol_unit_kind import (
 )
 from app.services.vector_db.symbol_unit_kind import is_backfilled as symbol_units_marked
 from app.utils import error_class
-from app.utils.aimodels import model_default_reasoning_effort
+from app.utils.aimodels import (
+    model_custom_reasoning_effort,
+    model_default_reasoning_effort,
+)
 from app.utils.attachment_utils import (
     keep_accessible_attachments,
     resolve_attachments,  # noqa: F401 - re-exported, see above
@@ -1247,11 +1250,12 @@ async def _skills_as_the_caller_may_see_them(
 
 def _stored_default_effort(llm_config: dict[str, Any], model_key: str, logger: Logger) -> dict[str, str]:
     try:
-        effort = model_default_reasoning_effort(llm_config)
+        custom = model_custom_reasoning_effort(llm_config)
+        effort = custom or model_default_reasoning_effort(llm_config)
     except ValueError as e:
         log_event(logger, "agent.model.default_effort_ignored", model_key=model_key, error_type=type(e).__name__)
         return {}
-    return {"defaultReasoningEffort": effort} if effort else {}
+    return {"customReasoningEffort" if custom else "defaultReasoningEffort": effort} if effort else {}
 
 
 async def _enrich_agent_models(agent: dict[str, Any], config_service: ConfigurationService, logger: Logger) -> None:

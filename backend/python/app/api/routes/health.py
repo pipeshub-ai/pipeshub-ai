@@ -8,6 +8,7 @@ import re
 import shutil
 import socket
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import nullcontext
 from http import HTTPStatus
 from logging import Logger
 from typing import Any
@@ -42,6 +43,7 @@ from app.utils.aimodels import (
     STTProvider,
     TTSProvider,
     configured_region,
+    custom_effort_problem,
     get_default_embedding_model,
     get_embedding_model,
     get_generator_model,
@@ -49,6 +51,7 @@ from app.utils.aimodels import (
     get_stt_model,
     get_tts_model,
     iter_model_names,
+    model_custom_reasoning_effort,
     model_default_reasoning_effort,
     openai_async_client_kwargs,
     require_public_endpoint,
@@ -72,6 +75,7 @@ from app.utils.openai_hosts import (
     openai_wrong_host,
     openai_wrong_host_message,
 )
+from app.utils.refused_effort import accepted_efforts, without_substitutes
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import (
     bedrock_access_denied_cause,
@@ -662,6 +666,11 @@ def _provider_answer(e: Exception) -> str:
     return text(body)
 
 
+def _names_model(answer: str, model: str | None) -> bool:
+    """Whether the answer names the model as a whole name: a model ``t`` is not named by "Not Found"."""
+    return bool(model) and re.search(rf"(?<![a-z0-9]){re.escape(model.lower())}(?![a-z0-9])", answer.lower()) is not None
+
+
 async def _model_setup_failed_response(
     kind: str, model_config: dict, model: str, e: Exception,
 ) -> JSONResponse:
@@ -709,7 +718,7 @@ async def _model_setup_failed_response(
         v1 = (
             endpoint_with_v1(provider, configuration.get("endpoint"))
             if code == "model_not_found" and not isinstance(e, ModelNotListedError)
-            and (not model or model.lower() not in _provider_answer(e).lower())
+            and not _names_model(_provider_answer(e), model)
             else None
         )
         return _config_error(
@@ -2184,12 +2193,26 @@ def _validate_context_length(llm_config: dict, model_string: str) -> JSONRespons
 
 
 def _validate_default_reasoning_effort(llm_config: dict, model_string: str) -> JSONResponse | None:
-    """Reject a model default the LLM factory would refuse, before spending a provider call."""
+    """Reject an effort the LLM factory would refuse, before spending a provider call."""
     try:
         model_default_reasoning_effort(llm_config)
+        model_custom_reasoning_effort(llm_config)
     except ValueError as e:
         return _config_error(str(e), llm_config, model_string)
     return None
+
+
+def _custom_effort_refused(e: Exception, llm_config: dict, model_name: str) -> JSONResponse | None:
+    accepted = accepted_efforts(_provider_answer(e))
+    if accepted is None:
+        return None
+    message = (
+        f'{_provider_display_name(llm_config.get("provider"))} refused the custom reasoning effort '
+        f'"{model_custom_reasoning_effort(llm_config)}" for {model_name}.'
+    )
+    accepted = [effort for effort in accepted if effort.lower() != "none"]
+    message += f" It says it takes: {', '.join(accepted)}." if accepted else " Try another value, or choose a level."
+    return _config_error(message, llm_config, model_name, error_code="invalid_settings")
 
 
 async def perform_llm_health_check(
@@ -2211,6 +2234,7 @@ async def perform_llm_health_check(
     # something to report.
     model_name = ""
     friendly_name = llm_config.get("modelFriendlyName", "")
+    check_effort = False
 
     try:
         logger.info("Performing LLM health check for %s with model %s", provider, model_string)
@@ -2231,9 +2255,15 @@ async def perform_llm_health_check(
         # Node registers every name in the list as its own model
         # (`cm_controller.ts`'s model flattening), so every name is checked.
         results: list[dict[str, Any]] = []
+        # Set by a save of the model's settings. Not by rotating a key: a setting the admin is not editing must not block it.
+        check_effort = bool(llm_config.get("checkReasoningEffort")) and bool(model_custom_reasoning_effort(llm_config))
         async with asyncio.timeout(_LLM_HEALTH_TOTAL_TIMEOUT_S):
             for model_name in model_names:
-                result = await _check_one_llm(llm_config, model_name, logger)
+                problem = custom_effort_problem(provider, llm_config, model_name) if check_effort else None
+                if problem is not None:
+                    return _config_error(problem, llm_config, model_name)
+                with without_substitutes() if check_effort else nullcontext():
+                    result = await _check_one_llm(llm_config, model_name, logger)
                 if isinstance(result, JSONResponse):
                     return result
                 results.append(result)
@@ -2304,6 +2334,10 @@ async def perform_llm_health_check(
             logger, e, "LLM health check failed for %s model %s (%s): %s",
             provider, model_string, friendly_name, e,
         )
+        if check_effort and provider_error_code(e) == "invalid_request":
+            refused = _custom_effort_refused(e, llm_config, model_name)
+            if refused is not None:
+                return refused
         return await _model_setup_failed_response("chat model", llm_config, model_name or model_string, e)
 
 

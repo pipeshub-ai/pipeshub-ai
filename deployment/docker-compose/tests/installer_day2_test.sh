@@ -2178,6 +2178,63 @@ for key in NEO4J_PASSWORD MONGO_PASSWORD REDIS_PASSWORD; do for run in "--reconf
   check_exact "$run keeps a $key with a Latin-1 letter" \
     "$(LC_ALL=C grep -a "^$key=" "$work/.env" | od -An -tx1 | tr -d ' \n')" "$(printf '%s=pw12caf\351pw34\n' "$key" | od -An -tx1 | tr -d ' \n')"
 done; done
+
+echo "== --reconfigure keeps the settings that the wizard does not ask about =="
+# Every line the .env template writes as it stands, or as a comment to uncomment, is a setting the operator may have changed.
+fixed="$(sed -n '/^  cat > "$_ENV_STAGE" <[<]ENVFILE$/,/^ENVFILE$/p' "$INSTALLER" | grep -E '^(# )?[A-Z_0-9]+=[^$ ]*$' | sed 's/^# //' | cut -d= -f1)"
+listed="$(sed -n '/^SAVED_FIRST_ENV_KEYS=(/,/^)/p' "$INSTALLER" | sed 1d | tr -d ')' | tr -s ' ' '\n' | sed '/^$/d')"
+check_exact "each of them is in SAVED_FIRST_ENV_KEYS, and nothing else is" \
+  "$(sort <<<"$listed")" "$(sort <<<"$fixed")"
+work="$TMP_ROOT/keeps-settings"; new_install "$work"
+for key in $fixed; do printf '%s=mine-%s\n' "$key" "$key"; done >>"$work/.env"
+(export AWS_ACCESS_KEY_ID=from-the-shell; HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only; echo "$rc" >"$work/rc"; printf '%s' "$out" >"$work/out")
+check_exact "--reconfigure exits 0" "$(cat "$work/rc")" 0
+check_exact "and keeps every one of them, once" "$(for key in $fixed; do grep -E "^$key=" "$work/.env"; done)" \
+  "$(for key in $fixed; do printf '%s=mine-%s\n' "$key" "$key"; done)"
+refute "and prints none of the secrets" "$(cat "$work/out")" "mine-AWS_SECRET_ACCESS_KEY"
+work="$TMP_ROOT/keeps-defaults"; new_install "$work"
+printf '%s\n' LOG_LEVEL= "LOG_MAX_FILE=''" 'BOT_TOKEN="a\"b"' "NEO4J_DATABASE='my db'" >>"$work/.env"
+HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only
+check_exact "an empty setting gets the default again" "$rc $(val "$work" LOG_LEVEL) $(val "$work" LOG_MAX_FILE)" "0 info 15"
+check_exact "a value with a space stays quoted" "$(val "$work" NEO4J_DATABASE)" "'my db'"
+check "a value that cannot be carried over is named" "$out" "BOT_TOKEN was not carried over"
+refute "without showing it" "$out" 'a\"b'
+check_exact "and its line stays in the new .env, empty" "$(grep -c '^BOT_TOKEN=$' "$work/.env")" 1
+check_exact "no temporary copy is left" "$(find "$work" -name '.env.new.*')" ""
+cp "$work/.env" "$work/first"; HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only
+check_exact "a setting at its default keeps its place" "$(grep -n '^OMP_NUM_THREADS=' "$work/.env")" "$(grep -n '^OMP_NUM_THREADS=' "$work/first")"
+work="$TMP_ROOT/keeps-extra"; new_install "$work"
+printf '%s\n' LOG_LEVEL=debug OMP_NUM_THREADS=8 "PIPESHUB_SKIP_SLACKBOT='true'" >>"$work/.env"; printf 'export LOG_LEVEL=warn\n# OMP_NUM_THREADS=4\nNOTE="a\n# OMP_NUM_THREADS=5\nb"\nTHREADS_NOTE=${OMP_NUM_THREADS}\n' >"$work/extra.env"
+PIPESHUB_ENV_EXTRA=extra.env HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only
+check_exact "PIPESHUB_ENV_EXTRA wins over the saved value, its comments do not" \
+  "$rc $(grep -cE '^(export )?LOG_LEVEL=debug' "$work/.env") $(val "$work" OMP_NUM_THREADS)" "0 0 8"
+check_exact "and is the last one in .env" "$(grep -E '^(export )?LOG_LEVEL=' "$work/.env" | tail -1)" "export LOG_LEVEL=warn"
+check_exact "a saved setting stands before the extra file's lines, which may refer to it" \
+  "$(grep -oE '^(OMP_NUM_THREADS|THREADS_NOTE)=' "$work/.env" | tr '\n' ' ')" "OMP_NUM_THREADS= THREADS_NOTE= "
+check_exact "and none of its lines is taken out" "$(grep -A2 '^NOTE=' "$work/.env" | tr '\n' ' ')" 'NOTE="a # OMP_NUM_THREADS=5 b" '
+check "a Slack bot that stays off is named" "$out" "The Slack bot stays off"
+check_exact "PIPESHUB_SKIP_SLACKBOT set by hand stays while the deployment type does" "$(val "$work" PIPESHUB_SKIP_SLACKBOT)" "'true'"
+PIPESHUB_DEPLOY_TYPE=eval HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only
+PIPESHUB_DEPLOY_TYPE=slim HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only
+check_exact "and follows the type when that changes" "$rc $(val "$work" DEPLOY_TYPE) $(val "$work" PIPESHUB_SKIP_SLACKBOT)" "0 slim false"
+work="$TMP_ROOT/keeps-neo4j"; new_install "$work"; cp "$COMPOSE_DIR/docker-compose.external-neo4j.yml" "$work/"
+printf '%s\n' PIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-neo4j.yml NEO4J_USERNAME=extuser NEO4J_DATABASE=extdb \
+  NEO4J_URI=bolt://graph.example.com:7687 >>"$work/.env"
+HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only
+check_exact "an external Neo4j keeps its login and database" "$rc $(val "$work" NEO4J_USERNAME) $(val "$work" NEO4J_DATABASE)" "0 extuser extdb"
+PIPESHUB_COMPOSE_OVERRIDES='' HEALTHY=1 run_in "$work" --reconfigure --replace-overrides --yes --print-env-only
+check_exact "back on the bundled Neo4j its own login is used" "$rc $(val "$work" NEO4J_USERNAME) $(val "$work" NEO4J_DATABASE)" "0 neo4j neo4j"
+check "and a warning says so" "$out" "NEO4J_USERNAME is neo4j again"
+printf '%s\n' NEO4J_USERNAME=extuser >>"$work/.env"; HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only
+check_exact "another login is kept, as it may have been added to the bundled one" "$rc $(val "$work" NEO4J_USERNAME)" "0 extuser"
+check "but named, as the external database may have gone in an earlier run" "$out" "NEO4J_USERNAME was kept and is not neo4j"
+check_exact "without its value" "$(grep -c extuser <<<"$out")" 0
+printf '%s\n' NEO4J_USERNAME=neo4j NEO4J_DATABASE=extdb >>"$work/.env"; HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only
+check "a database that is not neo4j is named too" "$out" "NEO4J_DATABASE was kept and is not neo4j"
+printf '%s\n' 'NEO4J_USERNAME=extuser # note' >>"$work/.env"; HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only
+check_exact "a login that cannot be carried over is not called kept" \
+  "$(grep -c 'NEO4J_USERNAME was kept' <<<"$out") $(grep -c 'NEO4J_USERNAME was not carried over' <<<"$out")" "0 1"
+
 # The keys carried over from the old .env are written by the installer's main shell, with its EXIT trap still to print.
 { echo 'set -euo pipefail'; echo 'die() { echo "$*"; exit 1; }'; echo "trap 'echo leaving' EXIT"
   echo '_carried="$(awk '\''BEGIN { for (i = 0; i < 300; i++) print "K" i "=MARK-SECRET-xxxxxxxxxxxxxxxx" }'\'')"'

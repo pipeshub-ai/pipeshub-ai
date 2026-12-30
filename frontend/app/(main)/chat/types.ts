@@ -44,6 +44,9 @@ export type ResponseTab = "answer" | "sources" | "citation";
  */
 export type ReasoningEffort = "none" | "low" | "medium" | "high" | "max";
 
+/** What a model runs with when a chat chooses nothing: a level, or an effort typed by the admin, which is no level even when it reads like one. */
+export type ModelEffort = ReasoningEffort | { custom: string };
+
 /**
  * Effective reasoning effort applied by the backend (`_reasoning_effort_kwargs`
  * in `backend/python/app/utils/aimodels.py`) when neither the user, the agent
@@ -66,6 +69,13 @@ export function normalizeReasoningEffort(
   value: ReasoningEffort | null,
 ): ReasoningEffort | null {
   return value === "none" ? REASONING_MANDATORY_FALLBACK_EFFORT : value;
+}
+
+export function modelEffort(
+  model: Pick<AvailableLlmModel, 'defaultReasoningEffort' | 'customReasoningEffort'>,
+): ModelEffort | null {
+  const level = normalizeReasoningEffort(model.defaultReasoningEffort ?? null);
+  return level ?? (model.customReasoningEffort ? { custom: model.customReasoningEffort } : null);
 }
 
 // Inline citation for display within answer text
@@ -2177,6 +2187,8 @@ export interface AvailableLlmModel {
   modelFriendlyName: string;
   /** The model's own effort, used when the request sets no reasoningEffort and the agent has no default. Absent when nothing valid is stored; a legacy `none` is shown as Low. */
   defaultReasoningEffort?: ReasoningEffort;
+  /** An effort the admin typed for the model, in place of `defaultReasoningEffort`. */
+  customReasoningEffort?: string;
   /** `local`: a self-hosted model. It thinks only when an effort is chosen; with none, thinking is off. */
   locality?: 'local';
 }
