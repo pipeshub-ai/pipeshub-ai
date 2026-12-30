@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from app.agents.actions.knowledge_graph.ops.record_query import field_guide
+from app.connectors.sources.microsoft.common.outlook_constants import OutlookDefaults
 from app.models.entities import MailRecord, RecordType
 from app.modules.retrieval.record_fields import FIELDS, ROW_SECTIONS, FieldKind, Store
 from app.modules.retrieval.record_query import engine
@@ -42,7 +43,7 @@ def test_subject_is_a_text_field_of_the_mail_node_for_mail_and_group_mail() -> N
     assert (subject.kind, subject.store, subject.property) == (FieldKind.TEXT, Store.MAIL, "subject")
     assert subject.record_types == frozenset({RecordType.MAIL.value, RecordType.GROUP_MAIL.value})
     assert ROW_SECTIONS[Store.MAIL] == "mail"
-    assert "text.phrases" in subject.description
+    assert "never one word" in subject.description and "text.phrases" not in subject.description
 
 
 def test_subject_is_a_property_the_mail_model_writes() -> None:
@@ -69,6 +70,23 @@ def test_a_mail_with_an_empty_subject_has_none() -> None:
     assert field_value(blank, "subject") is None
     assert _verdict({"field": "subject", "missing": True}, blank) is True
     assert _verdict({"field": "subject", "in": [SUBJECT]}, blank) is False
+
+
+@pytest.mark.parametrize("placeholder", [OutlookDefaults.SUBJECT, "(No Subject)", " no subject "])
+def test_a_connectors_placeholder_for_no_subject_is_no_subject(placeholder: str) -> None:
+    # Outlook stores OutlookDefaults.SUBJECT and Gmail "(No Subject)" for a mail that has none.
+    row = _mail("m1", subject=placeholder)
+    assert field_value(row, "subject") is None
+    assert _verdict({"field": "subject", "missing": True}, row) is True
+    assert _verdict({"field": "subject", "missing": False}, row) is False
+
+
+def test_grouping_by_subject_keeps_a_mail_not_read_out_of_the_mails_without_one() -> None:
+    rows = [_mail("m1"), _mail("m2", subject=""), _row("m3")]
+    result = engine._result(q(group_by={"field": "subject"}), rows, approximate=False, app_names={})
+    assert [(g.key, g.count) for g in result.groups] == [(SUBJECT, 1)]
+    assert sorted((g.label, g.count) for g in result.unassigned) == [("(no subject)", 1), ("unknown (subject not read)", 1)]
+    assert result.other_groups_at_least
 
 
 def test_a_mail_whose_row_has_no_mail_part_is_unknown_never_a_miss() -> None:
@@ -101,6 +119,6 @@ def test_a_subject_condition_is_left_to_the_evaluator() -> None:
     assert pushdown(q(where=[{"field": "subject", "in": [SUBJECT]}])) == {}
 
 
-def test_the_tool_text_says_subject_is_matched_whole_and_words_go_in_phrases() -> None:
-    guide = field_guide()
-    assert "subject (a mail's whole subject; a word of it goes in text.phrases)" in guide
+def test_the_tool_text_says_subject_is_matched_whole() -> None:
+    # Phrases read a record's body text, not its subject: the tool text must not send a subject's words there.
+    assert "subject (a mail's whole subject line, never one word of it)" in field_guide()
