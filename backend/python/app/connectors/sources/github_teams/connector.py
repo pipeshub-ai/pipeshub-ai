@@ -23,7 +23,7 @@ to extend ``GitHubTeamsConnector``, overriding only the permission hooks on
 from __future__ import annotations
 
 import math
-from logging import Logger
+from logging import ERROR, WARNING, Logger
 
 from fastapi.responses import StreamingResponse
 
@@ -390,7 +390,8 @@ class GitHubTeamsConnector(BaseConnector):
             if response.success and response.data:
                 self.logger.info("GitHub Teams connection test successful.")
                 return True
-            self.logger.error("GitHub Teams connection test failed: %s", response.error)
+            level = WARNING if response.status_code in (HTTP_UNAUTHORIZED, HTTP_TOO_MANY_REQUESTS) else ERROR
+            self.logger.log(level, "GitHub Teams connection test failed: %s", response.error)
             if response.status_code == HTTP_UNAUTHORIZED:
                 # Say why, rather than the generic "verify your credentials".
                 raise ConnectorInitError(

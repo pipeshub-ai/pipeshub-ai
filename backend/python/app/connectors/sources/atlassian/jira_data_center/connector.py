@@ -88,6 +88,9 @@ from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.core.sync.run_context import note_unread_parts, unread_parts
 from app.connectors.core.work_periods import is_work_period, stream_work_period
 from app.connectors.sources.atlassian.core.apps import JiraDataCenterApp
+from app.connectors.sources.atlassian.core.connection_test import (
+    jira_connection_error,
+)
 from app.connectors.sources.atlassian.core.html_utils import (
     has_unknown_macro_placeholder,
     inline_images_as_markdown,
@@ -6572,8 +6575,11 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             datasource = await self._get_fresh_datasource()
             response = await datasource.get_current_user_v2()
             if response.status != HttpStatusCode.OK.value:
-                raise ApiCallError(f"/myself returned {response.status}", status_code=response.status)
+                raise jira_connection_error(response.status, self.site_url, "Check the username and password, or the personal access token.")
             return True
+        except ConnectorInitError as e:
+            self.logger.warning(f"Jira connection test failed: {e}")
+            raise
         except Exception as e:
             if is_source_outage(e):
                 raise

@@ -860,6 +860,8 @@ class TestDeletedIssuesOnAFreePlan:
 
         (note,) = connector._notification_service.sent
         assert note["title"].endswith("is missing the audit log permission")
+        # Deleted issues are still found, by comparison: the notice must not say they are not.
+        assert "still finds deleted issues" in note["message"]
 
 
 ATTACHMENT = {"id": "900", "filename": "log.txt", "mimeType": "text/plain", "size": 12, "created": "2024-05-02T15:00:00.000+0000"}

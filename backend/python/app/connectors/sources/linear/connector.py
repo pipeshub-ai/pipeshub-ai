@@ -681,7 +681,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             if not org_response.success:
                 if isinstance(rejected := classify(org_response), LinearAuthError):
                     raise rejected
-                raise Exception(f"Failed to connect to Linear: {org_response.message}")
+                dropped = getattr(rejected, "status", None) is None and isinstance(rejected, LinearTransientError)
+                raise ConnectorInitError(self._start_failure_message(rejected, org_response.message)) from (
+                    ConnectionError("no answer from Linear") if dropped else rejected)
 
             org_data = org_response.data.get("organization", {}) if org_response.data else {}
             if not org_data:
@@ -695,8 +697,20 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             return True
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to initialize Linear client: {e}")
+            self.logger.log(
+                logging.WARNING if isinstance(e, ConnectorInitError) else logging.ERROR, f"❌ Failed to initialize Linear client: {e}")
+            if isinstance(e, ConnectorInitError):
+                raise  # already in words for the person, with the outage as its cause
             raise ConnectorInitError(str(e)) from e
+
+    @staticmethod
+    def _start_failure_message(error: Exception | None, answer: str | None) -> str:
+        """What an answer that is not about the credentials means for the person who set the connector up."""
+        if isinstance(error, LinearRateLimited):
+            return "Linear is limiting this account's requests right now. Try again in a few minutes."
+        if isinstance(error, LinearTransientError):
+            return "Linear did not answer the connection test. Try again in a few minutes."
+        return f"Failed to connect to Linear: {answer}"
 
     async def _organization_with_renewed_token(self, refused: GraphQLResponse) -> GraphQLResponse:
         """The organization, asked again after renewing the token Linear refused at start-up. Renewing goes
@@ -705,7 +719,11 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             why = await renew_access_token(self)
         except Exception as e:
             # A renewal that may work next time is no reason to ask the owner to reconnect.
-            raise Exception(f"Linear refused the stored token ({refused.message}), and it could not be renewed now: {e}") from e
+            self.logger.warning(f"Linear refused the stored token ({refused.message}), and it could not be renewed now: {e}")
+            raise ConnectorInitError(
+                "Linear no longer accepts this connector's sign-in, and it could not be renewed just now. Try again in a few "
+                "minutes; if it keeps failing, reconnect Linear in the connector's settings."
+            ) from e
         if why is not None:
             raise LinearAuthError(
                 f"Linear refused the stored token ({refused.message}), and {why}", HttpStatusCode.UNAUTHORIZED.value
@@ -6320,6 +6338,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             else:
                 self.logger.error(f"❌ Connection test failed: {response.message if hasattr(response, 'message') else 'Unknown error'}")
                 return False
+        except ConnectorInitError:
+            raise  # it says why Linear could not be started
         except Exception as e:
             if is_source_outage(e):
                 raise

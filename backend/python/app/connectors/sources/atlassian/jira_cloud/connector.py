@@ -123,6 +123,9 @@ from app.connectors.core.sync.sync_progress import report_throttled
 from app.connectors.core.work_periods import is_work_period, stream_work_period
 from app.connectors.sources.atlassian.core.adf_markdown import adf_to_markdown
 from app.connectors.sources.atlassian.core.apps import JiraApp
+from app.connectors.sources.atlassian.core.connection_test import (
+    jira_connection_error,
+)
 from app.connectors.sources.atlassian.core.html_utils import (
     attachment_images_not_inlined,
     extract_attachment_ids,
@@ -2464,9 +2467,10 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                             title=self._notification_title("is missing the audit log permission"),
                             message=(
                                 "The connector's Jira account lacks the Administrator permission "
-                                "needed to read the audit log, so issues deleted in Jira may still "
-                                "appear in search. Ask a Jira admin to grant it to enable deletion "
-                                "detection."
+                                "needed to read the audit log. PipesHub still finds deleted issues, by "
+                                "comparing each synced project with Jira on every sync, but on large "
+                                "projects a deleted issue can stay in search for a few syncs. Ask a Jira "
+                                "admin to grant the permission to find them sooner."
                             ),
                             payload={
                                 "redirect_link": None,
@@ -8020,7 +8024,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
     async def test_connection_and_access(self) -> bool:
         """Test connection and access to Jira using DataSource.
 
-        Used only on the sync HTTP setup path; callers map False → FE error.
+        Used only on the sync HTTP setup path, which shows the text of a ConnectorInitError and maps False → FE error.
         No inbox notification here (avoids duplicate alerts with the API response).
         """
         try:
@@ -8035,8 +8039,11 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             datasource = await self._get_fresh_datasource()
             response = await datasource.get_current_user()
             if response.status != HttpStatusCode.OK.value:
-                raise ApiCallError(f"/myself returned {response.status}", status_code=response.status)
+                raise jira_connection_error(response.status, self.site_url, "Check the email and API token, or reconnect the OAuth app.")
             return True
+        except ConnectorInitError as e:
+            self.logger.warning(f"Jira connection test failed: {e}")
+            raise
         except Exception as e:
             if is_source_outage(e):
                 raise

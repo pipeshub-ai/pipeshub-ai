@@ -16,6 +16,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 
 from app.connectors.core.base.error.stream_errors import (
+    SOURCE_OUTAGE_HEADER,
     SOURCE_REFUSAL_HEADER,
     connection_failure,
     connector_not_ready,
@@ -668,6 +669,8 @@ class TestOutageStatusFor:
     def test_outage_status(self, cause: int, expected: int) -> None:
         mapped = outage_status_for(self._wrapped(_httpx_status(cause)))
         assert mapped is not None and mapped.status_code == expected
+        # The words name the source: marked, so the gateway shows them.
+        assert mapped.headers == {SOURCE_OUTAGE_HEADER: "1"}
 
     @pytest.mark.parametrize("cause", [401, 403, 404])
     def test_a_refusal_is_not_an_outage(self, cause: int) -> None:

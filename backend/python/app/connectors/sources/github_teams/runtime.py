@@ -389,7 +389,7 @@ class RuntimeHelper:
             # A new sign-in was installed while the check ran; the next call uses it.
             return
         detail = response.api_message or response.error or "Bad credentials"
-        self.logger.error(
+        self.logger.warning(
             "GitHub rejected the connector's sign-in on %s (HTTP 401: %s) and it cannot be renewed (%s). "
             "It was revoked, expired or is wrong, or its OAuth app was removed. The sync stops until "
             "the connector is reconnected.", label, detail, why,

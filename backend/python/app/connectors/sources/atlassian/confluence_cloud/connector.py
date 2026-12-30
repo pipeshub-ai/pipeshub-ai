@@ -1092,7 +1092,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         if status == HttpStatusCode.SUCCESS.value:
             self.logger.info("✅ Confluence connector connection test passed")
             return True
-        self.logger.error(f"Connection test failed with status: {status if status else 'No response'}")
+        self.logger.warning(f"Confluence connection test failed with status: {status if status else 'No response'}")
         message = await self._connection_error_message(status, response)
         raise ConnectorInitError(message) from ApiCallError(message, status_code=status)
 

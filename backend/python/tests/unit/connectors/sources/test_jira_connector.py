@@ -1724,8 +1724,8 @@ class TestTestConnectionAndAccess:
         mock_ds.get_current_user = AsyncMock(return_value=_make_mock_response_fullcov(401))
         connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
 
-        result = await connector.test_connection_and_access()
-        assert result is False
+        with pytest.raises(ConnectorInitError, match=r"rejected the credentials \(HTTP 401\)"):
+            await connector.test_connection_and_access()
 
     @pytest.mark.asyncio
     async def test_exception(self):

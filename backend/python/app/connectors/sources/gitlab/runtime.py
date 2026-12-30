@@ -500,7 +500,7 @@ class RuntimeHelper:
         if self._current_token() != sent_with:
             # A new sign-in was installed while the check ran; the next call uses it.
             return
-        self.logger.error(
+        self.logger.warning(
             "GitLab rejected the connector's credentials (HTTP 401: %s) and they cannot be renewed (%s). The token "
             "was revoked, expired or is wrong, or its OAuth app was removed. The sync stops until the connector is "
             "reconnected.", response.error, why,
