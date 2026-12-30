@@ -2767,6 +2767,26 @@ class TestPlaceholdersInPerUserMode:
         tx.batch_update_nodes.assert_awaited_once_with([{"id": "r-s", "recordName": "Page 1"}], "records")
         assert tx.delete_inherit_permissions_relation_record.await_args_list == (
             [call("r-s", "parent")] if licensed else [])
+        assert processor._access_changed.await_count == int(licensed)
+
+    @pytest.mark.parametrize("fails", ["batch_update_nodes", "delete_inherit_permissions_relation_record"])
+    async def test_a_write_that_fails_part_way_still_drops_cached_access(self, fails: str) -> None:
+        """An edge delete may have committed on its own, and the next run then finds nothing to report."""
+        processor, tx, _ = _dropping_processor(_processor_class(), {})
+        processor.skips_permission_writes = AsyncMock(return_value=False)
+        tx.get_edges_from_node = AsyncMock(return_value=[{"_to": "records/parent"}])
+        tx.delete_inherit_permissions_relation_record = AsyncMock()
+        getattr(tx, fails).side_effect = ValueError("graph")
+        with pytest.raises(ValueError, match="graph"):
+            await processor.hide_placeholder(SimpleNamespace(id="r-s", connector_id="c1", record_name=_SECRET), "Page 1")
+        processor._access_changed.assert_awaited_once_with(["c1"])
+
+    async def test_a_stub_already_hidden_drops_no_cached_access(self) -> None:
+        processor, tx, _ = _dropping_processor(_processor_class(), {})
+        processor.skips_permission_writes = AsyncMock(return_value=False)
+        tx.get_edges_from_node = AsyncMock(return_value=[])
+        await processor.hide_placeholder(SimpleNamespace(id="r-s", connector_id="c1", record_name="Page 1"), "Page 1")
+        processor._access_changed.assert_not_awaited()
 
 
 class TestPagesStoredBeforeAreReplaced:

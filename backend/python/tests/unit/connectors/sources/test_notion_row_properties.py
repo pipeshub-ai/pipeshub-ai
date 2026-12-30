@@ -22,6 +22,7 @@ from app.connectors.sources.notion.per_user import UserConnection, acting_as
 from app.connectors.sources.notion.row_properties import (
     PAGE_FORMAT,
     ROW_FORMAT,
+    hide_page_references,
     row_mark_of,
     shown_columns,
 )
@@ -414,6 +415,14 @@ class TestWorkspaceModeIsUnchanged:
         assert row_mark_of(revision) is None
         assert await _stream(connector, revision) == []
         assert notion.requests["page"] == 0
+
+
+class TestColumnsNamedLikeNotionKeys:
+    def test_a_column_named_type_is_walked_not_looked_up(self) -> None:
+        mention = {"type": "mention", "mention": {"type": "page", "page": {"id": "p"}}, "plain_text": "Secret-Plan"}
+        columns = {"type": {"id": "t", "type": "rich_text", "rich_text": [mention]}}
+        hide_page_references(columns)
+        assert mention["plain_text"] == "another page"
 
 
 class TestTheMarkSaysWhatWasRead:

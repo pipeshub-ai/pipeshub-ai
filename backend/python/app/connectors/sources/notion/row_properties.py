@@ -67,7 +67,7 @@ def hide_page_references[T](node: T) -> T:
         kind = node.get("type")
         if kind == "mention" and isinstance(mention := node.get("mention"), dict):
             _hide_mention(node, mention)
-        elif kind in _CHILD_LABELS and isinstance(child := node.get(kind), dict) and "title" in child:
+        elif isinstance(kind, str) and kind in _CHILD_LABELS and isinstance(child := node.get(kind), dict) and "title" in child:
             child["title"] = _CHILD_LABELS[kind]
         for value in node.values():
             hide_page_references(value)
