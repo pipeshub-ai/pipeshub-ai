@@ -460,6 +460,52 @@ async def test_a_name_lookup_over_its_cap_lists_its_exact_match_instead_of_walki
     assert not any(ch.isdigit() for ch in out["note"])
 
 
+async def test_a_full_legacy_fallback_page_lists_its_lone_readable_match_instead_of_walking_it(monkeypatch) -> None:
+    monkeypatch.setattr(neighbours, "_NAME_CANDIDATE_LIMIT", 1)
+    g = two_repos()
+    g.blocks["k_panel"].update(name="render", qualifiedName="function:render")
+    g.blocks["k_panel"].pop("nameFolded", None)                          # legacy, readable, first in the fallback
+    _named(g, "a0", "render", "rec-d")                                   # indexed but unreadable: the fallback runs
+    _named(g, "zz", "render", g.blocks["k_panel"]["recordId"])
+    g.blocks["zz"].pop("nameFolded")                                     # legacy, readable, past the fallback page
+    out = await get_neighbour_impl(graph_provider=g, connector_id=CONN, org_id=ORG, user_id=USER,
+                                   qualified_name="render")
+    assert out["symbol"] is None and out["truncated"] is True and "stopped before reading every" in out["note"]
+    assert [c["qualified_name"] for c in out["candidates"]] == ["function:render"]
+
+
+async def test_a_short_legacy_fallback_with_one_match_is_still_walked(monkeypatch) -> None:
+    g = two_repos()
+    g.blocks["k_panel"].update(name="render", qualifiedName="function:render")
+    g.blocks["k_panel"].pop("nameFolded", None)
+    _named(g, "a0", "render", "rec-d")
+    out = await get_neighbour_impl(graph_provider=g, connector_id=CONN, org_id=ORG, user_id=USER,
+                                   qualified_name="render")
+    assert out["symbol"]["qualified_name"] == "function:render" and "candidates" not in out and not out.get("truncated")
+
+
+async def test_a_name_lookup_that_stopped_early_with_nothing_readable_says_one_may_be_missing(monkeypatch) -> None:
+    monkeypatch.setattr(neighbours, "_NAME_CANDIDATE_LIMIT", 1)  # budget 4
+    g = two_repos()
+    for i in range(4):
+        _named(g, f"a{i}", "render", "rec-d")                          # unreadable; fill the budget
+    _named(g, "zz", "render", g.blocks["k_panel"]["recordId"])           # readable, past the budget
+    out = await get_neighbour_impl(graph_provider=g, connector_id=CONN, org_id=ORG, user_id=USER,
+                                   qualified_name="render")
+    assert out["neighbors"] == [] and out["truncated"] is True and "may be missing" in out["note"]
+    assert not any(ch.isdigit() for ch in out["note"])
+
+
+async def test_a_capped_name_lookup_whose_sample_the_repo_filter_empties_says_one_may_be_missing(monkeypatch) -> None:
+    monkeypatch.setattr(neighbours, "_NAME_CANDIDATE_LIMIT", 1)
+    g = two_repos()
+    g.blocks["k_panel"].update(name="render", nameFolded="render")
+    _named(g, "zz", "render", g.blocks["k_panel"]["recordId"])           # readable, past the cap
+    out = await get_neighbour_impl(graph_provider=g, connector_id=CONN, org_id=ORG, user_id=USER,
+                                   qualified_name="render", repo="acme/elsewhere")
+    assert out["neighbors"] == [] and out["truncated"] is True and "may be missing" in out["note"]
+
+
 async def test_history_with_no_readable_link_before_the_budget_ran_out_says_one_may_be_missing(monkeypatch) -> None:
     monkeypatch.setattr(history, "_ROW_LIMIT", 1)   # budget: 4 links
     g = _PRs(deny_records=[f"pr-{i}" for i in range(4)])

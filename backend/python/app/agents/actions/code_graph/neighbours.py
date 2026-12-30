@@ -342,14 +342,17 @@ async def _resolve_anchors_by_name(
     if not rows:
         # Blocks projected before nameFolded existed, until the backfill has run.
         # shortcut: this scan has no keyset, so unreadable rows can still take slots under its cap; it only runs until the backfill has.
-        rows = await _readable_only(access, await graph_provider.search_nodes_by_field_terms(
+        raw = await graph_provider.search_nodes_by_field_terms(
             collection=_BLOCKS,
             field_name="name",
             terms=[name],
             filters={"orgId": org_id, "connectorId": connector_id},
             limit=_NAME_CANDIDATE_LIMIT,
             raise_on_error=True,
-        ) or [])
+        ) or []
+        # A full page may have left a match out, before or after the access check.
+        incomplete = len(raw) >= _NAME_CANDIDATE_LIMIT
+        rows = await _readable_only(access, raw)
 
     # The text search scores partial matches, and a walk anchored on a symbol
     # the caller did not name is worse than admitting the name did not resolve.
@@ -698,6 +701,12 @@ async def get_neighbour_impl(
         anchors, file_path = await _resolve_anchors(
             graph_provider, org_id, file_path, qualified_name, connector_id, repo=repo, access=access,
         )
+    if by_name and (name_over or name_incomplete):
+        # The lookup did not read every symbol of that name, so "none" may be wrong; no count, as it may include hidden ones.
+        empty = {**empty, "truncated": True,
+                 "note": (f"The lookup of '{qualified_name}' did not read every symbol of that name, so a match may be "
+                          "missing. Call get_neighbour again with the `file_path` and `qualified_name` of the one you "
+                          "mean.")}
     if not anchors:
         return empty
 
