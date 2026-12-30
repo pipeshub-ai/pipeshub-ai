@@ -35,7 +35,7 @@ graph providers, or the `find_records` agent tool.
 | --- | --- | --- | --- |
 | `source` | value | all | `Record.connectorName` |
 | `record_type` | value | all | `Record.recordType` |
-| `container` | id | all | `Record.recordGroupId` (descendants included) |
+| `container` | id | all | `Record.recordGroupId` (descendants included), or a whole source (below) |
 | `created` | date | all | `Record.sourceCreatedAtTimestamp` (ms) |
 | `updated` | date | all | `Record.sourceLastModifiedTimestamp` (ms) |
 | `status` | value (`Status`) | ticket | `Ticket.status` |
@@ -67,7 +67,12 @@ Field names have aliases too (`FIELD_ALIASES`: a source's own name for a
 field, such as `sprint`, `fix_version`). A domain pack may
 add aliases of its own (`docs/domain-packs.md`); the core's names are read
 first and always win. A value field with fixed values echoes them as
-declared ("Not started" is `not_started`).
+declared ("Not started" is `not_started`). A word many trackers use for such
+a value is read as the one the connectors store for it (`VALUE_ALIASES`:
+"Urgent" is `HIGHEST`); any other word is refused with the values and, where
+the source's own words have a field (`own_words_in`: `source_status` for
+`status` and `state_category`, `project_status` for the `state_category` of a
+project, release or iteration), with that field.
 
 **Normalised fields and source fields.** `points` is the normalised
 estimate, one number per item: a source's story points, estimate or weight,
@@ -190,6 +195,17 @@ line says `not stored or not read`. A row
 shows `state_category`, with the source's status when it says something else
 ("done (Jira: Won't do)", the app named as in the user's apps, else its
 connector).
+
+**"Open" is not the state `open`.** People call every item that is not done
+open; the state `open` holds only the items whose source does not say whether
+work has started, so a tracker that says it stores none. The tool's
+description names the three states that belong together (`not_started`,
+`in_progress`, `open`). When a question names `open` alone, or two of the
+three, one line after the total says how many records its other conditions
+match in the states left out (`policy.OPEN_LEFT_OUT`): a second count by the
+engine, through the same access check, on the first page of such a question
+only. It holds archived records when the question's own count does. One that
+names `not_started` or `in_progress` alone means just that.
 
 A top-level `state_category` or list-field `in` is pushed into the scan as a
 prune of known misses (`state_categories`, `lists`): a record whose type
@@ -358,6 +374,24 @@ limit:      rows per page (default 20, max 50); cursor
 carries no value for the field: no property, or an empty list. It is never
 unknown, and it is decided by the engine, never pushed into the scan.
 
+**Ids, not names.** `container`, `parent`, `inside`, `linked_to` and
+`attached_to` take ids. A name, a key or a link would match nothing, and its
+zero would be called exact, so a value that has not the form of an id (a
+UUID) is refused before any read, with where to look the id up. The form
+alone decides: a name that exists and one that does not get the same words.
+The id of a container in `inside` or `parent`, which walk down from records,
+is refused with the conditions to use only when it is one the asker can reach
+(`EntityAccessContext.record_group_ids`, `app_ids`) or one this turn showed
+them; any other id reads as one that names nothing.
+
+**A whole source as `container`.** A record names the group it is in, never
+its source, and a file uploaded into a knowledge base names no group. So a
+`container` condition whose ids are all sources of the asker (`app_ids`)
+never reaches the store: the engine narrows the connectors it reads to them
+(`engine._without_apps`). Sources and containers inside one in the same
+condition are refused, since the source's records would be missing from an
+exact count.
+
 **A person by name** is resolved by the tool before the engine runs, as
 `find_records_by_person` resolves one (`people.match_people`): `me` is the
 user asking, an email or a full name goes through the provider's
@@ -367,8 +401,11 @@ role. One person with a readable record: the condition takes all their
 nodes and the result says who they are. Several: the reply lists them to
 pick by email (while the install shows emails) or by the id shown with
 namesakes, never a guess; the query does not run. None, for a person
-every match needs (top level, or in `all_of` from there): the reply says so
-and points at search. None, inside `any_of` or `not`: the condition matches
+every match needs (top level, or in `all_of` from there): the reply says so,
+points at search and names the members who share a word of the name
+(`members.similar_members`): none but those `find_members` lists for that
+word, none in a run that tool is kept from, and not one of exactly the name
+asked, who then has no readable record and reads as a name no one has. None, inside `any_of` or `not`: the condition matches
 nothing (`NO_PERSON_ID`), the rest of the query runs, and the result says the
 name is no one linked to a readable record. A name no one has and one whose
 people share no readable record with the user read the same either way. A
@@ -463,7 +500,16 @@ there are.
   turning it on are listed beside that constant.
 - `not_exact`: fixed lines that withhold "exact" from a total that is not
   approximate (a hierarchy zero the source has not confirmed, a membership
-  awaiting a re-sync).
+  awaiting a re-sync, a source whose role carriers are not known yet while a
+  record the asker can open waits for them: "nobody assigned" as the first
+  question to a new source; not for the commenter role, which role carriers
+  never decide and which has its own line, see "Commenters").
+- `kinds`: the record types behind the total, `lacking`,
+  `included_without_value` and the matches without the value grouped by
+  (grouped by commenter, those whose commenters were not read apart). The
+  answer names them ("By type: 280 TICKET, 1 FILE."), so that an
+  attached file is not told as a ticket, unless the question keeps to one
+  record type or the count stopped.
 - `value`: the aggregate, over admitted rows only.
 - `groups`: `[{key, label, count, value}]`, top N by count; `groups_capped`
   when more distinct keys than `MAX_GROUP_KEYS` were met, and, for a grouping
@@ -516,7 +562,8 @@ there are.
   records only; like every count, a lower bound when `approximate`. It is for
   code that calls the engine: the tool's answer never states it.
 - `rows`: a page, readable names first (title, type, source, status, people
-  by role, dates, amount), with record ids for fetch. Where the request's
+  by role, dates, amount), with record ids for fetch. A row also states each
+  date and number the question filters or sorts by (`due`). Where the request's
   policy has no people and companies (`KnowledgeGraphPolicy.people_and_companies`)
   a row carries no person or organisation: the engine drops them from every
   row as it reads it, so rows, possible matches and the judge's input hold
@@ -1134,7 +1181,10 @@ It is a bounded hybrid search beside the engine
   contradicting fact (another assignee in the role, another status,
   another value of an attribute, outside the window or container) drops it, as
   does a type that never carries a field a condition asks about (a file, for a
-  label); what the graph cannot tell (no
+  label) and, for an assignee, a ticket or pull request nobody is assigned to
+  whose connector is known to write assignees and whose own node names none
+  either (`assigneeStated`: an assignee the sync could not link has no edge);
+  what the graph cannot tell (no
   person or organisation edge, no field, not classified, no extracted
   mention) makes it a possible match.
 - **Role carriers**: a missing person edge is unknown only for a record type

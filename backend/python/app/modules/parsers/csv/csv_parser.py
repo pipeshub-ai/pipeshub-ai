@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import re
 import sys
 from collections.abc import Callable
 from datetime import datetime
@@ -481,6 +482,10 @@ class CSVParser:
         # Try to convert to boolean
         if value.lower() in ("true", "false"):
             return value.lower() == "true"
+
+        # A leading "+" or zero marks a code or phone number, not a quantity
+        if re.match(r"\s*(\+|-?0\d)", value):
+            return value
 
         # Try to convert to integer
         try:
