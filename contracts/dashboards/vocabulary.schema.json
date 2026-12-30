@@ -232,7 +232,8 @@
         "amount",
         "content_state",
         "channel_type",
-        "shared_channel"
+        "shared_channel",
+        "in_thread"
       ]
     },
     "Alias": {
