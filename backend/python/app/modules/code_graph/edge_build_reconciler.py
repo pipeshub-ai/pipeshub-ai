@@ -178,7 +178,7 @@ async def request_held_builds(
     *,
     now_ms: int | None = None,
 ) -> int:
-    """Owe a build for every built repo, not owed one, that has unfinished records.
+    """Owe a build for every built repo, not owed one, that has unfinished records or saved records a build went around.
 
     Its last finished file saw them and asked for nothing, so without this nobody measures how long they stay unfinished and the
     repo's edges wait on a record that never finishes. Records a build already went ahead without owe one only when something else
@@ -195,9 +195,11 @@ async def request_held_builds(
             if state.pending or state.last_build is None:
                 continue
             if not await group_has_unfinished_records(graph_provider, org_id, group_id):
-                continue
+                # Files a build went around finished since, and the build their last one asked for was lost: one build clears the count.
+                if not state.stuck_files:
+                    continue
             # Deletions and a full rebuild are owed too: a delete asks for nothing while a file is unfinished.
-            if state.stuck_files and await count_unfinished_records(graph_provider, org_id, group_id) <= state.stuck_files \
+            elif state.stuck_files and await count_unfinished_records(graph_provider, org_id, group_id) <= state.stuck_files \
                     and not await records_updated_since(graph_provider, org_id, group_id, state.last_build) \
                     and state.full_request_id is None \
                     and not (await deleted_files.pending(graph_provider, org_id, group_id)).keys:

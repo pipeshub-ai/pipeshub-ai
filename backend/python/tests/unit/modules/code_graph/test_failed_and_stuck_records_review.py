@@ -211,6 +211,17 @@ async def test_the_held_sweep_skips_a_repo_that_has_nothing_unfinished() -> None
 
 
 @pytest.mark.asyncio
+async def test_the_held_sweep_owes_a_build_when_records_built_around_have_since_finished() -> None:
+    """The last stuck file finished but its build request was lost: the saved gap is rebuilt, not left partial."""
+    graph = _Repo({"a": ("COMPLETED", "src/a.py")})
+    graph.points[KEY] = {**OWED, "edgeBuildPending": False, "edgeBuildStatus": "partial", "edgeBuildStuckFiles": 1,
+                         "lastEdgeBuildAt": T0}
+    with org_context.system("test"):
+        assert await edge_build_reconciler.request_held_builds(graph, MagicMock(), now_ms=T0 + HOUR) == 1
+    assert graph.points[KEY]["edgeBuildPending"] is True
+
+
+@pytest.mark.asyncio
 async def test_the_sweep_loop_runs_the_held_sweep(monkeypatch) -> None:
     import asyncio
 
