@@ -2249,6 +2249,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except Exception as e:
             error_class.log_failure(logger, "migration.gitlab_item_keys.failed", e, include_error_text=False)
 
+        # Linear's "No priority" is stored as no value from this release on; the tickets stored before hold UNKNOWN.
+        try:
+            from app.migrations.linear_no_priority_migration import (
+                run_linear_no_priority_rewrite_at_startup,
+            )
+
+            app.state.linear_no_priority_task = spawn_detached(
+                run_linear_no_priority_rewrite_at_startup(graph_provider, app_container.config_service(), logger),
+                name="linear_no_priority",
+            )
+        except Exception as e:
+            error_class.log_failure(logger, "migration.linear_no_priority.failed", e, include_error_text=False)
+
         # After the drain: once a licence key is entered, it queues the full sync that lifts each limited connector;
         # when the licence lapses, it limits the connectors that copy access.
         from app.connectors.core.sync.licence_lift import watch_licence
@@ -2516,7 +2529,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         "flat_storage_migration_task", "skill_resources_blob_migration_task",
         "stale_sync_repair_task", "licence_watch_task", "janitor_task", "first_sync_watch_task",
         # generated_code_requeue_task is detached: cancelling the start-up task does not stop it, and it publishes events
-        "generated_code_requeue_task", "gitlab_item_keys_task",
+        "generated_code_requeue_task", "gitlab_item_keys_task", "linear_no_priority_task",
     ):
         task = getattr(app.state, task_name, None)
         if task is not None and not task.done():

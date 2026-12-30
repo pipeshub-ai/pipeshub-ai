@@ -309,6 +309,15 @@ carries a list field or a state category is neither: it is in `never_carried`,
 on a line of its own ("5 are of a kind whose labels we do not keep"), which does
 not say that the source has none.
 
+**A ticket with no priority holds no value.** The source's "no priority" is
+stored as no value on every source, so it is a match for `priority missing:
+true` and a miss for `priority in [UNKNOWN]`. `UNKNOWN` is a priority the
+source holds that maps to no `Priority` value (Zendesk still writes it for a
+ticket without one). Linear's "No priority" (priority 0) was stored as
+`UNKNOWN` until a run-once rewrite at start-up
+(`app/migrations/linear_no_priority_migration.py`) cleared it on every store,
+so counts of Linear tickets missing a priority, and of `UNKNOWN`, moved then.
+
 **Not classified yet is unknown too.** Topics, categories, subcategories,
 departments, languages and an organisation's `MENTIONS` edges are written by
 classification. With the Labs flag `ENABLE_CLASSIFY_ON_FIRST_USE`

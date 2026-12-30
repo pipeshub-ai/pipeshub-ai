@@ -462,7 +462,9 @@ class Priority(str, Enum):
     HIGHEST = "HIGHEST"
     CRITICAL = "CRITICAL"
     BLOCKER = "BLOCKER"
-    UNKNOWN = "UNKNOWN"  # For unmapped or missing priority values
+    # The source holds a priority that maps to none of the above. An item with no priority stores no value, so the record
+    # query counts it as missing; Zendesk still writes UNKNOWN for a ticket without one.
+    UNKNOWN = "UNKNOWN"
 
 
 class Status(str, Enum):

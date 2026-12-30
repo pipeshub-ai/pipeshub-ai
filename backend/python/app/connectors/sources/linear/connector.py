@@ -127,6 +127,7 @@ from app.connectors.sources.linear.listing_checkpoint import (
     ListingCheckpoint,
     ListingRun,
 )
+from app.connectors.sources.linear.priority import issue_priority
 from app.connectors.sources.linear.record_removal import RecordRemover
 from app.connectors.sources.linear.source_reconciler import (
     DISCUSSION_SYNC_POINT_KEY,
@@ -2003,14 +2004,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         else:
             record_name = issue_id
 
-        priority_num = issue_data.get("priority")
-        if priority_num is None:
-            priority_str = None
-        elif priority_num == 0:
-            priority_str = "none"
-        else:
-            priority_str = {1: "Urgent", 2: "High", 3: "Medium", 4: "Low"}.get(priority_num)
-        priority = self.value_mapper.map_priority(priority_str)
+        priority = issue_priority(issue_data, stub)
 
         state = issue_data.get("state") or {}
         status = self.value_mapper.map_status(state.get("name"))
@@ -4291,18 +4285,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             self.logger.debug(f"Issue {issue_id} has no team_id, cannot create record without team association")
             raise ValueError(f"team_id is required but was {team_id}")
 
-        # Priority mapping
-        priority_num = issue_data.get("priority")
-        if priority_num is None:
-            priority_str = None
-        elif priority_num == 0:
-            priority_str = "none"  # Linear priority 0 = no priority
-        else:
-            priority_map = {1: "Urgent", 2: "High", 3: "Medium", 4: "Low"}
-            priority_str = priority_map.get(priority_num)
-
-        # Map to standard Priority enum
-        priority = self.value_mapper.map_priority(priority_str)
+        priority = issue_priority(issue_data, existing_record)
 
         # State information - map to standard Status enum
         state = issue_data.get("state", {})
