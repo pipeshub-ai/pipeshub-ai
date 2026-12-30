@@ -214,7 +214,7 @@ Custom fields (a Jira custom field, a help desk's ticket fields) become record a
 `FieldSpec` (immutable field id, label, value kind, cardinality, aliases, and `audiences`, the classes of person the
 source shows the field to; `None` when the source does not say), `plain_value` reads one value, `record_fields` says
 where a list-call item keeps its values (either may give an `Unreadable` reason for a value the payload holds only in
-part, a group, or a value it cannot read: the kit then stores the unreadable marker, never the part that was read; `plain_value` gives `None` only for a value that holds nothing, and every other value it cannot read is an `Unreadable`, since the kit stores no key for `None`), `field_order` is a stable order in which a new field sorts last, and
+part, a group, or a value it cannot read: the kit then stores the unreadable marker, never the part that was read; `plain_value` gives `None` only for a value that holds nothing, and every other value it cannot read is an `Unreadable`, since the kit stores no key for `None`; `unlisted_field` says what a fetched field the payload does not list at all is: by default it holds nothing, and a source whose payload lists every field of a record's kind, empty ones too, answers `Unreadable` so a missing one reads as unknown), `field_order` is a stable order in which a new field sorts last, and
 `record_audiences` names every class of person who can open a record. `AttributeKit` (`kit.py`) does the rest:
 it keys each field `<connector id>/<field id>` (`<connector id>/<kind>:<field id>` when the `FieldSpec` names a `kind`, for
 a source whose typed fields are of several sorts; keys are stored with every value, so neither may change later). A

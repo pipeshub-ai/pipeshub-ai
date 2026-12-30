@@ -187,7 +187,7 @@ def test_a_page_that_is_not_a_row_has_no_values() -> None:
     assert _values(world.ROWS[4]) == {}
 
 
-def _row_with(**changes: Any) -> dict[str, Any]:
+def _row_with(**changes: dict[str, Any] | None) -> dict[str, Any]:
     """The first Tasks row with properties replaced by name (None removes one)."""
     row = copy.deepcopy(world.ROWS[0])
     for name, prop in changes.items():
