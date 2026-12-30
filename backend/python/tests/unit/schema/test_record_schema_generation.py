@@ -19,12 +19,14 @@ import pytest
 from app.schema.arango.documents import (
     AGENT_SKILLS_SCHEMA_GENERATION,
     APP_SCHEMA_GENERATION,
+    MESSAGE_SCHEMA_GENERATION,
     RECORD_GROUP_SCHEMA_GENERATION,
     RECORD_SCHEMA_GENERATION,
     USER_SCHEMA_GENERATION,
     agent_skill_versions_schema,
     agent_skills_schema,
     app_schema,
+    message_record_schema,
     record_group_schema,
     record_schema,
     user_schema,
@@ -93,6 +95,7 @@ RECORD_GROUPS_PINNED = {
     # here only; 4 is above both.
     4: "7748e9c7d68b5c7e8db83c7d18ef1208ed57f7458307d139ef1929ea778ccf65",  # 3 + sourceAttributes, attrRev, changedAt (group subjects)
     5: "f071595bd793614ba9c9800663995b4e92e172ff1f1cf5421a506bb91c2af301",  # + CONTAINER groupType, CUSTOM SOURCE connectorName
+    6: "173f4e0b137fc2f2f3868696e9ff4a892ff36d4f1da0af259fc40bcfe1c6105a",  # + channelType, channelSharing, pinsReadAtTimestamp
 }
 # Change app_schema's rule -> bump APP_SCHEMA_GENERATION, then pin the new hash here.
 APPS_PINNED = {
@@ -137,6 +140,11 @@ APPS_PINNED = {
     20: "f2d5a3f30aa713dcd2ae67f2d148832a408d1330ae03411c71a813369d794dc7",  # + accessLimitHeldBy
     21: "6dd2e2e0048bac3b0182bec5a2c3ed4d5cb8c215784b4cf19f11826def1628c8",  # + accessLimit NONE, the custom source's fields, accessCheckPending
     22: "17bb4fcbb5d93c357d3c06279514930abdb414959b45423232435d443392ea4d",  # + commentersBackfilled
+    23: "7551cd75354b554d17c7ebdcc048cf1c7dbf22682c85a646c79cfafb3facab9b",  # + chatAuthorsCursor, chatAuthorsClaim, chatAuthorsClaimUntil, chatAuthorsVersion
+}
+# Change message_record_schema's rule -> bump MESSAGE_SCHEMA_GENERATION, then pin the new hash here.
+MESSAGES_PINNED = {
+    1: "b21a6163db543059aab6f965d14b6fffb45d2739b9252f2d09b41a51415c080a",  # + hasAttachments, hasLinks, hasEdits, isPinned
 }
 
 
@@ -184,6 +192,21 @@ def test_only_the_records_schema_message_is_a_narrowing() -> None:
     assert is_record_schema_error('{"errorNum":1620,"errorMessage":"Document does not match the record schema."}')
     assert not is_record_schema_error('{"errorNum":1620,"errorMessage":"Document does not match the file record schema."}')
     assert not is_record_schema_error('{"errorNum":1200,"errorMessage":"Document does not match the record schema."}')
+
+
+def test_the_messages_rule_hash_is_pinned_to_its_generation() -> None:
+    assert MESSAGE_SCHEMA_GENERATION in MESSAGES_PINNED, "a new generation needs its rule hash pinned here"
+    assert _hash(message_record_schema) == MESSAGES_PINNED[MESSAGE_SCHEMA_GENERATION], (
+        "message_record_schema changed: raise MESSAGE_SCHEMA_GENERATION and pin the new hash in this file"
+    )
+    assert generation_of_schema(message_record_schema) == MESSAGE_SCHEMA_GENERATION
+
+
+def test_the_chat_flags_are_booleans_that_are_never_null() -> None:
+    """Absent is unknown; a stored null would read as neither, so the schema refuses it."""
+    props = message_record_schema["rule"]["properties"]
+    for name in ("hasAttachments", "hasLinks", "hasEdits", "isPinned"):
+        assert props[name] == {"type": "boolean"}, name
 
 
 def test_the_record_groups_rule_hash_is_pinned_to_its_generation() -> None:
