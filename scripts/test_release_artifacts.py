@@ -39,6 +39,7 @@ def refs(*named: tuple[str, str], total: int | None = None) -> dict[str, Any]:
 
 
 RELEASE_REFS = refs(("tag", "v*"), ("branch", "main"), ("branch", "release/*"))
+TAGS_ONLY = refs(("tag", "v*"))
 RULED = [{"target": "tag", "enforcement": "active",
           "conditions": {"ref_name": {"include": ["refs/tags/v*", "refs/tags/v*/**/*"], "exclude": []}},
           "rules": [{"type": "creation"}, {"type": "update"}, {"type": "deletion"}]}]
@@ -197,13 +198,14 @@ class Preflight(Sandbox):
 
     def signing_step(self, tree: Path, rulesets: list[dict[str, Any]] | None = RULED, environment: bool = True,
                      ref_type: str = "tag", signing: str = "keyless",
-                     repository: str = "o/r", publishing: Any = REVIEWED, accepts: Any = RELEASE_REFS,
+                     repository: str = "o/r", publishing: Any = REVIEWED, accepts: Any = RELEASE_REFS, build: Any = TAGS_ONLY,
                      token_outside: str = "false") -> subprocess.CompletedProcess[str]:
         found = json.dumps(REVIEWED if environment else {"message": "Not Found"})
         listed = "\n".join(str(n) for n in range(len(rulesets or [])))
         for n, ruleset in enumerate(rulesets or []):
             (self.dir / f"ruleset-{n}.json").write_text(json.dumps(ruleset))
         self.stub("gh", f"""case "$2" in
+  */environments/release-build/deployment-branch-policies*) echo '{json.dumps(build)}' ;;
   */environments/dockerhub-publish/deployment-branch-policies*) echo '{json.dumps(accepts)}' ;;
   */environments/dockerhub-publish) echo '{json.dumps(publishing)}' ;;
   */environments/*) echo '{found}'; exit {0 if environment else 1} ;;
@@ -215,15 +217,18 @@ esac""")
                          GITHUB_REPOSITORY=repository, ENVIRONMENT_JSON=str(self.dir / "environment.json"),
                          TAG_RULESETS_JSON=str(self.dir / "rulesets.json"),
                          PUBLISH_ENVIRONMENT_JSON=str(self.dir / "publishing.json"),
-                         PUBLISH_REFS_JSON=str(self.dir / "publishing-refs.json"), HUB_TOKEN_OUTSIDE=token_outside)
+                         PUBLISH_REFS_JSON=str(self.dir / "publishing-refs.json"),
+                         BUILD_REFS_JSON=str(self.dir / "build-refs.json"), HUB_TOKEN_OUTSIDE=token_outside)
 
-    def test_no_run_gets_the_push_token_without_a_reviewer(self) -> None:
+    def test_no_run_gets_the_push_token_without_a_tag_or_a_reviewer(self) -> None:
         tree = self.tagged_tree("1.4.0", "1.4.0")
         tags = ("tag", "v*")
         refused = [({"publishing": p}, "dockerhub-publish") for p in ({"message": "Not Found"}, {"protection_rules": []})]
         refused += [({"accepts": a}, "dockerhub-publish") for a in (
             {"message": "Not Found"}, refs(), refs(("branch", "main")), refs(tags, ("branch", "*")), refs(tags, ("tag", "*")),
             refs(tags, ("branch", "v*")), refs(tags, total=2))]
+        refused += [({"build": b}, "release-build") for b in (
+            {"message": "Not Found"}, refs(), RELEASE_REFS, refs(tags, ("branch", "main")), refs(tags, ("tag", "*")), refs(tags, total=2))]
         for kw, words in (*refused, ({"token_outside": "true"}, "DOCKERHUB_TOKEN"), ({"token_outside": ""}, "DOCKERHUB_TOKEN")):
             for ref_type in ("tag", "branch"):
                 with self.subTest(kw=kw, ref_type=ref_type):
@@ -231,15 +236,28 @@ esac""")
                     self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                     self.assertIn(words, done.stdout)
 
-    def test_each_job_with_the_push_token_is_in_a_reviewed_environment(self) -> None:
+    def test_each_job_with_the_push_token_is_in_its_environment(self) -> None:
         release_jobs = jobs("release-publish.yml")
-        signing = {"sign", "mirror-ghcr", "chart", "offline-bundle"}
+        build = "${{ github.event_name == 'push' && 'release-build' || 'dockerhub-publish' }}"
+        # A fork that signs with a key keeps it in release-signing, behind the reviewers.
+        after = "${{ vars.RELEASE_SIGNING == 'key' && 'release-signing' || 'release-build' }}"
         # The preflight only asks whether the token is set where it must not be.
         holders = {name for name, job in release_jobs.items() if "secrets.DOCKERHUB_TOKEN }}" in str(job)}
-        self.assertEqual(holders - signing, {"build", "build-sandbox", "build-stores", "promote"})
-        for name in holders:
-            self.assertIn("release-signing" if name in signing else "dockerhub-publish",
-                          release_jobs[name].get("environment", ""), name)
+        self.assertEqual({name: release_jobs[name].get("environment") for name in holders}, {
+            "build": build, "build-sandbox": build, "build-stores": build, "promote": "dockerhub-publish",
+            "sign": "${{ github.ref_type == 'tag' && 'release-signing' || 'release-rehearsal' }}",
+            "mirror-ghcr": "release-build", "chart": after, "offline-bundle": after})
+        # Another workflow on a tagged commit would give the token to whoever can start it from the tag.
+        self.assertEqual([p.name for p in sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
+                          if re.search(r"release-build\b|DOCKERHUB_TOKEN", p.read_text(encoding="utf-8"), re.I)], ["release-publish.yml"])
+
+    def test_what_has_no_approval_of_its_own_waits_for_the_two_that_have(self) -> None:
+        release_jobs = jobs("release-publish.yml")
+        for name in ("mirror-ghcr", "chart", "offline-bundle"):
+            job = release_jobs[name]
+            self.assertLessEqual({"sign", "promote"}, set(job["needs"]), name)
+            self.assertIn("needs.promote.outputs.published == 'true'", job["if"], name)
+            self.assertNotRegex(job["if"], r"always\(\)|cancelled\(\)|failure\(\)", name)
 
     def test_the_workflow_step_fails_closed(self) -> None:
         tree = self.tagged_tree("1.4.0", "1.4.0")
@@ -249,6 +267,7 @@ esac""")
         done = self.signing_step(tree, rulesets=[other, *RULED])
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         for kw, words in (({"environment": False}, "release-signing"), ({"rulesets": []}, "tag ruleset"),
+                          ({"rulesets": [], "signing": ""}, "tag ruleset"),
                           ({"rulesets": None}, "tag ruleset"), ({"rulesets": [other]}, "tag ruleset")):
             with self.subTest(kw=kw):
                 done = self.signing_step(tree, **kw)
@@ -697,10 +716,8 @@ class OwnSigningKey(Sandbox):
 class SigningGuards(unittest.TestCase):
     """The conditions that keep an unsigned or unapproved run from publishing. Each is one line of the workflow."""
 
-    def test_each_job_that_signs_waits_for_the_reviewer(self) -> None:
+    def test_only_these_jobs_can_sign(self) -> None:
         release_jobs = jobs("release-publish.yml")
-        for name in ("chart", "offline-bundle"):
-            self.assertEqual(release_jobs[name].get("environment"), "release-signing", name)
         self.assertEqual({name for name, job in release_jobs.items()
                           if job.get("permissions", {}).get("id-token") == "write"}, {"sign", "chart", "offline-bundle"})
 

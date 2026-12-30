@@ -118,8 +118,9 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # Stops before any build a stable release that could not be signed, or a signing run nobody would have to approve.
-  # Every build pushes to Docker Hub, so each run also needs the dockerhub-publish environment and its reviewer.
-  # GitHub creates a missing environment with no protection on first use, so its reviewer is checked, not assumed.
+  # Every build pushes a candidate to Docker Hub. For a pushed tag it uses release-build, which has no reviewer and accepts only
+  # v* tags (creating one is the go-ahead to build). A run started with "Run workflow" waits for the reviewer of dockerhub-publish.
+  # GitHub creates a missing environment with no protection on first use, so its rules are checked, not assumed.
   preflight:
     name: Release preflight
     needs: resolve
@@ -148,6 +149,7 @@ jobs:
           ENVIRONMENT_JSON: ${{ runner.temp }}/release-signing.json
           PUBLISH_ENVIRONMENT_JSON: ${{ runner.temp }}/dockerhub-publish.json
           PUBLISH_REFS_JSON: ${{ runner.temp }}/dockerhub-publish-refs.json
+          BUILD_REFS_JSON: ${{ runner.temp }}/release-build-refs.json
           # This job is in no environment, so it sees the token only if it is stored outside them.
           HUB_TOKEN_OUTSIDE: ${{ secrets.DOCKERHUB_TOKEN != '' }}
           TAG_RULESETS_JSON: ${{ runner.temp }}/tag-rulesets.json
@@ -157,6 +159,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/environments/release-signing" > "$ENVIRONMENT_JSON" || true
           gh api "repos/$GITHUB_REPOSITORY/environments/dockerhub-publish" > "$PUBLISH_ENVIRONMENT_JSON" || true
           gh api "repos/$GITHUB_REPOSITORY/environments/dockerhub-publish/deployment-branch-policies?per_page=100" > "$PUBLISH_REFS_JSON" || true
+          gh api "repos/$GITHUB_REPOSITORY/environments/release-build/deployment-branch-policies?per_page=100" > "$BUILD_REFS_JSON" || true
           # A public repository's rulesets are readable with this token, all but who may bypass them.
           : > "$TAG_RULESETS_JSON"
           ids="$(gh api "repos/$GITHUB_REPOSITORY/rulesets?includes_parents=true&per_page=100" \
@@ -230,9 +233,9 @@ jobs:
     name: Build ${{ matrix.variant }}
     needs: [resolve, preflight]
     # spot=false, here and in the other builds: a spot machine can be taken away part way through (it was, 109 minutes into
-    # v2.0.0-rc.2), and running the job again needs the reviewers again.
+    # v2.0.0-rc.2), and the job then starts from the beginning.
     runs-on: runs-on=${{ github.run_id }}/runner=8cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=200gb/spot=false
-    environment: dockerhub-publish
+    environment: ${{ github.event_name == 'push' && 'release-build' || 'dockerhub-publish' }}
     strategy:
       fail-fast: false
       matrix:
@@ -338,7 +341,7 @@ jobs:
     name: Build sandbox
     needs: [resolve, preflight]
     runs-on: runs-on=${{ github.run_id }}/runner=8cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=200gb/spot=false
-    environment: dockerhub-publish
+    environment: ${{ github.event_name == 'push' && 'release-build' || 'dockerhub-publish' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -394,7 +397,7 @@ jobs:
     name: Build ${{ matrix.image }}
     needs: [resolve, preflight]
     runs-on: runs-on=${{ github.run_id }}/runner=8cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=200gb/spot=false
-    environment: dockerhub-publish
+    environment: ${{ github.event_name == 'push' && 'release-build' || 'dockerhub-publish' }}
     strategy:
       fail-fast: false
       matrix:
@@ -1282,8 +1285,8 @@ jobs:
       (needs.resolve.outputs.promote == 'true' || contains(needs.resolve.outputs.version, '-')) &&
       (vars.RELEASE_SIGNING == 'keyless' || vars.RELEASE_SIGNING == 'key')
     runs-on: ubuntu-latest
-    # The same approval as the chart and the offline bundle, which wait for promote too.
-    environment: release-signing
+    # No approval of its own, like the chart and the offline bundle: it copies what the approved sign and promote published.
+    environment: release-build
     permissions:
       contents: read
       packages: write
@@ -1376,7 +1379,7 @@ jobs:
       (needs.resolve.outputs.promote == 'true' || contains(needs.resolve.outputs.version, '-')) &&
       (vars.RELEASE_SIGNING == 'keyless' || vars.RELEASE_SIGNING == 'key')
     runs-on: ubuntu-latest
-    environment: release-signing
+    environment: ${{ vars.RELEASE_SIGNING == 'key' && 'release-signing' || 'release-build' }}
     permissions:
       contents: read
       packages: write
@@ -1513,7 +1516,7 @@ jobs:
       (needs.resolve.outputs.promote == 'true' || contains(needs.resolve.outputs.version, '-')) &&
       (vars.RELEASE_SIGNING == 'keyless' || vars.RELEASE_SIGNING == 'key')
     runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=100gb
-    environment: release-signing
+    environment: ${{ vars.RELEASE_SIGNING == 'key' && 'release-signing' || 'release-build' }}
     permissions:
       contents: write
       id-token: write
