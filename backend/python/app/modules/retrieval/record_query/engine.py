@@ -33,7 +33,10 @@ from app.connectors.core.base.data_processor.commenters import (
     comment_record_types,
     writes_commenters,
 )
-from app.connectors.core.base.data_processor.record_people import PARTIAL_ROLE_WRITERS
+from app.connectors.core.base.data_processor.record_people import (
+    PARTIAL_ROLE_NOTES,
+    PARTIAL_ROLE_WRITERS,
+)
 from app.models.content_state import ContentState
 from app.modules.attributes.definition import (
     ANY_SOURCE,
@@ -670,7 +673,7 @@ def _partly_written_roles(context: EntityAccessContext, query: RecordQuery, conn
         return []
     sources = {context.app_types.get(app) for app in connector_ids}
     partial = {connector for connector, _kind, edge in PARTIAL_ROLE_WRITERS if edge.value in asked and connector in sources}
-    return [policy.PARTLY_WRITTEN_ROLES[c] for c in sorted(partial) if c in policy.PARTLY_WRITTEN_ROLES]
+    return [PARTIAL_ROLE_NOTES[c] for c in sorted(partial) if c in PARTIAL_ROLE_NOTES]
 
 
 def _commenter_question(query: RecordQuery) -> tuple[bool, bool, bool]:

@@ -1243,7 +1243,7 @@ It is a bounded hybrid search beside the engine
   unknown for "nobody holds r" and for "someone holds r"; an edge still
   decides. A question that names a person in such a role over a scope
   holding such a connector prints its total as not exact, with the source's
-  fixed line (`policy.PARTLY_WRITTEN_ROLES`); its rows are not unknown, since
+  fixed line (`PARTIAL_ROLE_NOTES`); its rows are not unknown, since
   nothing stored says which records the source did not tell. A stored
   per-record list of untold roles would make both exact.
 - **Render**: the exact total as before, then "Possible matches the graph

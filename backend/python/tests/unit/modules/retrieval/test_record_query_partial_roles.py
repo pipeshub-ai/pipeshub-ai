@@ -18,7 +18,7 @@ from app.connectors.sources.google.common.drive_people import (
 )
 from app.models.entities import FileRecord, RecordType
 from app.modules.retrieval.entity_permissions import EntityAccessContext
-from app.modules.retrieval.record_query import engine, policy
+from app.modules.retrieval.record_query import engine
 from app.modules.retrieval.record_query.evaluate import ROLE_CARRIERS, evaluate_all
 from app.modules.retrieval.record_query.model import RecordQuery
 
@@ -142,7 +142,7 @@ def _named(role: str | None) -> RecordQuery:
 
 def test_a_total_naming_an_editor_over_dropbox_is_not_exact_and_says_why() -> None:
     lines = engine._partly_written_roles(_context(a1="DROPBOX", a2="JIRA"), _named("editor"), ["a1", "a2"])
-    assert lines == [policy.PARTLY_WRITTEN_ROLES["DROPBOX"]]
+    assert lines == [record_people.PARTIAL_ROLE_NOTES["DROPBOX"]]
     assert lines[0].startswith("not exact: Dropbox")
 
 
@@ -162,4 +162,4 @@ def test_a_dropbox_connector_out_of_scope_says_nothing() -> None:
 
 
 def test_every_declared_source_has_its_line() -> None:
-    assert {connector for connector, _kind, _edge in record_people.PARTIAL_ROLE_WRITERS} <= set(policy.PARTLY_WRITTEN_ROLES)
+    assert {connector for connector, _kind, _edge in record_people.PARTIAL_ROLE_WRITERS} <= set(record_people.PARTIAL_ROLE_NOTES)

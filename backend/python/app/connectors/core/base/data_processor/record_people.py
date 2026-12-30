@@ -91,6 +91,17 @@ PARTIAL_ROLE_WRITERS: frozenset[tuple[str, str, EntityRelations]] = frozenset({
     (Connectors.BOX.value, RecordType.FILE.value, EntityRelations.SHARED_WITH),
 })
 
+# The record query's line for a total that names a person in one of a connector's ``PARTIAL_ROLE_WRITERS`` roles: such a
+# record with no edge may be that person's, so the total is not exact. One fixed line per connector.
+_DRIVE_PARTLY = ("not exact: Google Drive does not give every person's address, so a file's owner, author, last editor or "
+                 "the people it was shared with are not always known")
+PARTIAL_ROLE_NOTES: dict[str, str] = {
+    Connectors.DROPBOX.value: "not exact: Dropbox does not say who last changed a file outside a shared folder",
+    Connectors.GOOGLE_DRIVE.value: _DRIVE_PARTLY,
+    Connectors.GOOGLE_DRIVE_WORKSPACE.value: _DRIVE_PARTLY,
+    Connectors.BOX.value: "not exact: Box does not always say whom a file was shared with directly",
+}
+
 # Edge types added with this module. During a rolling deploy an older pod can
 # restore an ArangoDB schema whose edge-type enum lacks them; these edges are
 # derived data that a later sync or the backfill repairs, so a rejected write
