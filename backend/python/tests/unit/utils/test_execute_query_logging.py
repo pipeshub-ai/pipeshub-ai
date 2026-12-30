@@ -7,15 +7,20 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
+from unittest.mock import MagicMock
 
 import pytest
 
 import app.sources.client.mariadb.mariadb as mariadb_module
 import app.sources.client.postgres.postgres as postgres_module
-from app.utils import execute_query
+import app.sources.external.snowflake.warehouse as warehouse_module
+from app.utils import execute_query, sql_table_guard
 from app.utils.execute_query import _execute_query_impl, query_log_ref
-from tests.support.log_capture import assert_not_logged
+from app.utils.logger import log_record_fields
+from tests.support.log_capture import assert_not_logged, assert_text_free
+from tests.unit.utils.test_execute_query import _reachable
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
@@ -128,6 +133,54 @@ async def test_query_text_and_rows_stay_out_of_the_logs(
     assert "sha256=" in logged
     assert f"connector_id={CONNECTOR_ID}" in logged
     assert f"row_count={len(rows)}" in logged
+
+
+class _DatabaseError(Exception):
+    sqlstate = "22P02"
+
+
+def _failing_source(source: str, error: Exception, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The next query on ``source`` fails with ``error``, as its driver or runner raises it."""
+    async def fail(*_args: object, **_kwargs: object) -> None:
+        raise error
+
+    if source == "snowflake":
+        @asynccontextmanager
+        async def connector_runner(**_kwargs: object) -> AsyncIterator[SimpleNamespace]:
+            yield SimpleNamespace(run=fail)
+
+        monkeypatch.setattr(warehouse_module, "connector_runner", connector_runner)
+        return
+    client = _PostgresClient([])
+    monkeypatch.setattr(client, "execute_read_only_query", fail)
+    builder = (
+        postgres_module.PostgreSQLClientBuilder if source == "postgres" else mariadb_module.MariaDBClientBuilder
+    )
+    monkeypatch.setattr(builder, "build_from_services", _builder(client))
+
+
+@pytest.mark.parametrize("source", ["postgres", "snowflake", "mariadb"])
+async def test_a_failed_query_keeps_the_database_text_out_of_the_logs(
+    source: str, log_records: list[logging.LogRecord], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Through the tool, so every line of the failure is read. The model still gets the text to correct its query."""
+    _failing_source(source, _DatabaseError(f'invalid input syntax for type integer: "{MARKER}"'), monkeypatch)
+    # A connector without table limits: one with limits already answers and logs a fixed text.
+    monkeypatch.setattr(sql_table_guard, "get_sql_table_guard", sql_table_guard.default_sql_table_guard)
+    tool = execute_query.create_execute_query_tool(
+        config_service=MagicMock(), blob_store=MagicMock(), **_reachable(),
+    )
+
+    result = await tool.ainvoke({"query": QUERY, "source_name": source, "connector_id": "conn-1"})
+
+    assert result["ok"] is False
+    assert MARKER in result["error"]
+    assert_text_free(log_records, MARKER)
+    (failure,) = [r for r in log_records if r.getMessage() == "sql_query.failed"]
+    fields = log_record_fields(failure)
+    assert failure.levelno == logging.ERROR
+    assert failure.exc_info is None and "_DatabaseError: <message omitted>" in failure.exc_text
+    assert (fields["source_type"], fields["connector_id"], fields["sqlstate"]) == (source, "conn-1", "22P02")
 
 
 class _Cursor:

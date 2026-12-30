@@ -8,6 +8,7 @@ results as markdown.
 from __future__ import annotations
 
 import hashlib
+import logging
 import time
 from decimal import Decimal
 from typing import Any, Callable, Collection, Dict, List, Optional, TYPE_CHECKING
@@ -35,7 +36,7 @@ from app.connectors.core.address_policy import connector_public_only
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.core.org_context import spawn_in_request
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
-from app.utils.error_class import error_text
+from app.utils.error_class import error_text, log_failure
 
 logger = create_logger("execute_query")
 
@@ -417,6 +418,14 @@ async def _run_limited(client: Any, query: str, source_type: str) -> tuple[list[
     return await runner(client, query, relations, timeout_s=SQL_QUERY_TIMEOUT_S, max_rows=SQL_MAX_ROWS + 1)
 
 
+def _log_query_failure(error: BaseException, source_type: str, connector_id: str | None) -> None:
+    """Log a failed query without the database's text, which can quote a value of the query or of a row."""
+    log_failure(
+        logger, "sql_query.failed", error, level=logging.ERROR, include_error_text=False, stacklevel=2,
+        source_type=source_type, connector_id=connector_id, sqlstate=getattr(error, "sqlstate", None),
+    )
+
+
 def _limited_failure(label: str, error: BaseException, source_type: str) -> dict[str, Any]:
     """The answer to a failed query on a connector that limits tables: the error class is logged, not its text, and the
     person is shown a fixed text of ours for that class, never the database's text."""
@@ -543,7 +552,7 @@ async def _execute_postgres_query(
     except Exception as e:
         if limited:
             return _limited_failure("PostgreSQL", e, "postgres")
-        logger.error(f"PostgreSQL query execution failed: {error_text(e)}", exc_info=True)
+        _log_query_failure(e, "postgres", connector_instance_id)
         return {
             "ok": False,
             "error": f"PostgreSQL query failed: {friendly_sql_error(str(e))}"
@@ -596,7 +605,7 @@ async def _execute_snowflake_query(
     except Exception as e:
         if limited:
             return _limited_failure("Snowflake", e, "snowflake")
-        logger.error(f"Snowflake query execution failed: {error_text(e)}")
+        _log_query_failure(e, "snowflake", connector_instance_id)
         return {
             "ok": False,
             "error": f"Snowflake query failed: {friendly_sql_error(str(e))}"
@@ -687,7 +696,7 @@ async def _execute_mariadb_query(
     except Exception as e:
         if limited:
             return _limited_failure("MariaDB", e, "mariadb")
-        logger.error(f"MariaDB query execution failed: {error_text(e)}", exc_info=True)
+        _log_query_failure(e, "mariadb", connector_instance_id)
         return {
             "ok": False,
             "error": f"MariaDB query failed: {friendly_sql_error(str(e))}"
@@ -856,7 +865,8 @@ async def _execute_query_impl(
         logger.info(f"[_execute_query_impl] Final result: ok=True, row_count={len(rows)}, column_count={len(columns)}")
         return final_result
     else:
-        logger.warning(f"[_execute_query_impl] Query failed, returning error: {result.get('error')}")
+        # Without the text: the database's own can quote a value of the query or of a row.
+        logger.warning("[_execute_query_impl] Query failed, returning error")
         return result
 
 
@@ -1098,7 +1108,7 @@ def create_execute_query_tool(
             
             logger.info(f"[execute_sql_query_tool] Got result: ok={result.get('ok')}, row_count={result.get('row_count')}, column_count={result.get('column_count')}")
             if not result.get('ok'):
-                logger.warning(f"[execute_sql_query_tool] Error in result: {result.get('error')}")
+                logger.warning("[execute_sql_query_tool] Error in result")
 
             raw_columns = result.pop("raw_columns", None)
             raw_rows = result.pop("raw_rows", None)
