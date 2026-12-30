@@ -396,6 +396,22 @@ class TestWithdrawLeavers:
         await world.run({"1"}, project=project)
         assert world.db.withdrawn_ids() == ["3"]
 
+    async def test_a_read_still_counts_after_a_project_is_taken_out_of_the_selection(self, world: World) -> None:
+        """Absent from every project of the larger selection is absent from every project of the smaller one."""
+        world.link("bob@example.com", "3")
+        await world.run({"1"}, project="acme/api,acme/web")
+        await world.run({"1"}, project=PROJECT)
+        assert world.db.withdrawn_ids() == ["3"]
+
+    async def test_a_read_does_not_count_after_a_project_is_added(self, world: World) -> None:
+        """The added project's members have been read once: one read is no proof."""
+        world.link("bob@example.com", "3")
+        await world.run({"1"}, project=PROJECT)
+        await world.run({"1"}, project="acme/api,acme/web")
+        assert world.db.withdrawals == []
+        await world.run({"1"}, project="acme/api,acme/web")
+        assert world.db.withdrawn_ids() == ["3"]
+
     async def test_a_slow_schedule_keeps_the_record_for_two_intervals(self, world: World) -> None:
         world.config.configs[f"/services/connectors/{CONNECTOR}/config"] = {
             "sync": {"selectedStrategy": "SCHEDULED", "scheduledConfig": {"intervalMinutes": 14 * 24 * 60}},

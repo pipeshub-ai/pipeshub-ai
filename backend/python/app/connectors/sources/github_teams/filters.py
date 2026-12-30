@@ -485,7 +485,7 @@ class FiltersHelper:
         if len(repos) != 1 or "/" not in repos[0]:
             return FilterOptionsResponse(
                 success=True, options=[], page=page, limit=per_page, has_more=False,
-                message="Select a repository to list its branches.",
+                message="Select one repository to list its branches: with several, each syncs its default branch." if len(repos) > 1 else "Select a repository to list its branches.",
             )
         owner, name = repos[0].split("/", 1)
         res = await c.runtime.ds_call(

@@ -347,7 +347,7 @@ class FiltersHelper:
         if len(projects) != 1:
             return FilterOptionsResponse(
                 success=True, options=[], page=page, limit=per_page, has_more=False,
-                message="Select a repository to list its branches.",
+                message="Select one repository to list its branches: with several, each syncs its default branch." if projects else "Select a repository to list its branches.",
             )
         project_path = projects[0]
         needle = (search or "").strip()

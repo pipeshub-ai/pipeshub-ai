@@ -1,10 +1,15 @@
-"""Withdrawing the GitLab users who left the configured project.
+"""Withdrawing the GitLab users who left the configured projects.
 
-A linked user whose GitLab id the project's own ``members/all`` no longer lists has no access to anything this
-connector stores (one project per connector). One read that looks complete is no proof of that: offset paging skips a
-row when the membership changes mid-read, and GitLab answers ``200 []`` to a token below the required role. So a link
-goes, with its grants, only when two complete reads in separate runs agree, the earlier one ended before the later
-one began, and many at once wait for the mass hold (``absent_accounts_due``).
+A linked user whose GitLab id no configured project's own ``members/all`` lists any more has no access to anything
+this connector stores. One read that looks complete is no proof of that: offset paging skips a row when the membership
+changes mid-read, and GitLab answers ``200 []`` to a token below the required role. So a link goes, with its grants,
+only when two complete reads in separate runs agree, the earlier one ended before the later one began, and many at
+once wait for the mass hold (``absent_accounts_due``).
+
+The withdrawal is connector-wide, so a run judges only when every configured project's members were read: judged
+against the others, a member of an unread project would lose that project's records, which are kept. An earlier read
+still counts after projects were taken out of the selection (absent from every project of a larger set is absent from
+every project of the smaller one), not after one was added: the added project has been read once.
 """
 
 from __future__ import annotations
@@ -41,6 +46,11 @@ HOLD_STALE = "holdStale"
 READ_GAP_MS = 60_000
 ABSENCE_RECORD_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 _CREATOR_PREFIX = "creator_"
+
+
+def _covers(earlier: object, now: str) -> bool:
+    """Whether an earlier read's projects (``,``-joined; a GitLab path holds no comma) include every project read now."""
+    return isinstance(earlier, str) and set(now.split(",")) <= set(earlier.split(","))
 
 
 def stand_in(link: Any) -> SimpleNamespace:  # noqa: ANN401
@@ -193,7 +203,7 @@ class LeaverWithdrawal:
         expired = False
         if prev:
             prev_ended = int(prev.get("readEnded") or 0)
-            if prev.get("project") != project or now - prev_ended > await self._max_record_age_ms():
+            if not _covers(prev.get("project"), project) or now - prev_ended > await self._max_record_age_ms():
                 log_event(self.logger, "gitlab.users.absence_record_expired", level=logging.WARNING)
                 prev, expired = {}, True
             elif prev_ended + READ_GAP_MS >= started:

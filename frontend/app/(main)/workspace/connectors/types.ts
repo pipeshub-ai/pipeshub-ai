@@ -297,6 +297,8 @@ export interface FilterSchemaField {
   pathStyle?: 'posix' | 'windows';
   /** Folder filter: values may be patterns (`*`, `?`, `**`). */
   folderWildcards?: boolean;
+  /** Multiselect: the most values a save accepts (e.g. repositories per connector instance). */
+  maxSelections?: number;
 }
 
 /** Union field type for SchemaFormField component */

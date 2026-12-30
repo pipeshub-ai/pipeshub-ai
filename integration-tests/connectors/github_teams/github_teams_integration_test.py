@@ -41,7 +41,7 @@ default branch, so concurrent runs share it and only a path namespace keeps them
   order 21 TC-FILTER-001          — REPO_IDS scoping: unlisted repos do not sync
   order 22 TC-FILTER-002          — Index Code Files off: records exist, AUTO_INDEX_OFF
   order 23 TC-GH-FILTEROPT-001    — org/repo picker options, search ranking, paging
-  order 24 TC-GH-ONEREPO-001      — enable refused for an instance holding two repositories
+  order 24 TC-GH-ONEREPO-001      — enable refused for two repositories with one Branch
   order 25 TC-GH-ONEREPO-002      — one repository saved via filters-sync enables and syncs alone
   order 26 TC-DEL-ISSUE-001       — an issue deleted on GitHub leaves PipesHub on the next sync
   order 27 TC-DEL-SCOPE-001       — selecting another repository removes the old one's records and groups
@@ -2407,35 +2407,34 @@ class TestGitHubTeamsFilters:
         )
 
     @pytest.mark.order(24)
-    async def test_tc_gh_onerepo_001_enable_refused_for_two_repositories(
+    async def test_tc_gh_onerepo_001_enable_refused_for_a_branch_with_two_repositories(
         self,
         github_connector: dict[str, Any],
         pipeshub_client: PipeshubClient,
         graph_provider: GraphProviderProtocol,
     ) -> None:
-        """TC-GH-ONEREPO-001: an instance holding two repositories is refused on Enable.
+        """TC-GH-ONEREPO-001: an instance holding two repositories and a Branch is refused on Enable.
 
-        One repository per instance is enforced at the toggle, the gate every connector
-        passes before it syncs; an instance configured before the rule never went through
-        the save check. It must be refused with a message telling the user to narrow the
-        selection down, and stay disabled.
+        Several repositories per instance are allowed (CG35, reversing #3251), but a branch belongs to one
+        repository. The toggle, the gate every connector passes before it syncs, must refuse an instance
+        configured around the save check, say why, and leave it disabled.
         """
         state = github_connector
         two = [state["primary_repo"]["full_name"], state["public_repo"]["full_name"]]
         connector_id = create_github_connector(
             pipeshub_client, token=state["token"], name=_connector_name("onerepo-refused"),
-            filters=sync_filters(repo_ids=list_filter("in", two)),
+            filters=sync_filters(repo_ids=list_filter("in", two), branch={"operator": "in", "type": "select", "value": ["main"]}),
         )
         try:
             resp = pipeshub_client.request(
                 "POST", f"/api/v1/connectors/{connector_id}/toggle", json={"type": "sync"},
             )
             assert resp.status_code == 400, (
-                "enabling an instance that holds two repositories must be refused; got "
+                "enabling an instance with a Branch and two repositories must be refused; got "
                 f"HTTP {resp.status_code}: {resp.text[:300]}"
             )
-            assert "Narrow it down to one" in resp.text, (
-                "the refusal must tell the user to narrow the selection to one "
+            assert "Branch applies only when one repository is selected" in resp.text, (
+                "the refusal must say the Branch needs a single repository; "
                 f"repository; body: {resp.text[:300]}"
             )
             assert not pipeshub_client.get_connector(connector_id).get("isActive"), (
@@ -2447,7 +2446,7 @@ class TestGitHubTeamsFilters:
                 await teardown_connector(pipeshub_client, graph_provider, connector_id)
             except Exception as e:
                 logger.error("connector %s cleanup leaked: %s", connector_id, e)
-        logger.info("TC-GH-ONEREPO-001 passed: two repositories refused on enable")
+        logger.info("TC-GH-ONEREPO-001 passed: a Branch with two repositories refused on enable")
 
     @pytest.mark.order(25)
     async def test_tc_gh_onerepo_002_single_repository_saves_enables_and_syncs(
@@ -2491,8 +2490,8 @@ class TestGitHubTeamsFilters:
             assert await graph_provider.get_record_group_by_external_id(
                 connector_id, str(primary["id"]),
             ) is None, (
-                f"{primary['full_name']} was never selected yet synced; the instance must "
-                "hold exactly one repository"
+                f"{primary['full_name']} was never selected yet synced; only the selected "
+                "repositories may sync"
             )
         finally:
             try:

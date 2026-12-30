@@ -76,20 +76,34 @@ export function hasAnySyncFiltersSelected(
   return syncFields.some((field) => isMeaningfulFilterRow(field, syncFormValues[field.name]));
 }
 
+/** The ids a list or string filter row holds. */
+function rowValues(raw: unknown): string[] {
+  const rawValue = isFilterRow(raw) ? raw.value : undefined;
+  const items: unknown[] = Array.isArray(rawValue) ? rawValue : typeof rawValue === 'string' ? [rawValue] : [];
+  return items
+    .map((item) => (item && typeof item === 'object' && 'id' in item ? (item as { id: unknown }).id : item))
+    .filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+}
+
+/** The code connectors' repository selection (GitHub, GitLab): a Branch applies only while it holds one repository. */
+const REPO_SELECTION_FIELDS = ['repo_ids', 'project_ids'];
+
 /**
  * Save-time rule mirrored from the backend registry (`sync_filter_selection_problems`):
- * a required sync filter needs a value and a `select` filter takes exactly one.
+ * a required sync filter needs a value, a `select` filter takes exactly one, and a
+ * multiselect with `maxSelections` takes at most that many, by `in` only.
  * Wording matches the API's 400 detail so the user sees one message either way.
  */
 export function syncFilterRowError(field: FilterSchemaField, raw: unknown): string | null {
   const ft = String(field.filterType ?? '').toLowerCase();
-  const rawValue = isFilterRow(raw) ? raw.value : undefined;
-  const items: unknown[] = Array.isArray(rawValue) ? rawValue : typeof rawValue === 'string' ? [rawValue] : [];
-  const values = items
-    .map((item) => (item && typeof item === 'object' && 'id' in item ? (item as { id: unknown }).id : item))
-    .filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+  const values = rowValues(raw);
+  const cap = field.maxSelections;
+  const capped = ft === 'multiselect' && typeof cap === 'number';
   // `values` only reads list and string rows, so non-list required fields cannot be judged here.
   if (field.required && isListLikeFilterField(field) && values.length === 0) {
+    if (ft !== 'select') {
+      return `Select at least one entry in ${field.displayName} before saving.`;
+    }
     return (
       `Select a ${field.displayName.toLowerCase()} before saving. ` +
       `Each connector instance syncs exactly one ${field.displayName.toLowerCase()}.`
@@ -101,7 +115,13 @@ export function syncFilterRowError(field: FilterSchemaField, raw: unknown): stri
       `continue, as each connector instance syncs exactly one ${field.displayName.toLowerCase()}.`
     );
   }
-  if (ft === 'select' && values.length === 1) {
+  if (capped && values.length > cap) {
+    return (
+      `${field.displayName} has ${values.length} selections; one connector instance syncs at most ${cap}. ` +
+      `Remove ${values.length - cap}, or add another connector instance for the rest.`
+    );
+  }
+  if ((ft === 'select' || capped) && values.length > 0) {
     const operator = isFilterRow(raw) ? String(raw.operator ?? '').trim().toLowerCase() : '';
     if (operator !== 'in') {
       return (
@@ -121,6 +141,12 @@ export function collectSyncFilterErrors(
   for (const field of syncFields ?? []) {
     const message = syncFilterRowError(field, syncFormValues[field.name]);
     if (message) errors[field.name] = message;
+  }
+  const repos = Math.max(0, ...REPO_SELECTION_FIELDS.map((name) => rowValues(syncFormValues[name]).length));
+  if (repos > 1 && rowValues(syncFormValues.branch).length > 0 && !errors.branch) {
+    errors.branch =
+      `Branch applies only when one repository is selected (${repos} are). Clear Branch to sync each ` +
+      "repository's default branch, or pin a revision per repository in Pinned Revisions.";
   }
   return errors;
 }

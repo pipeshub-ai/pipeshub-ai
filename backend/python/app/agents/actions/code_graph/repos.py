@@ -28,7 +28,7 @@ from app.modules.code_graph.connectors import (
 )
 from app.modules.code_graph.synced_commit import LAST_SYNCED_COMMIT
 
-from .ops import RecordAccess, _unwrap, repo_names
+from .ops import RecordAccess, _unwrap, held_now, repo_names
 from .repo_cache import CACHE
 
 if TYPE_CHECKING:
@@ -117,6 +117,8 @@ async def _readable(
                 repo.group_id, repo.connector_id, org_id, RecordType.CODE_FILE.value, _ACCESS_SAMPLE,
             )
             return bool(await access.readable(ids))
+    if held_now():
+        return await load()  # an answer held to an agent's sources is not the user's: not cached for other callers
     return await CACHE.readable(org_id, user_id, repo.connector_id, repo.group_id, epochs, load)
 
 

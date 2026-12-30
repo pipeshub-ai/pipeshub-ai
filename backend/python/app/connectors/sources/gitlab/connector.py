@@ -60,6 +60,7 @@ from app.connectors.core.registry.code_indexing_flags import (
     generated_files_filter_field,
     include_paths_filter_field,
     pinned_revisions_filter_field,
+    repository_filter_field,
 )
 from app.connectors.core.registry.connector_builder import (
     AuthField,
@@ -238,14 +239,7 @@ class GitLabSyncIncompleteError(SyncIncompleteError, IncompleteSyncError):
             filter_type=FilterType.MULTISELECT, category=FilterCategory.SYNC,
             option_source_type=OptionSourceType.DYNAMIC,
         ))
-        .add_filter_field(FilterField(
-            name=SyncFilterKey.PROJECT_IDS.value,
-            display_name="Repository",
-            description="Select the repository to sync.",
-            filter_type=FilterType.SELECT, category=FilterCategory.SYNC,
-            option_source_type=OptionSourceType.DYNAMIC,
-            required=True,
-        ))
+        .add_filter_field(repository_filter_field(SyncFilterKey.PROJECT_IDS.value, nested=True))
         .add_filter_field(branch_filter_field())
         .add_filter_field(FilterField(
             name=SyncFilterKey.MODIFIED.value,

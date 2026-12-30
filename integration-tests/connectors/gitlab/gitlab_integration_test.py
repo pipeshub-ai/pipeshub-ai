@@ -44,7 +44,7 @@ path namespace keeps them apart.
   order 24 TC-FILTER-001          — a group filter beside the selected repository widens nothing
   order 25 TC-FILTER-002          — Index Code Files off: records exist, AUTO_INDEX_OFF
   order 26 TC-GL-FILTEROPT-001    — the group and project pickers behind the sync filters
-  order 27 TC-GL-ONEREPO-001      — enable refused for an instance holding two repositories
+  order 27 TC-GL-ONEREPO-001      — enable refused for two repositories with one Branch
   order 28 TC-GL-ONEREPO-002      — one repository saved via filters-sync enables and syncs alone
 """
 
@@ -2200,34 +2200,33 @@ class TestGitLabFilters:
         )
 
     @pytest.mark.order(27)
-    async def test_tc_gl_onerepo_001_enable_refused_for_two_repositories(
+    async def test_tc_gl_onerepo_001_enable_refused_for_a_branch_with_two_repositories(
         self, gitlab_connector: dict[str, Any],
         pipeshub_client: PipeshubClient, graph_provider: GraphProviderProtocol,
     ) -> None:
-        """TC-GL-ONEREPO-001: an instance holding two repositories is refused on Enable.
+        """TC-GL-ONEREPO-001: an instance holding two repositories and a Branch is refused on Enable.
 
-        One repository per instance is enforced at the toggle, the gate every connector
-        passes before it syncs; an instance configured before the rule never went through
-        the save check. It must be refused with a message telling the user to narrow the
-        selection down, and stay disabled.
+        Several repositories per instance are allowed (CG35, reversing #3251), but a branch belongs to one
+        repository. The toggle, the gate every connector passes before it syncs, must refuse an instance
+        configured around the save check, say why, and leave it disabled.
         """
         two = [gitlab_connector["primary_path"], gitlab_connector["mutation_path"]]
         connector_id = create_gitlab_connector(
             pipeshub_client, token=gitlab_connector["token"],
             name=_connector_name("onerepo-refused"),
             instance_url=gitlab_connector["instance_url"],
-            filters=sync_filters(project_ids=list_filter("in", two)),
+            filters=sync_filters(project_ids=list_filter("in", two), branch={"operator": "in", "type": "select", "value": ["main"]}),
         )
         try:
             resp = pipeshub_client.request(
                 "POST", f"/api/v1/connectors/{connector_id}/toggle", json={"type": "sync"},
             )
             assert resp.status_code == 400, (
-                "enabling an instance that holds two repositories must be refused; got "
+                "enabling an instance with a Branch and two repositories must be refused; got "
                 f"HTTP {resp.status_code}: {resp.text[:300]}"
             )
-            assert "Narrow it down to one" in resp.text, (
-                "the refusal must tell the user to narrow the selection to one "
+            assert "Branch applies only when one repository is selected" in resp.text, (
+                "the refusal must say the Branch needs a single repository; "
                 f"repository; body: {resp.text[:300]}"
             )
             assert not pipeshub_client.get_connector(connector_id).get("isActive"), (
@@ -2239,7 +2238,7 @@ class TestGitLabFilters:
                 await teardown_connector(pipeshub_client, graph_provider, connector_id)
             except Exception as e:
                 logger.error("connector %s cleanup leaked: %s", connector_id, e)
-        logger.info("TC-GL-ONEREPO-001 passed: two repositories refused on enable")
+        logger.info("TC-GL-ONEREPO-001 passed: a Branch with two repositories refused on enable")
 
     @pytest.mark.order(28)
     async def test_tc_gl_onerepo_002_single_repository_saves_enables_and_syncs(
@@ -2286,8 +2285,8 @@ class TestGitLabFilters:
             assert await graph_provider.get_record_group_by_external_id(
                 connector_id, str(primary["id"]),
             ) is None, (
-                f"{primary['path_with_namespace']} was never selected yet synced; the "
-                "instance must hold exactly one repository"
+                f"{primary['path_with_namespace']} was never selected yet synced; only the "
+                "selected repositories may sync"
             )
         finally:
             try:
