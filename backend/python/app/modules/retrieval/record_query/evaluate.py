@@ -166,7 +166,7 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
     spec = INTERNAL_FIELDS.get(name) or FIELDS.get(name)
     if spec is None:
         raise KeyError(name)
-    if spec.store is Store.RECORD and spec.record_types is not None and row.get("recordType") not in spec.record_types:
+    if spec.store is Store.RECORD and not _of_types(spec, row):
         # The record node holds the property for other types too (a mail's mimeType), where the field does not apply.
         return None
     if name == "size":
@@ -316,7 +316,7 @@ def _not_written(spec: RecordField, row: Row) -> bool:
 
 
 def _of_types(spec: RecordField, row: Row) -> bool:
-    return spec.record_types is None or row.get("recordType") in spec.record_types
+    return spec.record_types is None or stored_value(row, FIELDS["record_type"]) in spec.record_types
 
 
 _TYPE_NODE: dict[Store, tuple[str, ...]] = {
