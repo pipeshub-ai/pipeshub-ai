@@ -231,6 +231,61 @@ async def test_mariadb_client_logs_no_query_text(log_records: list[logging.LogRe
     assert_not_logged(log_records, MARKER)
 
 
+class _FailingServer:
+    """A pool, its connection and its cursor in one, for either client: the statement fails with ``error``."""
+
+    connection_id = 7
+
+    def __init__(self, error: Exception) -> None:
+        self._error = error
+
+    def is_closing(self) -> bool:
+        return False
+
+    @asynccontextmanager
+    async def acquire(self, **_kwargs: object) -> AsyncIterator[_FailingServer]:
+        yield self
+
+    connection = transaction = acquire
+
+    def cursor(self, **_kwargs: object) -> _FailingServer:
+        return self
+
+    async def prepare(self, _query: str, **_kwargs: object) -> None:
+        raise self._error
+
+    async def execute(self, _query: str, _params: object) -> None:
+        raise self._error
+
+    async def rollback(self) -> None:
+        pass
+
+    async def close(self) -> None:
+        pass
+
+
+@pytest.mark.parametrize("source", ["postgres", "mariadb"])
+async def test_a_client_logs_a_failed_raw_query_without_the_database_text(
+    source: str, log_records: list[logging.LogRecord]
+) -> None:
+    """The real clients, which log a failure before the query tool does. The caller still gets the driver's error."""
+    error = _DatabaseError(f'invalid input syntax for type integer: "{MARKER}"')
+    if source == "postgres":
+        client = object.__new__(postgres_module.PostgreSQLClient)
+        client.pool_acquire_timeout = 1.0
+    else:
+        client = object.__new__(mariadb_module.MariaDBClient)
+    client._pool = _FailingServer(error)
+
+    with pytest.raises(_DatabaseError) as raised:
+        await client.execute_query_raw(QUERY)
+
+    assert raised.value is error
+    (failure,) = [r for r in log_records if r.levelno == logging.ERROR]
+    assert failure.getMessage().endswith("Query execution failed: _DatabaseError")
+    assert_text_free(log_records, MARKER)
+
+
 def test_query_log_ref_is_stable_and_holds_no_text() -> None:
     ref = query_log_ref(QUERY)
     assert ref == query_log_ref(QUERY)

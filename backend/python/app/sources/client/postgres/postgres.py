@@ -326,7 +326,8 @@ class PostgreSQLClient:
                     raw_rows = [tuple(row) for row in rows]
                     return (columns, raw_rows)
         except Exception as e:
-            logger.error(f"[PostgreSQLClient.execute_query_raw] Query execution failed: {error_text(e)}")
+            # The type only: the database's text can quote a value of the query or of a row. The caller gets it.
+            logger.error(f"[PostgreSQLClient.execute_query_raw] Query execution failed: {type(e).__name__}")
             raise
 
     async def execute_read_only_query(
