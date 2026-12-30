@@ -210,6 +210,7 @@ on:
       - 'backend/python/tests/integration/graph_permissions/connectors/test_foreign_drive_simulated_sync.py'
       - 'backend/python/tests/integration/graph_permissions/connectors/test_drive_returned_files.py'
       - 'backend/python/tests/integration/graph_permissions/connectors/test_drive_unconfirmed_folder.py'
+      - 'backend/python/tests/integration/graph_permissions/connectors/test_drive_reindex_beside_sync.py'
       - 'backend/python/tests/unit/connectors/sources/google/behaviour/**'
       # postgres/test_records_back_at_the_source_pg.py runs OneDrive and Gmail syncs on the simulated sources of these folders.
       - 'backend/python/tests/unit/connectors/sources/google/common/**'
