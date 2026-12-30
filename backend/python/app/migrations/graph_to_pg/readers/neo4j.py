@@ -157,8 +157,6 @@ class Neo4jReader:
     def __init__(self, provider: Neo4jProvider, *, timeout: float | None = None) -> None:
         self._p, self._timeout = provider, timeout or float(os.environ.get(TX_TIMEOUT_ENV, TX_TIMEOUT))
         self._labels, self._types = label_map(), type_map()
-        # A store can hold a label that only an index names, after an edge collection: no node has it.
-        self._edge_labels = {collection_to_label(c) for c in (*self._types.values(), CollectionNames.LINK_REFS.value)} - self._labels.keys()
         self._starts: dict[str, list[tuple[str, int]]] | None = None
         self._hubs: dict[str, _Hub] = {}
 
@@ -184,14 +182,12 @@ class Neo4jReader:
     async def streams(self) -> list[Stream]:
         labels = [r["label"] for r in await self._read("CALL db.labels() YIELD label RETURN label")]
         types = [r["t"] for r in await self._read("CALL db.relationshipTypes() YIELD relationshipType AS t RETURN t")]
-        index_only = [
-            x for x in labels
-            # The name is one of the fixed edge labels.
-            # nosemgrep: pipeshub-cypher-fstring
-            if x in self._edge_labels and not await self._one(f"MATCH (n:`{x}`) RETURN count(n)")
-        ]
-        unknown = sorted({*(x for x in labels if x not in self._labels and x not in DERIVED_LABELS and x != DELETION_LOG_LABEL and x not in index_only),
-                          *(t for t in types if t not in self._types)} - NOT_GRAPH.keys())
+        unmapped = [x for x in labels if x not in self._labels and x not in DERIVED_LABELS and x != DELETION_LOG_LABEL and x not in NOT_GRAPH]
+        # db.labels() also names a label that only an index or a constraint uses: with no node there is nothing to copy.
+        # These names come from the store, not from the fixed mapping, so they go in as a parameter: one scan, only when there are any.
+        held = [r["label"] for r in await self._read(
+            "MATCH (n) UNWIND labels(n) AS label WITH label WHERE label IN $labels RETURN DISTINCT label", labels=unmapped)] if unmapped else []
+        unknown = sorted({*held, *(t for t in types if t not in self._types and t not in NOT_GRAPH)})
         if unknown:
             raise UnknownShape(f"labels or relationship types with no mapping to the PostgreSQL graph: {unknown}")
         if DELETION_LOG_LABEL in labels:
@@ -334,7 +330,7 @@ class Neo4jReader:
         nodes = [s.coll for s in streams if s.kind == NODE]
         unique = {r["label"] for r in await self._read(_UNIQUE_IDS)}
         problems = [Problem("no_unique_id", f"{collection_to_label(c)}: no uniqueness constraint on id, so its nodes cannot be read in id order")
-                    for c in nodes if collection_to_label(c) not in unique]
+                    for c in nodes if collection_to_label(c) not in unique and await self.count(Stream(NODE, c))]      # an empty label has none to read
         if handles := await self._one(f"MATCH (h:`{_DELETE_HANDLE}`) RETURN count(h)"):
             # The handles hold the ids the delete stashed before deleting; a retry on PostgreSQL would not find the ones already gone.
             problems.append(Problem("connector_delete_running", f"{handles} connector deletes are running or failed partway: "
