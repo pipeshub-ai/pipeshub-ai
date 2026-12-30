@@ -9876,10 +9876,10 @@ else
   fi
   # After the signature check, so the bundle is never cut from an image that failed it.
   ensure_ca_bundle "${PIPESHUB_APP_PINNED:-$_APP_IMAGE}"
-  engines_gvisor_request
   # After the images are verified (a refused image must leave the running deployment and its storage untouched) and
   # before anything starts (Compose would start the pinned Qdrant on storage the walk has not yet upgraded). Before
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's conversion cannot be undone.
+  engines_gvisor_request
   preflight_gvisor_engines
   # While the app still runs, which says what it is on; a storage upgrade stops it.
   record_previous_image
