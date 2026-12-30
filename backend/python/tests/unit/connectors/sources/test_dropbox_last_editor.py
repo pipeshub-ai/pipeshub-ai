@@ -66,10 +66,16 @@ def team() -> DropboxConnector:
     conn.data_source = AsyncMock()
     conn.data_source.sharing_create_shared_link_with_settings = AsyncMock(
         return_value=DropboxResponse(success=True, data=SimpleNamespace(url="https://www.dropbox.com/scl/fi/x")))
+    conn.dropbox_cursor_sync_point = AsyncMock()
+    conn.dropbox_cursor_sync_point.read_sync_point = AsyncMock(return_value={})
     p = conn.data_entities_processor
     p.org_id = "org-1"
+    p.skips_permission_writes = AsyncMock(return_value=False)
     p.get_record_by_external_id = AsyncMock(return_value=None)
+    p.get_records_by_file_path = AsyncMock(return_value=[])
     p.get_file_record_by_id = AsyncMock(return_value=None)
+    p.get_records_in_record_group = AsyncMock(return_value=[])
+    p.on_records_deleted_cascade = AsyncMock(return_value={"success": True})
     conn._people_by_account = MEMBERS.people_by_account()
     return conn
 
