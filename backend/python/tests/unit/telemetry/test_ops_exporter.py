@@ -533,9 +533,9 @@ def test_the_restart_of_every_process_with_a_kept_run_dir_does_not_double_count(
 # The membership token counters add 2 (the refused bumps, the failed refused-mark writes).
 # 13: pipeshub_records_by_indexing_status, one series per indexing status (ProgressStatus) plus unknown; it took the product past 300,
 # so the promise went to 320.
-# 111 of custom sources: 2 of them say that a source could not be closed, and that one is closed with no reason stored.
+# 112 of custom sources: 2 of them say that a source could not be closed, and that one is closed with no reason stored.
 # Both are one series: they name no source and no organisation (the log line does).
-FULL_PRODUCT_PER_SERVICE = 294 + 2 + 13 + 111 + 4 * ("pgvector" in DOWNSTREAM_NAMES)
+FULL_PRODUCT_PER_SERVICE = 294 + 2 + 13 + 112 + 4 * ("pgvector" in DOWNSTREAM_NAMES)
 MAX_SERIES_PROMISED = 429
 
 

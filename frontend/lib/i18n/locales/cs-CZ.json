@@ -5526,6 +5526,7 @@
           "content": "Čtení ze zdroje {{source}} · nalezeno: {{found, number}} · nové nebo změněné: {{changed, number}}",
           "finishing": "Dokončování: odebírá se to, co už zdroj {{source}} neobsahuje",
           "units": "Čtení ze zdroje {{source}} · {{unitName}}: {{done, number}} z {{total, number}} · nalezeno: {{found, number}}",
+          "leftOut": "vyřazeno filtry: {{n, number}}",
           "ofTotal": "Čtení ze zdroje {{source}} · {{found, number}} z {{total, number}}",
           "throttled": "Pozastaveno: zdroj {{source}} požádal o zpomalení · pokračování přibližně {{time}}",
           "stalled": "Žádný postup za {{n, number}} min. Zdroj může být pomalý nebo nedostupný."

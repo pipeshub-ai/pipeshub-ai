@@ -2,8 +2,9 @@
 
 ``get_filtered_connector_instances`` and ``get_user_connector_instances`` (the connector lists) and
 ``get_knowledge_hub_filter_options`` (the knowledge-graph routes' connector catalog) answer a failed read with the absent
-value by default, so the code graph, Slack thread and agent readers keep reading ``[]`` as "nothing to do". A route that
-would list that as "no connectors" or "not found" passes ``raise_on_error=True``. Each store is the real provider with
+value by default, so the code-graph tool gating, Slack thread and agent readers keep reading ``[]`` as "nothing to do". A route that
+would list that as "no connectors" or "not found" passes ``raise_on_error=True``, as the code graph's repo resolution does.
+``get_records_by_record_group`` (a record group's records) takes the same flag. Each store is the real provider with
 only its lowest client faked: every query fails with a connection error (``down``) or matches nothing (``empty``).
 """
 from __future__ import annotations
@@ -81,6 +82,8 @@ READS: dict[str, tuple[tuple[Any, ...], dict[str, Any], Any]] = {
     "get_user_connector_instances": (("apps", USER, ORG, "team", "personal"), {}, []),
     "get_knowledge_hub_filter_options": ((USER_KEY, ORG), {}, {"apps": []}),
     "get_organization_users": ((ORG,), {"search": "ann"}, ([], 0)),
+    # the code graph's per-repo access sample (the ``sample_record_ids_in_group`` default) reads through it with the flag
+    "get_records_by_record_group": (("rg-1", "conn-1", ORG, 0), {"limit": 5}, []),
 }
 
 
