@@ -2284,9 +2284,29 @@ STUB
   check_exact "PIPESHUB_STORES=classic keeps MongoDB and Neo4j on a release's images, and asks no registry" \
     "$(saved PIPESHUB_COMPOSE_OVERRIDES)$(cat "$work/registry.log")" ""
 
-  fresh PIPESHUB_GRAPH_DB=arango >/dev/null
+  out="$(fresh PIPESHUB_GRAPH_DB=arango)"
   check_exact "PIPESHUB_GRAPH_DB picks the classic stores" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" ""
   check "with the graph server it names" "$(saved COMPOSE_PROFILES)" "graph-arango"
+
+  # ArangoDB is planned to be removed in 3.0: an install on it is told so, and only that install is asked about it.
+  retiring="keeps its graph in ArangoDB, which PipesHub plans to remove in 3.0"
+  check "an install on ArangoDB is told that it is being retired" "$out" "$retiring"
+  # The answers: the deployment type's default, "2" to choose each component, then every default.
+  asked() { (cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES -u PIPESHUB_STORES -u PIPESHUB_DEPLOY_TYPE PATH="$root/bin:$bare_path" PIPESHUB_IMAGE_SOURCE=local \
+    PIPESHUB_STORES=classic bash ./install.sh --print-env-only "$@" 2>&1 < <(printf '\n2\n'; for _ in {1..20}; do echo; done)); }
+  out="$(asked --reconfigure)" || true
+  check "an install on ArangoDB is still offered it" "$out" "arango (default)"
+  check_exact "and keeps it" "$(saved DATA_STORE)" "DATA_STORE=arangodb"
+  rm -f "$work/.env"
+  out="$(asked)" || true
+  check "a new install that chooses each component is asked for the broker" "$out" "Message broker?"
+  check_exact "but is not offered ArangoDB" "$(grep -ci arango <<<"$out")" "0"
+  check_exact "and gets Neo4j" "$(saved DATA_STORE)" "DATA_STORE=neo4j"
+  out="$(fresh)"
+  sed -i.bak 's/^DATA_STORE=.*/DATA_STORE=arangodb/' "$work/.env" && rm -f "$work/.env.bak"
+  out="$(reuse bash ./install.sh)" || true
+  check_exact "an install whose graph moved to PostgreSQL still names ArangoDB in .env" "$(saved DATA_STORE)" "DATA_STORE=arangodb"
+  check_exact "and is not told" "$(grep -c "$retiring" <<<"$out")" "0"
 
   out="$(fresh PIPESHUB_DEPLOY_TYPE=eval)"
   check_exact "eval keeps MongoDB and Neo4j" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" ""

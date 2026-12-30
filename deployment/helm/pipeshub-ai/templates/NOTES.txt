@@ -20,6 +20,12 @@ secretManagement.allowSeparateStoreSecrets=true: where the chart could not read 
 bundled MongoDB and Redis get the passwords the app reads.
 {{- end }}
 
+{{- if .Values.arango.enabled }}
+
+ArangoDB is planned to be removed in PipesHub 3.0. This release keeps working on every 2.x version. This chart cannot put
+the graph on PostgreSQL yet, so there is nothing to do now; do not switch the graph database, which copies nothing.
+{{- end }}
+
 `helm uninstall` keeps:
 {{- if include "pipeshub-ai.createSecrets" . }}
   - Secret {{ include "pipeshub-ai.fullname" . }}-secrets (secretKey and the store passwords)
