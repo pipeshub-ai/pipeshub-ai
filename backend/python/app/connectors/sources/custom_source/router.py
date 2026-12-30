@@ -190,7 +190,8 @@ def _flags(doc: dict) -> dict:
 
 
 async def _served(request: Request, ctx: IngestContext, *, paused_too: bool = False) -> dict:
-    """The source of a push, which takes nothing while it is paused."""
+    """The source of a push. While it is paused nothing is taken whole; entry pushes pass ``paused_too``, and the
+    writer then takes only what takes access away."""
     doc = await _source_doc(request, ctx)
     if not paused_too and doc.get("isActive") is False:
         raise _refuse("source_paused")
@@ -254,7 +255,8 @@ async def _push(request: Request, route: str, write: str, *, urgent: bool = Fals
     state = _process(request)
     async with AsyncExitStack() as stack:
         entered = await enter(
-            request, ctx, stack, state.places, route, urgent=urgent, check=partial(_served, request, ctx),
+            request, ctx, stack, state.places, route, urgent=urgent,
+            check=partial(_served, request, ctx, paused_too=True),
         )
         decoded, doc, received, work = entered.parsed, entered.checked, entered.received, entered.work
         watch.place_waited(watch.route_of("/ingest" + route), time.monotonic() - received)
@@ -267,7 +269,7 @@ async def _push(request: Request, route: str, write: str, *, urgent: bool = Fals
         }
         changes = decoded.changes
         if route == "/items" and changes:
-            changes, unfit = await _typed(request, ctx, changes)
+            changes, unfit = await _typed(request, ctx, changes, paused=doc.get("isActive") is False)
             results |= unfit
         if changes:
             outcomes = await _write(
@@ -382,12 +384,15 @@ async def _definitions_reachable(ctx: IngestContext) -> AsyncIterator[None]:
         raise _refuse("server_busy", retry_after=5) from None
 
 
-async def _typed(request: Request, ctx: IngestContext, changes: list) -> tuple[list, dict[int, dict]]:
+async def _typed(
+    request: Request, ctx: IngestContext, changes: list, *, paused: bool,
+) -> tuple[list, dict[int, dict]]:
     """The items with their values checked and times as numbers, and the answers of those that do not fit."""
     declared = _schemas(request)
     good, refused, versions = [], {}, {}
     async with _definitions_reachable(ctx):
-        await declared.ensure_standard(ctx.org_id, ctx.connector_id)
+        if not paused:  # nothing is declared for a paused source: its pushes only take away
+            await declared.ensure_standard(ctx.org_id, ctx.connector_id)
         for index, change in changes:
             content = change.content
             if content.fields is not UNSET and content.fields:
