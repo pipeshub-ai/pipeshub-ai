@@ -12,6 +12,10 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.connectors.sources.atlassian.jira_cloud.connector import JiraConnector
+from app.ee.permission_sync.jira_issue_security import (
+    IssueSecurityContext,
+    SchemeKnowledge,
+)
 from app.models.entities import AppUser, TicketRecord
 
 PROJECT_ID = "p-1"
@@ -143,6 +147,10 @@ class TestTheSync:
         assert record.related_external_records is None
 
 
+def _no_scheme() -> dict[str, IssueSecurityContext]:
+    return {"PROJ": IssueSecurityContext(knowledge=SchemeKnowledge.NONE)}
+
+
 def _reindex_connector(issue: dict) -> JiraConnector:
     c = _connector()
     c.indexing_filters = MagicMock()
@@ -156,14 +164,14 @@ class TestTheReindex:
     @pytest.mark.asyncio
     async def test_a_reindex_links_what_public_comments_name(self) -> None:
         c = _reindex_connector(_issue({"comments": COMMENTS, "total": 3}))
-        record, _ = await c._check_and_fetch_updated_issue(_stored_ticket(), {"acc-1": _users()[0]})
+        record, _ = await c._check_and_fetch_updated_issue(_stored_ticket(), {"acc-1": _users()[0]}, _no_scheme())
         assert _urls(record) == [PR]
 
     @pytest.mark.asyncio
     async def test_a_reindex_reads_the_comments_past_the_embedded_ones(self) -> None:
         c = _reindex_connector(_issue({"comments": COMMENTS[:1], "total": 4}))
         c._read_issue_comments = AsyncMock(return_value=[_comment("c0", PAGE), *COMMENTS])
-        record, _ = await c._check_and_fetch_updated_issue(_stored_ticket(), {"acc-1": _users()[0]})
+        record, _ = await c._check_and_fetch_updated_issue(_stored_ticket(), {"acc-1": _users()[0]}, _no_scheme())
         assert _urls(record) == [PAGE, PR]
 
     @pytest.mark.asyncio
@@ -171,5 +179,5 @@ class TestTheReindex:
         c = _reindex_connector(_issue({"comments": COMMENTS[:1], "total": 4}, description=_adf(PAGE)))
         c._enforces_issue_security = False
         c._read_issue_comments = AsyncMock(side_effect=RuntimeError("boom"))
-        record, _ = await c._check_and_fetch_updated_issue(_stored_ticket(), {"acc-1": _users()[0]})
+        record, _ = await c._check_and_fetch_updated_issue(_stored_ticket(), {"acc-1": _users()[0]}, _no_scheme())
         assert record.related_external_records is None
