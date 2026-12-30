@@ -10,13 +10,13 @@ import logging
 from typing import TYPE_CHECKING
 
 from harness_core.engines.errors import EngineVersionNotAllowed
-from harness_core.engines.types import EngineKind, EngineVersion
 from harness_core.logs import HarnessLog
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
     from harness_core.engines.ports import EngineAdapter
+    from harness_core.engines.types import EngineKind, EngineVersion
 
 _LOG = logging.getLogger(__name__)
 
@@ -39,20 +39,21 @@ class AllowlistEngineRegistry:
                 raise ValueError(f"Two adapters registered for {adapter.kind}")
             by_kind[adapter.kind] = adapter
         self._adapters: Mapping[EngineKind, EngineAdapter] = by_kind
-        allowed: dict[tuple[EngineKind, str], str] = {}
+        allowed: dict[tuple[EngineKind, str], EngineVersion] = {}
         for version in allowlist:
-            allowed[(version.kind, version.version)] = version.binary_digest
+            allowed[(version.kind, version.version)] = version
         self._allowed = allowed
         self._successors = {
-            old: new for old, new in (successors or {}).items() if allowed.get((new.kind, new.version)) == new.binary_digest
+            old: new for old, new in (successors or {}).items() if allowed.get((new.kind, new.version)) == new
         }
         self._log = log or HarnessLog(_LOG)
 
     def allowed(self) -> frozenset[EngineVersion]:
-        return frozenset(
-            EngineVersion(kind=kind, version=version, binary_digest=digest)
-            for (kind, version), digest in self._allowed.items()
-        )
+        return frozenset(self._allowed.values())
+
+    def pinned(self, version: EngineVersion) -> EngineVersion:
+        listed = self._allowed.get((version.kind, version.version))
+        return listed if listed is not None and listed == version else version
 
     def resumed_on(self, version: EngineVersion) -> EngineVersion | None:
         """The successor a run pinned to ``version`` resumes on: only for a version the release no longer lists, and
@@ -71,12 +72,12 @@ class AllowlistEngineRegistry:
             )
             version = successor
         adapter = self._adapters.get(version.kind)
-        digest = self._allowed.get((version.kind, version.version))
+        listed = self._allowed.get((version.kind, version.version))
         if adapter is None:
             raise self._refuse(version, "no_adapter", "no adapter is registered for this engine")
-        if digest is None:
+        if listed is None:
             raise self._refuse(version, "version_not_allowed", "engine version is not allowed")
-        if digest != version.binary_digest:
+        if listed != version:
             raise self._refuse(version, "digest_mismatch", "engine binary digest is not the pinned one")
         return adapter
 

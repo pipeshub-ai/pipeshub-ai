@@ -33,6 +33,7 @@ from harness_core.skills.materializer import skills_mount
 from harness_core.testing.clock import ManualClock
 from harness_core.testing.sandbox.contract import run
 from harness_core.workspace.sync.archive import Owner
+from harness_engines.release import release_allowlist
 from tests.unit.harness.engines.skill_packs import (
     PLACEMENTS,
     installed_dir,
@@ -52,6 +53,7 @@ pytestmark = [pytest.mark.docker, pytest.mark.timeout(300, method="thread")]
 REPO = Path(__file__).resolve().parents[6]
 ALLOWLIST = json.loads((REPO / "backend" / "python" / "harness_engines" / "allowlist.json").read_text())
 CODEX = next(e for e in ALLOWLIST["engines"] if e["kind"] == "codex")
+CODEX_DIGESTS = next(r for r in release_allowlist() if r.version.kind == "codex").version.accepted_digests
 IMAGES = {
     "opencode": os.environ.get("SK1_OPENCODE_IMAGE", "pxh-sk1-opencode:test"),
     "codex": os.environ.get("SK1_CODEX_IMAGE", "pxh-sk1-codex:test"),
@@ -121,7 +123,7 @@ async def test_rt3_packages_at_the_lock_versions_and_no_installer(sandbox: tuple
     if engine == "codex":
         assert await _sh(handle, "codex-app-server --version 2>/dev/null") == (0, f"codex-app-server {CODEX['version']}")
         code, digest = await _sh(handle, "sha256sum /usr/local/bin/codex-app-server")
-        assert "sha256:" + digest.split()[0] == CODEX["binaryDigest"]
+        assert "sha256:" + digest.split()[0] in CODEX_DIGESTS
         assert await _sh(handle, "getent passwd engine | cut -d: -f3,7") == (0, "1000:/bin/bash")
 
 

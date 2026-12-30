@@ -207,12 +207,13 @@ def test_cap_notes_survive_on_a_last_page_with_no_page_note() -> None:
 
 
 def test_a_non_paged_list_keeps_the_longest_prefix_that_fits() -> None:
+    # impacted_files has its own fitter (its `next` is replaced: CG08); impacted_tests is cut the generic way.
     files = [{"file_path": f"src/f{i}.py", "why": "y" * 100} for i in range(1000)]
-    out = routes.fit_to_budget({"impacted_files": files, "note": "n"})
-    k = len(out["impacted_files"])
-    assert out["impacted_files"] == files[:k] and out["omitted_for_size"] == {"impacted_files": 1000 - k}
+    out = routes.fit_to_budget({"impacted_tests": files, "note": "n"})
+    k = len(out["impacted_tests"])
+    assert out["impacted_tests"] == files[:k] and out["omitted_for_size"] == {"impacted_tests": 1000 - k}
     assert "next" not in out
-    assert len(json.dumps({**out, "impacted_files": files[:k + 1]})) > CAP  # one more row would not fit
+    assert len(json.dumps({**out, "impacted_tests": files[:k + 1]})) > CAP  # one more row would not fit
 
 
 def test_non_ascii_code_fits_in_what_the_client_gets() -> None:

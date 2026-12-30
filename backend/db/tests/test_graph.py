@@ -372,7 +372,9 @@ def _seeks(plan, key):
     ("graph.code_files_by_path(%s, %s::text[], %s::jsonb[], true)", ("src/p7/f7.py", ["orgId"], ['"' + "a" * 24 + '"']), "nodes_codefile_path_seek",
      ("codeFiles", "filePath", "src/p7/f7.py")),
     ("graph.mails_by_thread(%s, %s::text[], %s::jsonb[], true)", ("t7", ["threadId"], ['"t7"']), "nodes_mail_thread_seek", ("mails", "threadId", "t7")),
-], ids=["blocks_by_record", "blocks_by_name", "code_files_by_path", "mails_by_thread"])
+    ("graph.code_files_by_prefix(%s, %s, %s, 20000)", ("c1", "", "src/"), "nodes_codefile_scope_prefix", ("codeFiles", "connectorId", "c1")),
+    ("graph.code_files_by_prefix(%s, %s, %s, 20000)", ("c1", "g1", "src/"), "nodes_codefile_repo_prefix", ("codeFiles", "recordGroupId", "g1")),
+], ids=["blocks_by_record", "blocks_by_name", "code_files_by_path", "mails_by_thread", "code_files_by_prefix", "code_files_by_prefix_group"])
 def test_a_hot_lookup_uses_its_index_where_the_plain_statement_cannot(rdb, fn, params, index, plain):
     """Row-level security keeps the planner from the expression index of a plain statement (the `->>` operator is not leakproof); the vetted function
     applies the org itself. Seven calls: the plpgsql plan cache goes generic after five."""
@@ -381,7 +383,9 @@ def test_a_hot_lookup_uses_its_index_where_the_plain_statement_cannot(rdb, fn, p
         as_role(c, "pipeshub_connectors", A)
         c.execute("INSERT INTO graph.nodes SELECT %s, 'blocks', 'b' || i, jsonb_build_object('orgId', %s::text, 'recordId', 'rec' || (i %% 100), 'connectorId', 'c' || (i %% 2),"
                   " 'nameFolded', 'n' || (i %% 500), 'qualifiedName', 'q' || i) FROM generate_series(1, 6000) i", (A, A))
-        c.execute("INSERT INTO graph.nodes SELECT %s, 'codeFiles', 'f' || i, jsonb_build_object('orgId', %s::text, 'filePath', 'src/p' || (i %% 100) || '/f' || i || '.py')"
+        # 30 files of connector c1 (10 in group g1) among 3,000 under src/: a scoped prefix is a short range of its own index, a long one of the org's
+        c.execute("INSERT INTO graph.nodes SELECT %s, 'codeFiles', 'f' || i, jsonb_build_object('orgId', %s::text, 'filePath', 'src/p' || (i %% 100) || '/f' || i || '.py',"
+                  " 'connectorId', CASE WHEN i <= 30 THEN 'c1' ELSE 'c0' END, 'recordGroupId', CASE WHEN i <= 10 THEN 'g1' ELSE 'g2' END)"
                   " FROM generate_series(1, 3000) i", (A, A))
         c.execute("INSERT INTO graph.nodes SELECT %s, 'mails', 'm' || i, jsonb_build_object('threadId', 't' || (i %% 1000)) FROM generate_series(1, 3000) i", (A,))
         c.execute("RESET ROLE")
