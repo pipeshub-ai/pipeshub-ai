@@ -14,7 +14,8 @@ per batch. The stock consumers hand a handler one message at a time, so the hand
 a message is buffered; a full batch is written before the handler that completed it returns (that
 is the back-pressure), and a partial one after ``RECORD_TITLE_FLUSH_SECONDS``. The handler acknowledges a message once it is
 buffered, so events still buffered when the process dies (at most ``RECORD_TITLE_FLUSH_SECONDS``
-worth) are lost. A batch that cannot be written is retried, then published again to the same topic,
+worth, or a failed batch that is being retried or waits to be requeued) are lost. A batch that cannot be written is
+retried, then published again to the same topic after a growing wait (at most ``_RETRY_MAX_S``),
 at most ``MAX_REQUEUES`` times per event, then dropped with a logged reason. While the embedding model is on hold
 (``work_hold.py``) a batch goes back on the topic instead, with no attempt counted. What is lost or dropped
 is only repaired by a rebuild of the entity index (a version or embedding model change).
@@ -130,6 +131,7 @@ class RecordTitleWriter:
         self._pending: dict[tuple[str, str], TitleEvent] = {}
         self._lock = asyncio.Lock()
         self._idle_task: asyncio.Task[None] | None = None
+        self._closing = asyncio.Event()  # set by ``aclose``: no more waiting before a requeue
 
     # ------------------------------------------------------------------
     # Message handler
@@ -164,6 +166,7 @@ class RecordTitleWriter:
 
     async def aclose(self) -> None:
         """Stop the timer and write what is buffered, once."""
+        self._closing.set()
         task, self._idle_task = self._idle_task, None
         if task is not None:
             async with self._lock:  # an in-flight flush holds the lock: let it finish, it owns a popped batch
@@ -287,10 +290,28 @@ class RecordTitleWriter:
             len(batch), attempts, reason, len(again), len(batch) - len(again),
         )
         if again and self._requeue is not None:
+            try:
+                await self._pause_before_requeue(max(e.attempt for e in again))
+            except asyncio.CancelledError:
+                # A stopping consumer cancels the flush its handler waits for. All but the event that filled the batch
+                # are acknowledged already, so they stay buffered for the last flush (``aclose``).
+                for event in again:
+                    self._buffer(event)
+                raise
             unsent = await self._put_back(again, counted=True)
             if unsent:
                 self.logger.error("Could not put %d record title event(s) back on the topic; dropped", len(unsent))
         return False
+
+    async def _pause_before_requeue(self, requeues: int) -> None:
+        """Wait before a failed batch goes back on the topic, longer after each requeue; ``aclose`` ends the wait.
+
+        Without it the batch is read again at once, and an outage of seconds uses up ``MAX_REQUEUES``. The wait goes on
+        from the retries' own. It holds the flush lock: later titles need the same model and stores.
+        """
+        pause = min(self._retry_first_seconds * 2 ** (requeues + 2), _RETRY_MAX_S)
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(self._closing.wait(), timeout=pause)
 
     async def _on_worker(self, make: Callable[[], Coroutine[Any, Any, str]]) -> str:
         """Run on the loop the graph and vector clients are bound to."""

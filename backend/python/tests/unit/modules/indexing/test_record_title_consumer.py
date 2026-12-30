@@ -530,6 +530,28 @@ class TestRequeue:
                  m["payload"]["attempt"]) for m in sent[0]] == [("r1", "upsert", 7, 1), ("r2", "delete", 8, 1)]
         assert parse_title_event(sent[0][0]["payload"]).attempt == 1
 
+    async def test_the_wait_before_a_requeue_grows_with_the_attempt_and_is_capped(self, monkeypatch) -> None:
+        """A short outage must not use up every requeue, so a failed batch does not go back at once."""
+        waits: list[float] = []
+
+        async def timed_out(waiting: Any, timeout: float) -> None:  # noqa: ANN401, ASYNC109
+            waiting.close()
+            waits.append(timeout)
+            raise asyncio.TimeoutError
+
+        monkeypatch.setattr(mod.asyncio, "wait_for", timed_out)
+        graph, store, requeue = FakeGraph(), FakeStore(), AsyncMock(return_value=True)
+        graph.records = {"r1": _record()}
+        writer = _writer(graph, store, requeue=requeue, max_attempts=1, retry_first_seconds=1.0)
+        for attempt in range(mod.MAX_REQUEUES + 1):
+            store.failed_next = [1]
+            message = _msg("r1")
+            message.payload["attempt"] = attempt
+            await writer.handle(message)
+            assert await writer.flush() is False
+        assert waits == [4.0, 8.0, 15.0, 15.0, 15.0], "no wait for the batch that is dropped"
+        assert requeue.await_count == mod.MAX_REQUEUES
+
     async def test_an_event_past_the_cap_is_dropped_not_requeued(self, caplog) -> None:
         graph, store = FakeGraph(), FakeStore()
         graph.records = {"r1": _record(), "r2": _record()}
