@@ -2,6 +2,7 @@
 record's delivery, ``message.consumed`` for the delivery itself and ``message.published`` from the queue's producer."""
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
@@ -10,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.core import org_context
+from app.core.db.errors import CommitOutcomeUnknown
 from app.platform_events import catalog
 from app.services.messaging import broker_events
 from app.services.messaging import consumer_concurrency as concurrency
@@ -347,6 +349,40 @@ class TestPostgresQueue:
             "app.services.messaging.postgres.consumer.open_configured", AsyncMock(return_value=opened)
         ):
             await consumer._settle(Delivery(topic="entity-events", message_id=7, attempts=attempts, value=value, key=None))
+
+        (consumed,) = facts(events, "message.consumed")
+        assert (consumed["outcome"], consumed["reason"], consumed["error_class"]) == expected
+        assert SECRET not in repr(events)
+
+    @pytest.mark.parametrize(
+        ("handler", "queue_calls", "expected"),
+        [
+            (AsyncMock(return_value=False), {"nack": ConnectionError(SECRET)}, ("retry", "nack_failed", "unavailable")),
+            (AsyncMock(side_effect=RuntimeError(SECRET)), {"nack": ConnectionError(SECRET)}, ("retry", "nack_failed", "unavailable")),
+            (AsyncMock(side_effect=concurrency.RequeueWithoutAttempt("wait")), {}, ("requeued", "requeued", None)),
+            (AsyncMock(return_value=True), {"admit": [False]}, ("retry", "claim_lost", None)),
+            (AsyncMock(return_value=True), {"admit": CommitOutcomeUnknown(SECRET)}, ("retry", "admission_failed", "unavailable")),
+        ],
+        ids=["nack failed", "nack failed after a failure", "handed back", "claim lost", "admission not recorded"],
+    )
+    async def test_a_delivery_the_queue_did_not_settle_says_why_too(
+        self, monkeypatch: pytest.MonkeyPatch, handler: AsyncMock, queue_calls: dict, expected: tuple
+    ) -> None:
+        queue = _PgQueue()
+        queue.admit = AsyncMock(return_value=True)
+        for name, effect in queue_calls.items():
+            setattr(queue, name, AsyncMock(side_effect=effect))
+        monkeypatch.setattr("app.services.messaging.postgres.consumer.new_admission", AsyncMock(return_value=(1, "mac")))
+        consumer = PgMessagingConsumer(
+            logging.getLogger(LOGGER), RedisStreamsConfig(topics=["entity-events"], group_id="g"), queue=queue
+        )
+        consumer.message_handler = handler
+        opened = MagicMock(message={"eventType": "userAdded", "payload": {}}, ctx=None)
+        value = json.dumps({"eventType": "userAdded", "payload": {}})
+        with captured_events("message.consumed") as events, patch(
+            "app.services.messaging.postgres.consumer.open_configured", AsyncMock(return_value=opened)
+        ), contextlib.suppress(Exception):
+            await consumer._settle(Delivery(topic="entity-events", message_id=7, attempts=1, value=value, key=None))
 
         (consumed,) = facts(events, "message.consumed")
         assert (consumed["outcome"], consumed["reason"], consumed["error_class"]) == expected

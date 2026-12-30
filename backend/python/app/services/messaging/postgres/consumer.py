@@ -231,8 +231,8 @@ def _queue_write(reason: str) -> "Iterator[None]":
     the row is handed out again)."""
     try:
         yield
-    except Exception:
-        _note_end(disposition="retry", reason=reason)
+    except Exception as e:
+        _note_end(disposition="retry", reason=reason, settle_error=e)
         raise
 
 
@@ -251,18 +251,28 @@ def _note_settled(how: str) -> None:
 _why: ContextVar["dict[str, Any] | None"] = ContextVar("pg_delivery_why", default=None)
 
 
-def _note_end(**facts: object) -> bool:
+def _note_end(*, settle_error: BaseException | None = None, **facts: object) -> bool:
     """``timing.note`` for a fact about how the delivery ended, kept for ``message.consumed`` too: a delivery that is not a
-    record's (an entity, sync or config event) has no timeline to keep it. Returns what ``timing.note`` does."""
+    record's (an entity, sync or config event) has no timeline to keep it. Returns what ``timing.note`` does.
+
+    ``settle_error``: the error of the queue write that should have settled the delivery. Only for the event: a record's
+    index.end keeps the error of the work itself."""
     why = _why.get()
     if why is not None:
         if facts.get("reason") is not None:
             why["reason"] = facts["reason"]
-        exc = facts.get("exc")
+        exc = settle_error or facts.get("exc")
         if isinstance(exc, BaseException):
             why["error_class"] = error_class.classify_error(exc)
             why.setdefault("reason", "exception")
     return timing.note(**facts)
+
+
+def _default_reason(reason: str) -> None:
+    """The reason for ``message.consumed`` when nothing said a more exact one."""
+    why = _why.get()
+    if why is not None:
+        why.setdefault("reason", reason)
 
 
 def _announce_consumed(d: Delivery, outcome: str, started: float, why: "dict[str, Any]") -> None:
@@ -638,6 +648,9 @@ class PgMessagingConsumer(IMessagingConsumer):
         if not self.indexing:
             try:
                 await self._decide(d, {})
+            except ClaimLost:
+                _note_end(reason="claim_lost")
+                raise
             except asyncio.CancelledError:
                 _note_end(reason="cancelled")
                 raise
@@ -734,6 +747,7 @@ class PgMessagingConsumer(IMessagingConsumer):
             if nacked:
                 _note_settled("requeued")
                 timing.note(disposition="retry")
+                _default_reason("requeued")
             else:
                 _note_end(disposition="retry", reason="claim_lost")
             return "requeued"
@@ -1064,6 +1078,7 @@ class PgMessagingConsumer(IMessagingConsumer):
                 except AdmissionWriteError as e:
                     if _database_unavailable(e.__cause__):
                         raise e.__cause__ from e     # the outage, not the message: handed back below
+                    _note_end(reason="admission_failed", exc=e.__cause__)
                     return False, False, None, f"admission could not be recorded: {e}"
                 except DuplicateEnvelope:
                     timing.note(outcome="skipped", reason="duplicate_envelope")
@@ -1096,6 +1111,7 @@ class PgMessagingConsumer(IMessagingConsumer):
             except AdmissionWriteError as e:
                 if _database_unavailable(e.__cause__):
                     raise e.__cause__ from e     # the outage, not the message: handed back below
+                _note_end(reason="admission_failed", exc=e.__cause__)
                 return False, False, None, f"admission could not be recorded: {e}"
             except DuplicateEnvelope:
                 return True, False, None, ""
