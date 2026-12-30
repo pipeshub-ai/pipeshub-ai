@@ -4,7 +4,8 @@
 #   scripts/move-arangodb-to-postgres.sh --check      say whether this install can move. The application keeps running and no data
 #                                                     changes; it starts PostgreSQL beside the other stores, which stays
 #   scripts/move-arangodb-to-postgres.sh              the move: check, back up, stop the application, copy, compare, switch, start
-#   scripts/move-arangodb-to-postgres.sh --yes        the same without the question
+#   scripts/move-arangodb-to-postgres.sh --back       give up a move that stopped partway: the application starts on the old stores
+#   scripts/move-arangodb-to-postgres.sh --yes        the move without the question
 #   scripts/move-arangodb-to-postgres.sh --no-backup  without the backup, for an install you have just backed up yourself
 #
 # The application is stopped from the backup until the end. It starts on PostgreSQL only after every row was compared and a sample
@@ -13,12 +14,13 @@
 # scripts/docstore-migrate.sh says how the install is found; no password is printed.
 set -euo pipefail
 
-usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; }
-CHECK=0 YES=0 BACKUP=1
+usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; }
+CHECK=0 BACK=0 YES=0 BACKUP=1
 for arg in "$@"; do
   case "$arg" in
     -h|--help) usage; exit 0 ;;
     --check) CHECK=1 ;;
+    --back) BACK=1 ;;
     --yes|-y) YES=1 ;;
     --no-backup) BACKUP=0 ;;
     *) echo "unknown option: $arg" >&2; usage >&2; exit 2 ;;
@@ -86,6 +88,17 @@ mongo_state() {
       print("fence=" + ((f.findOne({_id: "fence"}) || {}).mode || "active"));' 2>>"$LOG" | sed -n 's/^fence=//p'
 }
 
+# Makes MongoDB the writable store again, wherever a move stopped. An unfinished copy goes first: the application changes documents
+# from here on, and a later run would take the old copies for good ones.
+documents_back() {
+  case "$(mongo_state)" in
+    active) ;;
+    draining|readonly) "$SCRIPTS/migrate-to-postgres.sh" --reset >>"$LOG" 2>&1 && [ "$(mongo_state reopen)" = active ] ;;
+    retired) "$SCRIPTS/rollback-to-mongo.sh" >>"$LOG" 2>&1 ;;
+    *) return 1 ;;
+  esac
+}
+
 # ── PostgreSQL beside the other stores ────────────────────────────────────────
 step "Starting PostgreSQL beside the stores this install runs on"
 for key in ADMIN NODE CONNECTORS INDEXING QUERY KV JOBS MIGRATE BACKUP MONITOR; do
@@ -95,6 +108,18 @@ for key in ADMIN NODE CONNECTORS INDEXING QUERY KV JOBS MIGRATE BACKUP MONITOR; 
   env_set "PG_${key}_PASSWORD" "$(set +o pipefail; LC_ALL=C tr -dc 'a-f0-9' </dev/urandom | head -c 48)"
 done
 "${DC[@]}" up -d --wait postgres pgbouncer arango >&2
+if [ "$BACK" = 1 ]; then
+  step "Going back to MongoDB and ArangoDB"
+  "${DC[@]}" stop pipeshub-ai >&2
+  "${DC[@]}" up -d --wait mongodb redis >&2
+  documents_back || die "MongoDB could not be made the store again, so PipesHub stays stopped. Nothing is lost. Details: $LOG"
+  # A restart is what ends the read-only mode for good, and what tells a later move that its half-made copy of the graph is out of date.
+  "${DC[@]}" restart arango >&2
+  "${DC[@]}" up -d --wait arango >&2
+  "${DC[@]}" up -d pipeshub-ai >&2
+  echo "PipesHub is starting on MongoDB and ArangoDB again, as before the move."
+  exit 0
+fi
 "${DC[@]}" run --rm --no-deps -T pipeshub-migrate >>"$LOG" 2>&1 || die "PostgreSQL's tables could not be created. Nothing was moved and the application was not stopped. Details: $LOG"
 graph status >/dev/null || die "The graph copy tool did not start: it needs PipesHub 2.0 or later (./install.sh --upgrade), and PostgreSQL and ArangoDB running. Nothing was moved. Details: $LOG"
 
@@ -132,35 +157,44 @@ if [ "$YES" = 0 ]; then
 fi
 
 # ── the move ──────────────────────────────────────────────────────────────────
-stopped() { # why the move stopped at a point the application must not be started from
-  {
-    echo
-    echo "$1"
-    echo "PipesHub is stopped and nothing is lost: MongoDB and ArangoDB still hold everything. Details: $LOG"
-    echo "To go on from here, run this command again."
-    echo "To go back instead, run scripts/rollback-to-mongo.sh, then: ${DC[*]} restart arango, then ./install.sh"
-  } >&2
-  exit 1
+MOVING=1
+how_to_go_on() { # whatever ended the run: a failed step, Ctrl+C, a closed terminal
+  local rc=$?
+  trap - EXIT
+  if [ "$MOVING" = 1 ] && [ "$rc" != 0 ]; then
+    {
+      echo
+      echo "PipesHub is stopped and nothing is lost: MongoDB and ArangoDB still hold everything. Details: $LOG"
+      echo "To go on from here, run this command again. To go back to how it was, run it with --back."
+    } >&2 || true
+  fi
+  exit "$rc"
+}
+trap how_to_go_on EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+stopped() { printf '\n%s\n' "$1" >&2; exit 1; }
+old_stores() { # why; the application starts again where it ran
+  "${DC[@]}" start pipeshub-ai >&2
+  MOVING=0
+  die "$1"
 }
 
 step "Stopping the application"
 "${DC[@]}" stop pipeshub-ai >&2
 if [ "$BACKUP" = 1 ]; then
   step "Backing up"
-  "$SCRIPTS/pipeshub-backup.sh" create || { "${DC[@]}" start pipeshub-ai >&2; die "The backup failed, so nothing was moved. The application is starting again."; }
+  "$SCRIPTS/pipeshub-backup.sh" create || old_stores "The backup failed, so nothing was moved. The application is starting again."
   "${DC[@]}" up -d --wait postgres pgbouncer arango mongodb redis >&2
 fi
 
 if [ "$DOCS_MOVED" = 0 ]; then
   step "Copying the documents and comparing them"
   if ! "$SCRIPTS/migrate-to-postgres.sh" --offline >>"$LOG" 2>&1; then
-    # A copy cut short leaves MongoDB read-only. What it wrote goes first: the application changes documents from here on, and a
-    # later run would take the old copies for good ones.
     [ "$(mongo_state)" != retired ] || stopped "The documents were copied, but the last step of their move failed."
-    "$SCRIPTS/migrate-to-postgres.sh" --reset >>"$LOG" 2>&1 || stopped "The documents could not be copied, and the unfinished copy could not be cleared."
-    [ "$(mongo_state reopen)" = active ] || stopped "The documents could not be copied, and MongoDB could not be made writable again."
-    "${DC[@]}" start pipeshub-ai >&2
-    die "The documents could not be moved, so nothing was switched. The application is starting again on MongoDB and ArangoDB. Details: $LOG"
+    documents_back || stopped "The documents could not be copied, and MongoDB could not be made writable again."
+    old_stores "The documents could not be moved, so nothing was switched. The application is starting again on MongoDB and ArangoDB. Details: $LOG"
   fi
 fi
 
@@ -194,6 +228,7 @@ code="$("${SWITCHED[@]}" run --rm --no-deps -T --entrypoint /usr/local/bin/docke
 env_set COMPOSE_PROFILES "$(printf '%s\n' "$with_pg" | tr ',' '\n' | grep -vx graph-arango | paste -sd, -)"
 rest="$(printf '%s\n' "$_ov" | tr ':' '\n' | while read -r o; do [ "$(override_name "$o")" = "$DOCS_FILE" ] || printf '%s\n' "$o"; done | paste -sd: -)"
 env_set PIPESHUB_COMPOSE_OVERRIDES "$DOCS_FILE:$GRAPH_FILE${rest:+:$rest}"
+MOVING=0
 graph reset --yes >/dev/null || true      # closes the copy's job; the copied rows stay
 "${DC[@]}" rm -sf arango arango-users mongodb mongodb-users >&2      # the containers: their volumes stay
 
