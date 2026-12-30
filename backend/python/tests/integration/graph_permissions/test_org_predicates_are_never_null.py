@@ -62,3 +62,42 @@ async def test_a_node_outside_the_org_reads_false_not_null(neo, label: str, pred
         f"MATCH (n:{label} {{id: $id}}) RETURN {pred('n', '$org')} AS inside, NOT {pred('n', '$org')} AS outside",
         parameters={"id": node_id, "org": ORG})
     assert [(r["inside"], r["outside"]) for r in rows] == [(False, True)]
+
+
+LINKS = {"none": (), "own": ("a",), "own_twice": ("a", "a"), "other": ("b",), "both": ("a", "b")}
+STAMPS = {"absent": None, "empty": "", "own": "a", "other": "b"}
+
+
+async def test_who_is_of_the_organisation_over_every_stamp_and_link(neo) -> None:
+    org = {"a": ORG, "b": f"{P}ob", "": "", None: None}
+    run = neo.client.execute_query
+    await run("UNWIND $ids AS id CREATE (:Organization {id: id})", parameters={"ids": [org["a"], org["b"]]})
+    apps = [(f"{P}app-{stamp}-{link}", stamp, link) for stamp in STAMPS for link in LINKS]
+    for app_id, stamp, link in apps:
+        await run("CREATE (a:App {id: $id}) SET a.orgId = $org WITH a UNWIND $links AS l MATCH (o:Organization {id: l}) "
+                  "CREATE (o)-[:ORG_APP_RELATION]->(a)",
+                  parameters={"id": app_id, "org": org[STAMPS[stamp]], "links": [org[x] for x in LINKS[link]]})
+
+    def app_is_own(stamp: str, link: str) -> bool:
+        return stamp == "own" or (stamp in ("absent", "empty") and set(LINKS[link]) == {"a"})
+
+    rows = await run(f"MATCH (n:App) WHERE n.id STARTS WITH '{P}app-' RETURN n.id AS id, {cypher_app_in_org('n', '$org')} AS inside",
+                     parameters={"org": ORG})
+    assert {r["id"]: r["inside"] for r in rows} == {i: app_is_own(s, link) for i, s, link in apps}
+
+    expected: dict[str, bool] = {}
+    for label in ("Group", "Role", "Teams", "User"):
+        for stamp in STAMPS:
+            for app_id, app_stamp, link in [*apps, (f"{P}gone", None, None)]:
+                node = f"{P}{label}-{stamp}-{app_id}"
+                by_connector = label in ("Group", "Role") and stamp in ("absent", "empty") and link is not None and app_is_own(app_stamp, link)
+                expected[node] = label != "User" and (stamp == "own" or by_connector)
+                await run(f"CREATE (n:{label} {{id: $id, connectorId: $app}}) SET n.orgId = $org",
+                          parameters={"id": node, "app": app_id, "org": org[STAMPS[stamp]]})
+    inside = cypher_principal_of_org("n", "$org")
+    ask = f"UNWIND $ids AS id MATCH (n:Group|Role|Teams|User {{id: id}}) RETURN n.id AS id, {inside} AS inside, NOT ({inside}) AS outside"
+    rows = await run(ask, parameters={"ids": list(expected), "org": ORG})
+    assert {r["id"]: (r["inside"], r["outside"]) for r in rows} == {k: (v, not v) for k, v in expected.items()}
+    for nobody in (None, ""):
+        rows = await run(ask, parameters={"ids": list(expected), "org": nobody})
+        assert not any(r["inside"] for r in rows) and all(r["outside"] for r in rows)
