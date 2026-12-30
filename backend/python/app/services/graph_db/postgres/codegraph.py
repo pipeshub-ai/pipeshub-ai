@@ -940,7 +940,7 @@ class CodeGraphMixin(PgBase):
         self, org_id: str, *, after: Any, limit: int, older_than_ms: int, dry_run: bool,  # noqa: ANN401
     ) -> dict[str, Any]:
         """See ``IGraphDBProvider.delete_orphan_blocks``."""
-        org_id = current_org_id()       # refuses a system context, which would delete through the jobs role
+        org_id = current_org_id()       # refuses a system context, which would read any org's blocks through the jobs role
         after = after if isinstance(after, str) else ""
         page = await self._q(lambda tx: tx.fetch(ORPHAN_BLOCKS_PAGE_SQL, org_id, after, max(1, int(limit))), None)
         if not page:
