@@ -378,19 +378,34 @@ def _field(cond: FieldCondition, row: Row) -> Verdict:
 
 def _missing(cond: FieldCondition, row: Row) -> Verdict:
     """Never unknown for most fields: carrying no value (or carrying one) is the fact asked about. A field that can be
-    not known (``missing_is_unknown``, ``unknown_values``, a mail field) is unknown either way where its value is not known, and a
-    record outside its types neither lacks nor carries it (a mail has no file size to lack). A pull request may not
-    have the field written (``_pull_request_may_hold``)."""
+    not known is unknown either way where its value is not known (``value_not_known``), and a record outside its types
+    neither lacks nor carries it (a mail has no file size to lack)."""
     value = field_value(row, cond.field)
     spec = field_spec(cond.field)
-    if spec.missing_is_unknown or spec.unknown_values or spec.store is Store.MAIL:
-        if not _of_types(spec, row):
-            return Verdict(False)
-        if value is None and _not_written(spec, row):
-            return Verdict(None, frozenset({cond.field}))
-    if value is None and _pull_request_may_hold(row, spec):
+    if _may_be_unknown(spec) and not _of_types(spec, row):
+        return Verdict(False)
+    if value_not_known(row, cond.field, value):
         return Verdict(None, frozenset({cond.field}))
     return Verdict((value in (None, [])) is cond.missing)
+
+
+def _may_be_unknown(spec: RecordField) -> bool:
+    return spec.missing_is_unknown or bool(spec.unknown_values) or spec.store is Store.MAIL
+
+
+def value_not_known(row: Row, name: str, value: Any = None) -> bool:  # noqa: ANN401 - the field's value, already read
+    """Whether ``row`` holds no value for the field ``name`` that is known to be none, as ``missing`` and a grouping
+    by the field both judge it: a field that can be not known (``missing_is_unknown``, ``unknown_values``, a mail field)
+    whose value is not known, or a pull request that may hold one and has not written it (``_pull_request_may_hold``).
+    A ticket without its node still has none: its fields have no such marker."""
+    if value is None:
+        value = field_value(row, name)
+    if value is not None:
+        return False
+    spec = field_spec(name)
+    if _may_be_unknown(spec) and _of_types(spec, row) and _not_written(spec, row):
+        return True
+    return _pull_request_may_hold(row, spec)
 
 
 def _not_written(spec: RecordField, row: Row) -> bool:
@@ -745,12 +760,7 @@ def _aggregate_unknown(name: str, row: Row) -> bool:
     date), judged as conditions and groupings judge it. Any other field without a value holds none."""
     if is_attribute_key(name):
         return attr.is_unknown(row, name)
-    spec = field_spec(name)
-    if spec.pull_requests and _pull_request_value_unknown(row, name):
-        return True
-    if not (spec.missing_is_unknown or spec.unknown_values):
-        return False
-    return field_value(row, name) is None and _not_written(spec, row)
+    return value_not_known(row, name)
 
 
 def _group_label(value: object) -> str:
@@ -914,11 +924,6 @@ UNASSIGNED_LABELS = {
 }
 
 
-def _pull_request_value_unknown(row: Row, name: str) -> bool:
-    """A pull request without a value for ``name`` that it may hold, as a condition on it would be unknown."""
-    return field_value(row, name) is None and _pull_request_may_hold(row, field_spec(name))
-
-
 def without_group(query: RecordQuery, rows: list[Row]) -> dict[str, list[Row]]:
     """The rows a field, month or person grouping puts in no group, by why: ``NO_VALUE``, and also
     ``VALUE_UNKNOWN``: by commenter, those whose commenters were not all read; by a field, those whose value is unknown
@@ -933,8 +938,8 @@ def without_group(query: RecordQuery, rows: list[Row]) -> dict[str, list[Row]]:
     for row in rows:
         if not _group_keys(query, row):
             unknown = (attr.is_unknown(row, str(by.field)) if is_attribute_key(by.field)
-                       else (by_commenter or _mail_field(by.field)) and may_be_in_another_group(query, row)
-                       or name is not None and _pull_request_value_unknown(row, name))
+                       else by_commenter and may_be_in_another_group(query, row)
+                       or name is not None and value_not_known(row, name))
             out[VALUE_UNKNOWN if unknown else NO_VALUE].append(row)
     return {why: lacking for why, lacking in out.items() if lacking}
 
