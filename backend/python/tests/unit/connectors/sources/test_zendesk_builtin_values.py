@@ -1,4 +1,4 @@
-"""Zendesk ticket properties kept as attributes beside the custom fields.
+"""Zendesk ticket properties kept as attributes beside the custom fields, and the task due date as a ticket field.
 
 Who sees each built-in value is read from Zendesk's end-user view of a ticket (the Requests API): the channel is open
 to every reader, everything else is staff-only and so served to nobody until a staff grant exists. A value the pages
@@ -9,13 +9,20 @@ did not name is unknown, never none. Internal notes and their authors never reac
 
 from __future__ import annotations
 
+import datetime as dt
 import json
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from app.connectors.core.attributes.kit import AttributeKit, source_field_id
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    SavedRecords,
+)
 from app.connectors.sources.zendesk import custom_fields
+from app.connectors.sources.zendesk.connector import AccountTimeZoneUnread
 from app.connectors.sources.zendesk.custom_fields import (
     BUILTIN_DEFINITIONS,
     BUILTIN_SPECS,
@@ -31,6 +38,7 @@ from app.modules.retrieval.record_query import attributes as attr
 from app.services.graph_db import attr_rev
 from tests.unit.connectors.attributes import zendesk_world
 from tests.unit.connectors.sources.test_zendesk_connector import (  # noqa: F401 - fixtures
+    _ready,
     mock_config_service,
     mock_data_entities_processor,
     mock_data_store_provider,
@@ -264,18 +272,101 @@ def test_an_end_user_can_name_the_channel_and_no_staff_only_builtin() -> None:
 
 # ------------------------------------------------------------------------------------------------- the due date
 
-class TestDueDateNotYetWritten:
-    """Written only with the release that re-reads every ticket: a due date on the tickets that changed since and none
-    on the rest would read as "no due date", a fact, for tickets that have one."""
+def _account_zone(connector: Any, name: object = "UTC") -> AsyncMock:  # noqa: ANN401
+    """Zendesk's account settings naming ``name`` as the account's IANA time zone."""
+    settings = AsyncMock(return_value=SimpleNamespace(
+        success=True, status_code=200, headers={},
+        data={"settings": {"localization": {"time_zone": "Display name", "iana_time_zone": name}}}))
+    connector._show_account_settings = settings
+    return settings
 
-    async def test_a_task_due_date_is_not_written(self, zendesk_connector) -> None:
-        record = await _ticket_record(zendesk_connector, {"id": 601, "type": "task", "due_at": "2026-03-05T12:00:00Z"})
+
+def _midnight(day: dt.date) -> int:
+    return int(dt.datetime(day.year, day.month, day.day, tzinfo=dt.UTC).timestamp() * 1000)
+
+
+class TestDueDate:
+    """Zendesk takes a date only and stores an instant "based on the time zone of the user who set the due time"; the
+    day is read in the account's zone, the one every profile starts with."""
+
+    @pytest.mark.parametrize(("zone", "due_at", "day"), [
+        # Noon on 5 March at UTC+13 is 23:00 UTC on 4 March: the UTC date is the day before.
+        ("Pacific/Tongatapu", "2026-03-04T23:00:00Z", dt.date(2026, 3, 5)),
+        # Noon on 5 March at UTC-11 is 23:00 UTC on 5 March.
+        ("Pacific/Pago_Pago", "2026-03-05T23:00:00Z", dt.date(2026, 3, 5)),
+        # The same instant is another day at UTC-11.
+        ("Pacific/Pago_Pago", "2026-03-04T23:00:00Z", dt.date(2026, 3, 4)),
+        ("UTC", "2026-03-05T12:00:00Z", dt.date(2026, 3, 5)),
+        ("Europe/Berlin", "2026-03-05T23:30:00-05:00", dt.date(2026, 3, 6)),
+    ])
+    async def test_the_day_is_the_one_the_account_zone_shows(self, zendesk_connector, zone: str, due_at: str,
+                                                             day: dt.date) -> None:
+        _account_zone(zendesk_connector, zone)
+        record = await _ticket_record(zendesk_connector, {"id": 601, "type": "task", "due_at": due_at})
+        assert record.due_date == _midnight(day)
+
+    async def test_the_zone_is_read_once_a_run(self, zendesk_connector) -> None:
+        settings = _account_zone(zendesk_connector, "Pacific/Tongatapu")
+        for ticket_id in (601, 602, 603):
+            await _ticket_record(zendesk_connector, {"id": ticket_id, "due_at": "2026-03-04T23:00:00Z"})
+        settings.assert_awaited_once()
+
+    @pytest.mark.parametrize("due_at", [None, ""])
+    async def test_no_due_date_stores_none_and_reads_no_settings(self, zendesk_connector, due_at: object) -> None:
+        settings = _account_zone(zendesk_connector)
+        record = await _ticket_record(zendesk_connector, {"id": 602, "due_at": due_at})
         assert record.due_date is None
+        settings.assert_not_awaited()
 
-    def test_the_declaration_does_not_name_the_due_date(self) -> None:
+    @pytest.mark.parametrize("name", [None, "", "Not/AZone", 5])
+    async def test_an_unknown_zone_raises_and_is_not_read_again_this_run(self, zendesk_connector, name: object) -> None:
+        settings = _account_zone(zendesk_connector, name)
+        for ticket_id in (601, 602):
+            with pytest.raises(AccountTimeZoneUnread):
+                await _ticket_record(zendesk_connector, {"id": ticket_id, "due_at": "2026-03-05T12:00:00Z"})
+        settings.assert_awaited_once()
+
+    async def test_a_failed_settings_read_raises(self, zendesk_connector) -> None:
+        zendesk_connector._show_account_settings = AsyncMock(return_value=SimpleNamespace(
+            success=False, status_code=403, headers={}, data=None, error="Forbidden"))
+        with pytest.raises(AccountTimeZoneUnread):
+            await _ticket_record(zendesk_connector, {"id": 601, "due_at": "2026-03-05T12:00:00Z"})
+
+    @pytest.mark.parametrize("due_at", ["soon", 5])
+    async def test_an_unreadable_due_date_raises_rather_than_reading_as_none(self, zendesk_connector,
+                                                                             due_at: object) -> None:
+        _account_zone(zendesk_connector)
+        with pytest.raises(ValueError):
+            await _ticket_record(zendesk_connector, {"id": 601, "due_at": due_at})
+
+    async def test_a_ticket_whose_day_cannot_be_read_is_set_aside_for_a_retry(
+            self, zendesk_connector, mock_data_entities_processor) -> None:
+        _ready(zendesk_connector)
+        _account_zone(zendesk_connector, None)
+        mock_data_entities_processor.on_new_records = AsyncMock(return_value=SavedRecords([], []))
+        tickets = [{"id": 701, "subject": "Task", "status": "open", "type": "task", "due_at": "2026-03-05T12:00:00Z"},
+                   {"id": 702, "subject": "Question", "status": "open"}]
+
+        _, _, failed = await zendesk_connector._process_ticket_batch(tickets)
+
+        assert failed == ["701"]
+        (saved,) = mock_data_entities_processor.on_new_records.await_args.args[0]
+        assert saved[0].external_record_id == "702"
+
+    async def test_a_new_run_reads_the_zone_again(self, zendesk_connector) -> None:
+        settings = _account_zone(zendesk_connector, None)
+        with pytest.raises(AccountTimeZoneUnread):
+            await _ticket_record(zendesk_connector, {"id": 601, "due_at": "2026-03-05T12:00:00Z"})
+        zendesk_connector._account_time_zone = None  # what the run start sets
+        _account_zone(zendesk_connector, "UTC")
+        record = await _ticket_record(zendesk_connector, {"id": 601, "due_at": "2026-03-05T12:00:00Z"})
+        assert record.due_date == _midnight(dt.date(2026, 3, 5))
+        settings.assert_awaited_once()
+
+    def test_the_declaration_names_the_due_date(self) -> None:
         ZENDESK_DECLARATION.validate()
-        assert ZENDESK_DECLARATION.record_types[0].field("due") is None
-        assert ZENDESK_DECLARATION.version == 1
+        field = ZENDESK_DECLARATION.record_types[0].field("due")
+        assert field is not None and field.since == ZENDESK_DECLARATION.version == 2
 
 
 def test_the_declaration_names_no_staff_only_builtin() -> None:

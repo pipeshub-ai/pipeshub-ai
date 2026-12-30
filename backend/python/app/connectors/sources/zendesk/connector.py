@@ -18,6 +18,7 @@ from logging import Logger
 from typing import Any
 from urllib.parse import urlparse
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi.responses import StreamingResponse
@@ -215,7 +216,9 @@ FOLDER_CUSTOMER_GROUPS_DROPPED_AT = 3
 # them. A requester given READ reads the ticket's one stored copy.
 TICKET_GRANT_MODEL = 3
 # 4: model 3 plus the ticket's custom field values and built-in values (``custom_fields.BUILTIN_SPECS``). Only while
-# values are written, so tickets are re-read once when writing starts, and not before.
+# values are written, so tickets are re-read once when writing starts, and not before. That re-read also gives the
+# tickets synced before it their due date, which ships in the same release so that no ticket reads "no due date" for
+# want of a read.
 TICKET_VALUES_MODEL = 4
 # Bumped when what indexing stores for an article changes while its body does not (2: a staff
 # comment author is named by their alias). Part of the revision, so the articles an earlier model
@@ -239,6 +242,10 @@ NOT_ADMIN_MESSAGE = (
     "incremental ticket and user exports, which only admins may call, so reconnect it "
     "with a Zendesk admin account."
 )
+
+
+class AccountTimeZoneUnread(Exception):
+    """The account's time zone, which names a task's due day, could not be read this run."""
 
 
 class ZendeskAuthError(Exception):
@@ -426,6 +433,9 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         self._sideloaded_names: dict[str, OrderedDict[str, str]] = {
             "organizations": OrderedDict(), "brands": OrderedDict(), "ticket_forms": OrderedDict()}
         self._sideloaded_metric_sets: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        # The account's time zone, which names a task's due day (``_due_date``); read once a run, when a ticket first has
+        # a due date. ``False``: this run's read failed, so tickets with a due date are set aside until a run reads it.
+        self._account_time_zone: ZoneInfo | bool | None = None
         # Tickets still set aside (pendingTicketIds) when the last ticket run ended: their values were never read.
         self._ticket_ids_pending = False
         self._stale_help_center_group_ids: list[str] = []
@@ -604,6 +614,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         for names in self._sideloaded_names.values():
             names.clear()
         self._sideloaded_metric_sets.clear()
+        self._account_time_zone = None
 
         self.sync_filters, self.indexing_filters = await load_connector_filters(
             self.config_service,
@@ -1964,6 +1975,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             reporter_source_id=str(ticket_data.get("requester_id")) if ticket_data.get("requester_id") else None,
             creator_name=self._name_end_users_see(submitter) if submitted_by_requester else None,
             creator_source_timestamp=created_at,
+            due_date=await self._due_date(ticket_data.get("due_at")),
             related_external_records=self._parse_ticket_links(ticket_data),
             preview_renderable=False,
         )
@@ -1995,6 +2007,61 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             keeps_org_grant=keeps_org_grant,
         )
         return record, permissions
+
+    async def _due_date(self, value: object) -> int | None:
+        """A task's due date as the midnight UTC that starts its day in the account's time zone. Zendesk returns
+        ``due_at`` to end users too (Requests API), so every reader of the ticket may see it.
+
+        Zendesk takes a date only and stores an instant "based on the time zone of the user who set the due time", so
+        the UTC date of that instant is the day before for anyone east of UTC+12. The account's zone is the one every
+        user profile starts with. Raises when the instant cannot be read or the zone is unknown: the ticket is then set
+        aside and read again, since a due date left out would read as none."""
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        if not isinstance(value, str):
+            raise ValueError("due_at is not a timestamp")
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            day = parsed.date()
+        else:
+            day = parsed.astimezone(await self._account_zone()).date()
+        return int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp() * 1000)
+
+    async def _account_zone(self) -> ZoneInfo:
+        """The account's IANA time zone (``localization.iana_time_zone`` of the account settings), read once a run."""
+        if isinstance(self._account_time_zone, ZoneInfo):
+            return self._account_time_zone
+        if self._account_time_zone is False:
+            raise AccountTimeZoneUnread
+        try:
+            response = await self._call_api_with_retry(self._show_account_settings, "zendesk/account_settings")
+            data = response.data if response.success and isinstance(response.data, dict) else {}
+            name = ((data.get("settings") or {}).get("localization") or {}).get("iana_time_zone")
+            if not isinstance(name, str) or not name.strip():
+                raise AccountTimeZoneUnread("the account settings name no time zone")
+            zone = ZoneInfo(name.strip())
+        except ZendeskAuthError:
+            raise
+        except Exception as e:
+            self._account_time_zone = False
+            error_class.log_failure(self.logger, "zendesk.account_time_zone.unread", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id)
+            raise AccountTimeZoneUnread from e
+        self._account_time_zone = zone
+        return zone
+
+    async def _show_account_settings(self) -> ZendeskResponse:
+        """``GET /api/v2/account/settings`` (allowed for agents)."""
+        datasource = await self._get_fresh_datasource()
+        response = await datasource.http.execute(HTTPRequest(url=f"{self.base_url}/account/settings.json", method="GET"))
+        ok = response.status < HTTP_ERROR_STATUS
+        return ZendeskResponse(
+            success=ok,
+            data=response.json() if ok and response.is_json else None,
+            error=None if ok else response.text()[:300],
+            status_code=response.status,
+            headers=response.headers,
+        )
 
     async def _has_stored_org_grant(self, record_id: str, organization_id: Any) -> bool:
         """Whether the stored ticket already carries its organization's org_ grant.

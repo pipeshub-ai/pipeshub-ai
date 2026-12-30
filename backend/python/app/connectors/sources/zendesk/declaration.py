@@ -22,7 +22,7 @@ from app.connectors.core.interfaces.connector.declaration import (
 from app.models.entities import RecordType
 
 # Raised with any change to what the connector writes for a part declared below; that part's ``since`` takes it too.
-ZENDESK_DECLARATION_VERSION = 1
+ZENDESK_DECLARATION_VERSION = 2
 
 ZENDESK_DECLARATION = ConnectorDeclaration(
     version=ZENDESK_DECLARATION_VERSION,
@@ -37,6 +37,8 @@ ZENDESK_DECLARATION = ConnectorDeclaration(
                                                    SourceField("status", "Status"))),
                 FieldDeclaration("priority", (SourceField("priority", "Priority"),)),
                 FieldDeclaration("item_type", (SourceField("type", "Type"),)),
+                # A task's due date; Zendesk shows it to end users too.
+                FieldDeclaration("due", (SourceField("due_at", "Due date"),), since=2),
             ),
         ),
     ),
