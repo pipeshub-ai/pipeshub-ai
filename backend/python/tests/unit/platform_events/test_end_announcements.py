@@ -20,6 +20,7 @@ from app.agent_loop_lib.events.base import EventType
 from app.agents.agent_loop.turn_log import AgentRunTiming, log_turn_end
 from app.api.routes.search import _announce_search_end
 from app.connectors.core.sync import run_context
+from app.connectors.core.sync.sync_coordinator import LocalSyncCoordinator
 from app.connectors.core.sync.sync_runner import run_sync_task
 from app.core import org_context
 from app.utils.request_context import reset_context, set_context
@@ -171,6 +172,7 @@ class TestSyncEnd:
         assert {k: v for k, v in p.items() if k not in ("duration_seconds", "request_id")} == {
             "org_id": "o1", "connector": "Drive", "connector_id": "c1", "sync_kind": "incremental",
             "outcome": "success", "records_created": 2, "records_updated": 0, "records_deleted": 1, "error_class": None,
+            "reason": None,
         }
         assert p["duration_seconds"] >= 0
 
@@ -181,7 +183,32 @@ class TestSyncEnd:
         with pytest.raises(TimeoutError):
             await run_sync_task(_connector(run_sync), "c1", _graph_provider(), MagicMock())
         (p,) = [p for name, p in heard if name == "connector.sync.completed"]
-        assert (p["outcome"], p["error_class"]) == ("failure", "timeout")
+        assert (p["outcome"], p["error_class"], p["reason"]) == ("failure", "timeout", None)
+
+    @pytest.mark.parametrize("cause", ["requested", "shutdown", "cancelled", "lease_lost"])
+    async def test_a_stopped_run_says_why_it_stopped(self, heard: list, cause: str) -> None:
+        coordinator = LocalSyncCoordinator(_LOG)
+        _, lease = await coordinator.begin("c1")
+        started = asyncio.Event()
+
+        async def run_sync() -> None:
+            started.set()
+            await asyncio.Event().wait()
+
+        task = await coordinator.spawn(
+            lease, run_sync_task(_connector(run_sync), "c1", _graph_provider(), MagicMock(), lease=lease, coordinator=coordinator),
+        )
+        await started.wait()
+        if cause == "requested":
+            await coordinator.request_stop("c1")
+        elif cause == "lease_lost":
+            lease.lost.set()
+        else:
+            coordinator.shutting_down = cause == "shutdown"
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        (p,) = [p for name, p in heard if name == "connector.sync.completed"]
+        assert (p["outcome"], p["error_class"], p["reason"]) == ("failure", "cancelled", cause)
 
     async def test_a_run_the_connector_declined_is_not_announced(self, heard: list) -> None:
         from app.connectors.core.base.connector.connector_service import (

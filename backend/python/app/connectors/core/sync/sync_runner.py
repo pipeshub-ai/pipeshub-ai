@@ -1681,9 +1681,10 @@ def _connector_label(connector: "BaseConnector") -> str:
 
 def _announce_sync_end(
     connector: "BaseConnector", connector_id: str, sync_type: str, outcome: SyncRunOutcome, *,
-    seconds: float, stats: SyncRunStats, error: BaseException | None,
+    seconds: float, stats: SyncRunStats, error: BaseException | None, stop_cause: str | None = None,
 ) -> None:
-    """Announce how a sync run ended; a run the connector declined to start is not one."""
+    """Announce how a sync run ended; a run the connector declined to start is not one.
+    ``stop_cause``: why a stopped run stopped (``_stop_cause``), so a listener can tell a deliberate stop from a failure."""
     if outcome is SyncRunOutcome.SKIPPED or not platform_events.has_listeners("connector.sync.completed"):
         return
     failed = outcome in (SyncRunOutcome.FAILED, SyncRunOutcome.STOPPED)
@@ -1699,6 +1700,7 @@ def _announce_sync_end(
         records_updated=stats.records[RecordOutcome.UPDATED],
         records_deleted=stats.records[RecordOutcome.DELETED],
         error_class=(error_class.classify_error(error) if error is not None else "cancelled") if failed else None,
+        reason=stop_cause,
         request_id=current_request_id(),
     )
 
@@ -2038,7 +2040,7 @@ async def run_sync_task(
         }
         _announce_sync_end(
             connector, connector_id, sync_type, outcome,
-            seconds=time.monotonic() - start, stats=run_stats, error=error,
+            seconds=time.monotonic() - start, stats=run_stats, error=error, stop_cause=stop_cause,
         )
         # The run's one failure line; the task manager then logs the same exception at DEBUG.
         cancelled_while_ending = False

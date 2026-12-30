@@ -1508,7 +1508,7 @@ _event(
 )
 _event(
     "connector.sync.completed",
-    "A sync run ended: success, partial (it left part of the source unread, or a full sync was cut short, so another is owed) or failure (it raised, or was stopped). Not announced for a run the connector declined to start",
+    "A sync run ended: success, partial (it left part of the source unread, or a full sync was cut short, so another is owed) or failure (it raised, or was stopped). reason says why a stopped run stopped: requested, shutdown, cancelled or lease_lost; None for any other end. Not announced for a run the connector declined to start",
     "org_id",
     "connector",
     "connector_id",
@@ -1519,6 +1519,7 @@ _event(
     "records_updated",
     "records_deleted",
     "error_class",
+    "reason",
     "request_id",
 )
 _event(
