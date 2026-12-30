@@ -16,6 +16,7 @@ from .diff_parse import FileDiff, parse_unified_diff
 from .neighbours import DEFAULT_IMPACT_DEPTH, impact_impl
 from .ops import (
     _BLOCKS,
+    AmbiguousRepoError,
     RecordAccess,
     _choose_records,
     _records_for_path,
@@ -87,11 +88,11 @@ async def impact_of_diff_impl(
 
     gate = asyncio.Semaphore(_WALKS_AT_ONCE)
 
-    async def walk(row: dict[str, Any], **kwargs: object) -> dict[str, Any]:
+    async def walk(row: dict[str, Any], scope: str | None = None, **kwargs: object) -> dict[str, Any]:
         async with gate:
             return await impact_impl(graph_provider=graph_provider, connector_id=connector_id, org_id=org_id,
                                      user_id=user_id, file_path=row["file_path"],
-                                     qualified_name=row.get("qualified_name"), repo=repo, **kwargs)
+                                     qualified_name=row.get("qualified_name"), repo=repo or scope, **kwargs)
 
     walks = await asyncio.gather(*(walk(r, depth=depth, include_tests=include_tests) for r in walked))
     untested, unchecked, failed_direct = await _untested_callers(walked, walk)
@@ -216,13 +217,22 @@ async def _untested_callers(
     callers are unknown)."""
     symbols = [r for r in changed if r.get("qualified_name")]
     direct = await asyncio.gather(*(walk(r, depth=1, include_tests=False, edge_types=["CALLS"]) for r in symbols))
-    callers = list(dict.fromkeys((f["file_path"], s) for w in direct for f in w.get("impacted_files") or ()
-                                 for s in f.get("symbols", ())))
+    # Keyed by the walk's repo too: two repos can hold one path, and each caller is checked in its own repo.
+    callers = list(dict.fromkeys((f["file_path"], s, w.get("repo"))
+                                 for w in direct for f in w.get("impacted_files") or () for s in f.get("symbols", ())))
     checked = callers[:_MAX_UNTESTED_CHECKS]
-    reached = await asyncio.gather(*(walk({"file_path": p, "qualified_name": q}, depth=2, include_tests=False)
-                                     for p, q in checked))
+    several = len({r for *_, r in callers}) > 1  # one repo is the call's: said once, not per row (A-8)
+
+    async def check(p: str, q: str, r: str | None) -> dict[str, Any]:
+        try:
+            return await walk({"file_path": p, "qualified_name": q}, r, depth=2, include_tests=False)
+        except AmbiguousRepoError:  # a repo name two repos match: unknown, not a failed call
+            return {"error": "ambiguous repo"}
+
+    reached = await asyncio.gather(*(check(*c) for c in checked))
     # A failed check, or a cut one that found no test, proves nothing either way: unchecked, not untested.
     unknown = [bool(w.get("error") or (w.get("truncated") and not w.get("impacted_tests"))) for w in reached]
-    untested = [{"file_path": p, "qualified_name": q} for (p, q), w, u in zip(checked, reached, unknown)
+    untested = [{"file_path": p, "qualified_name": q, **({"repo": r} if several and r else {})}
+                for (p, q, r), w, u in zip(checked, reached, unknown)
                 if not u and not w.get("impacted_tests")]
     return untested, len(callers) - len(checked) + sum(unknown), _failures(symbols, direct)
