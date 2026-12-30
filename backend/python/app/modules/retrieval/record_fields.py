@@ -22,6 +22,7 @@ from app.models.work_state import StateCategory
 from app.modules.retrieval.record_types import (
     DEAL_TYPES,
     PROJECT_TYPES,
+    PULL_REQUEST_TYPES,
     TICKET_TYPES,
     WORK_ITEM_TYPES,
 )
@@ -75,6 +76,8 @@ class RecordField:
     row_key: str | None = None
     # An empty string stored for the field is read as no value.
     blank_is_missing: bool = False
+    # A pull request's node holds the field too, by the same name; ``evaluate.field_value`` reads it there.
+    pull_requests: bool = False
 
     @property
     def row_name(self) -> str | None:
@@ -82,6 +85,9 @@ class RecordField:
 
 
 DEAL_OUTCOMES = ("WON", "LOST", "OPEN")
+# The records whose labels, milestone and resolved date are read: tickets and pull requests. A pull request's status is
+# not among them: GitLab stores its own words there, so its state is ``state_category``.
+TICKET_OR_PULL_REQUEST_TYPES = TICKET_TYPES | PULL_REQUEST_TYPES
 
 FIELDS: dict[str, RecordField] = {f.name: f for f in (
     RecordField("source", FieldKind.VALUE, Store.RECORD, "connectorName", None,
@@ -96,11 +102,13 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
     RecordField("updated", FieldKind.DATE, Store.RECORD, "sourceLastModifiedTimestamp", None,
                 row_key="updatedAt"),
     RecordField("status", FieldKind.VALUE, Store.TICKET, "status", TICKET_TYPES, tuple(s.value for s in Status),
-                description="the status normalised across systems"),
+                description="a ticket's status normalised across systems; a pull request's state is state_category"),
     RecordField("source_status", FieldKind.TEXT, Store.TICKET, "sourceStatus", TICKET_TYPES,
                 description="the status as the source system names it"),
     RecordField("priority", FieldKind.VALUE, Store.TICKET, "priority", TICKET_TYPES, tuple(p.value for p in Priority)),
-    RecordField("resolved", FieldKind.DATE, Store.TICKET, "resolvedAtTimestamp", TICKET_TYPES, row_key="resolvedAt"),
+    RecordField("resolved", FieldKind.DATE, Store.TICKET, "resolvedAtTimestamp", TICKET_OR_PULL_REQUEST_TYPES,
+                row_key="resolvedAt", pull_requests=True,
+                description="when a ticket was resolved; when a pull request was closed or merged"),
     RecordField("due", FieldKind.DATE, Store.TICKET, "dueDateTimestamp", TICKET_TYPES, calendar_dates=True,
                 row_key="dueAt"),
     RecordField("state_category", FieldKind.VALUE, Store.WORK, "stateCategory", WORK_ITEM_TYPES,
@@ -117,15 +125,17 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
     # No fixed values: a connector may store its own type name, which a query must still reach.
     RecordField("item_type", FieldKind.VALUE, Store.TICKET, "type", TICKET_TYPES,
                 description="the item type the source stores: EPIC, FEATURE, STORY, BUG, TASK, ..."),
-    RecordField("labels", FieldKind.VALUE, Store.TICKET, "labels", TICKET_TYPES, multi=True),
+    RecordField("labels", FieldKind.VALUE, Store.TICKET, "labels", TICKET_OR_PULL_REQUEST_TYPES, multi=True,
+                pull_requests=True, description="the labels of a ticket or pull request"),
     RecordField("component", FieldKind.VALUE, Store.TICKET, "components", TICKET_TYPES, multi=True,
                 description="the components the source files the item under"),
     RecordField("release", FieldKind.VALUE, Store.TICKET, "fixVersions", TICKET_TYPES, multi=True,
                 description="the fix versions or releases the source lists"),
     RecordField("iteration", FieldKind.VALUE, Store.TICKET, "iterations", TICKET_TYPES, multi=True,
                 description="the iterations the source lists (Jira sprints, Linear cycles, GitLab iterations)"),
-    RecordField("milestone", FieldKind.VALUE, Store.TICKET, "milestone", TICKET_TYPES,
-                description="the milestone the source sets", blank_is_missing=True),
+    RecordField("milestone", FieldKind.VALUE, Store.TICKET, "milestone", TICKET_OR_PULL_REQUEST_TYPES,
+                description="the milestone the source sets on a ticket or pull request", blank_is_missing=True,
+                pull_requests=True),
     RecordField("points", FieldKind.NUMBER, Store.TICKET, "storyPoints", TICKET_TYPES,
                 description="the normalised estimate, one number per item: the source's story points, estimate or "
                             "weight; where a source has several estimate fields it can combine them (the first one "
@@ -301,6 +311,7 @@ __all__ = [
     "ROLE_EDGES",
     "ROLE_OF_EDGE",
     "ROW_SECTIONS",
+    "TICKET_OR_PULL_REQUEST_TYPES",
     "FieldKind",
     "RecordField",
     "Store",

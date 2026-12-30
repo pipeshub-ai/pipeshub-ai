@@ -15,6 +15,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
+from app.config.constants.arangodb import Connectors
 from app.models.entities import RecordType
 
 if TYPE_CHECKING:
@@ -43,8 +44,7 @@ CARRIED_FIELDS: dict[str, Mapping[str, Carries]] = {t.value: carried for t, carr
     RecordType.PROJECT: _STATE_ONLY,
     RecordType.RELEASE: _STATE_ONLY,
     RecordType.ITERATION: _STATE_ONLY,
-    # Its labels are stored and not read.
-    RecordType.PULL_REQUEST: {**_STATE_ONLY, "labels": _UNDECIDED},
+    RecordType.PULL_REQUEST: {**_STATE_ONLY, "labels": _YES},
     # Its closed and won flags are stored and not read as a state.
     RecordType.DEAL: {**_NOTHING, "state_category": _UNDECIDED},
     # The source's labels are stored and not read.
@@ -77,20 +77,27 @@ CARRIED_FIELDS: dict[str, Mapping[str, Carries]] = {t.value: carried for t, carr
     RecordType.OTHERS: _NOTHING_SAID,
 }.items()}
 
+# The connectors whose pull requests store the source's milestone. A merge request stores none (GitLab), though its source
+# may have one: the milestone of another connector's pull request is not known, never empty.
+PULL_REQUEST_MILESTONE_CONNECTORS: frozenset[str] = frozenset({Connectors.GITHUB_TEAMS.value})
+
+_PULL_REQUEST_HOLDS = frozenset(n for n, said in CARRIED_FIELDS[RecordType.PULL_REQUEST.value].items() if said is _YES)
+
 # A field held beside another one, by the name the table knows.
 _HELD_WITH = {"iteration_id": "iteration"}
 
 
 def carries(name: str, row: Mapping[str, Any]) -> Carries | None:
     """Whether ``row`` can hold the field ``name``; None for a field the table does not speak of. A record that holds a
-    ticket node carries every field, one with a project or pull request node its state, whatever its type. A record
-    without a type, or of one the table does not list, is undecided."""
+    ticket node carries every field, one with a project node its state, one with a pull request node its state and
+    labels, whatever its type. A record without a type, or of one the table does not list, is undecided."""
     name = _HELD_WITH.get(name, name)
     if name not in _NOTHING:
         return None
-    if row.get("ticket") or (name == "state_category" and (row.get("project") or row.get("pullRequest"))):
+    if row.get("ticket") or (name == "state_category" and row.get("project")) or (
+            name in _PULL_REQUEST_HOLDS and row.get("pullRequest")):
         return Carries.YES
     return CARRIED_FIELDS.get(str(row.get("recordType")), _NOTHING_SAID)[name]
 
 
-__all__ = ["CARRIED_FIELDS", "Carries", "carries"]
+__all__ = ["CARRIED_FIELDS", "PULL_REQUEST_MILESTONE_CONNECTORS", "Carries", "carries"]

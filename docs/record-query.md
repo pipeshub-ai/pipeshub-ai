@@ -38,10 +38,10 @@ graph providers, or the `find_records` agent tool.
 | `container` | id | all | `Record.recordGroupId` (descendants included) |
 | `created` | date | all | `Record.sourceCreatedAtTimestamp` (ms) |
 | `updated` | date | all | `Record.sourceLastModifiedTimestamp` (ms) |
-| `status` | value (`Status`) | ticket | `Ticket.status` |
+| `status` | value (`Status`) | ticket | `Ticket.status`; not read on a pull request, whose state is `state_category` (GitLab stores its own words in its status) |
 | `source_status` | text | ticket | `Ticket.sourceStatus` |
 | `priority` | value (`Priority`) | ticket | `Ticket.priority` |
-| `resolved` | date | ticket | `Ticket.resolvedAtTimestamp` |
+| `resolved` | date | ticket, pull request | `Ticket.resolvedAtTimestamp`; a pull request's `closedAtTimestamp`, else its `mergedAtTimestamp`, once it is done or cancelled (none while open; unknown when closed without either date) |
 | `due` | date | ticket | `Ticket.dueDateTimestamp` |
 | `amount` | number | deal | `Deal.amount` |
 | `close_date` | date | deal | `Deal.closeDate` |
@@ -49,8 +49,8 @@ graph providers, or the `find_records` agent tool.
 | `resolution_days` | number | ticket | derived: `resolved - created`, whole days |
 | `state_category` | value: not_started, in_progress, open, done, cancelled | ticket, project | `Ticket.stateCategory` / `Project.stateCategory`; a ticket without one: `state_category_of(Ticket.status)` |
 | `item_type` | value (source names) | ticket | `Ticket.type` |
-| `labels`, `component`, `release`, `iteration` | list of values | ticket | `Ticket.labels`, `.components`, `.fixVersions`, `.iterations` |
-| `milestone` | value | ticket | `Ticket.milestone` |
+| `labels`, `component`, `release`, `iteration` | list of values | ticket; `labels` also pull request | `Ticket.labels`, `.components`, `.fixVersions`, `.iterations`; a pull request's `labels` |
+| `milestone` | value | ticket, pull request | `Ticket.milestone`, a pull request's `milestone`; unknown for a pull request whose connector stores none (`PULL_REQUEST_MILESTONE_CONNECTORS` in `carried_fields.py`: GitLab keeps no milestone on a merge request) |
 | `points` | number | ticket | `Ticket.storyPoints` |
 | `project_status` | text | project | `Project.status` |
 | `health` | value (source names) | project | `Project.health` |
@@ -152,6 +152,15 @@ for one that begins with that character, so a filter by a group takes the
 `label`. Other keys have no such mark: `no_value`, `other`,
 `no_state_category:<status>`, and all of `described`.
 
+**Pull requests.** `labels`, `milestone` and `resolved` read a pull request as
+they read a ticket, so a condition on one of them that names no record type counts
+pull requests too (before, a pull request was unknown for `labels` and a miss for
+the other two). `status`, `priority`, `item_type`, `due`, `points` and
+`resolution_days` stay ticket fields: a pull request's state is `state_category`.
+The record index document holds none of the three for a pull request (documents
+projected before held none, and an index-served filter would read that as no
+value), so they are answered from the graph.
+
 **Fields we do not keep for a type.** For these four fields and the state category,
 `carried_fields.py` says of every record type whether its records can hold a
 value; conditions and groupings both read it. It goes by what the connectors
@@ -161,12 +170,13 @@ parents. A new record type needs an entry in it.
 
 | Its records | Types | A condition on the field | A grouping by it |
 | --- | --- | --- | --- |
-| carry it | tickets, cases and tasks: all five; projects, releases, iterations and pull requests: the state category | judged by the value; unknown when none is stored | under the value, `(no <field>)` for an empty list, else `unknown` or `no state category` |
+| carry it | tickets, cases and tasks: all five; projects, releases and iterations: the state category; pull requests: the state category and labels | judged by the value; unknown when none is stored | under the value, `(no <field>)` for an empty list, else `unknown` or `no state category` |
 | never carry it (we do not keep it for the type) | files, pages, messages, projects for labels, and so on | outside it, **with or without a negation**, counted in `never_carried` | `(no <field> kept)` |
-| may hold one that is not read | the labels of pull requests and mails; the state of deals (their closed and won flags) and comments (their resolution); any field of a record without a known type | unknown | `unknown (<field> not stored or not read)` |
+| may hold one that is not read | the labels of mails; the state of deals (their closed and won flags) and comments (their resolution); any field of a record without a known type | unknown | `unknown (<field> not stored or not read)` |
 
-A record that holds a ticket carries all five, whatever its type, and one that
-holds a project or pull request its state category. In `any_of` and `all_of` a
+A record that holds a ticket carries all five, whatever its type, one that
+holds a project its state category, and one that holds a pull request its state
+category and labels. In `any_of` and `all_of` a
 record that never carries the field is an unknown with a mark, so another
 condition can still match it, and "not labelled x" does not take in files. When
 one condition that must hold (a top-level one, or one in a top-level `all_of`)
@@ -616,7 +626,8 @@ org is refused. Rows carry: `_key`, `externalRecordId`, `recordName`, `recordTyp
 timestamps, the ticket fields (with `stateCategory`, `type`, `labels`,
 `milestone`, `fixVersions`, `components`, `iterations`, `iterationIds`, `storyPoints`),
 `project` (status, priority, leadName, health, progress, startAt,
-targetAt, completedAt, stateCategory, from the Project type node), the deal fields, `people: [{role, id, collection, name, email}]` (`collection` `users` for a member, `person` for an outsider),
+targetAt, completedAt, stateCategory, from the Project type node), `pullRequest`
+(status, stateCategory, labels, milestone, closedAt, mergedAt), the deal fields, `people: [{role, id, collection, name, email}]` (`collection` `users` for a member, `person` for an outsider),
 `organizations: [{id, name}]`, `links: [{id, relation}]`, `extractionStatus`,
 the fields first use needs (`indexingStatus`, `virtualRecordId`,
 `contentRev`, `mimeType`), and `entities: [{type, id}]`, the query's

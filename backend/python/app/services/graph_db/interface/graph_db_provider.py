@@ -11629,9 +11629,11 @@ class IGraphDBProvider(ABC):
           startAt, targetAt, completedAt, stateCategory}`` from the Project
           node (the dates its ``startDateTimestamp``,
           ``targetDateTimestamp``, ``completedAtTimestamp``), or None;
-          ``pullRequest``: ``{status, stateCategory}`` from the pull request
-          node, or None; a missing ``stateCategory`` is read from the status
-          as ``pull_request_state_category`` reads it;
+          ``pullRequest``: ``{status, stateCategory, labels, milestone,
+          closedAt, mergedAt}`` from the pull request node (the dates its
+          ``closedAtTimestamp``, ``mergedAtTimestamp``), or None; a missing
+          ``stateCategory`` is read from the status as
+          ``pull_request_state_category`` reads it;
           ``deal``: ``{amount, closeDate, isWon, isClosed}`` from the Deals
           node, or None;
           ``people``: ``[{role, id, collection, name, email}]``, one per person edge, ``role``

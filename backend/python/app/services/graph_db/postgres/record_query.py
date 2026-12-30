@@ -117,6 +117,8 @@ _hierarchy = hierarchy_fragments_for(Dialect.SQL)
 _PEOPLE = f"('{CollectionNames.USERS.value}', '{CollectionNames.PEOPLE.value}')"
 # As the predicate of the index graph_0059 builds spells it, so that the planner reads the index.
 _UNDECIDED = "coalesce(r.doc->>'extractionStatus', 'NOT_STARTED') IN (" + ", ".join(f"'{s}'" for s in CLASSIFICATION_UNDECIDED) + ")"
+# The type nodes whose list properties a pushed ``lists`` entry reads: a ticket's, and a pull request's labels.
+_LISTED = f"('{CollectionNames.TICKETS.value}', '{CollectionNames.PULLREQUESTS.value}')"
 # The type nodes that store a state category.
 _CATEGORISED = f"('{CollectionNames.TICKETS.value}', '{CollectionNames.PROJECTS.value}', '{CollectionNames.PULLREQUESTS.value}')"
 
@@ -253,7 +255,7 @@ def _typed_misses(pushed: Pushdown, p: Params) -> str | None:
     for entry in pushed.get("lists", []):
         stored, wanted = f"w.doc->'{pushed_list_property(entry)}'", p.add([str(v).upper() for v in entry["values"]])
         # A value outside printable ASCII is kept: its canonical form (NFC, Unicode case mapping) is not this comparison's.
-        misses.append(f"w.coll = '{CollectionNames.TICKETS.value}' AND jsonb_typeof({stored}) = 'array' AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text("
+        misses.append(f"w.coll IN {_LISTED} AND jsonb_typeof({stored}) = 'array' AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text("
                       f"CASE WHEN jsonb_typeof({stored}) = 'array' THEN {stored} ELSE '[]' END) AS v "
                       f"WHERE v !~ '^[ -~]*$' OR upper(btrim(v) COLLATE \"C\") = ANY({wanted}::text[]))")
     if not misses:
@@ -320,8 +322,10 @@ _TICKET = {"status": "status", "sourceStatus": "sourceStatus", "priority": "prio
            "iterations": "iterations", "iterationIds": "iterationIds", "storyPoints": "storyPoints"}
 _PROJECT = {"status": "status", "priority": "priority", "leadName": "leadName", "health": "health", "progress": "progress", "startAt": "startDateTimestamp",
             "targetAt": "targetDateTimestamp", "completedAt": "completedAtTimestamp", "stateCategory": "stateCategory"}
+_PULL_REQUEST = {"status": "status", "stateCategory": "stateCategory", "labels": "labels", "milestone": "milestone", "closedAt": "closedAtTimestamp",
+                 "mergedAt": "mergedAtTimestamp"}
 # The part of a row each type node fills: (collection, row key -> stored property).
-_TYPED = {"ticket": (CollectionNames.TICKETS.value, _TICKET), "project": (CollectionNames.PROJECTS.value, _PROJECT), "pullRequest": (CollectionNames.PULLREQUESTS.value, {"status": "status", "stateCategory": "stateCategory"}),
+_TYPED = {"ticket": (CollectionNames.TICKETS.value, _TICKET), "project": (CollectionNames.PROJECTS.value, _PROJECT), "pullRequest": (CollectionNames.PULLREQUESTS.value, _PULL_REQUEST),
           "deal": (CollectionNames.DEALS.value, {"amount": "amount", "closeDate": "closeDate", "isWon": "isWon", "isClosed": "isClosed"})}
 _TYPED_COLLECTIONS = "(" + ", ".join(f"'{collection}'" for collection, _ in _TYPED.values()) + ")"
 _RECORD = {"externalRecordId": "externalRecordId", "recordName": "recordName", "recordType": "recordType", "connectorName": "connectorName", "connectorId": "connectorId",

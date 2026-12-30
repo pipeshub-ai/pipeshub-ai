@@ -56,7 +56,7 @@ class PushedLinks(TypedDict):
 
 
 class PushedList(TypedDict):
-    property: str  # the Ticket node's list property, from the registry
+    property: str  # the Ticket (or pull request) node's list property, from the registry
     values: list[str]  # upper case; any of them
 
 
@@ -114,9 +114,9 @@ class Pushdown(TypedDict, total=False):
     - ``state_categories``: each entry is a list of state categories; a record whose Ticket or
       Project node stores a ``stateCategory`` outside it is dropped, every
       other record (none stored, no such node) passes.
-    - ``lists``: a record whose Ticket node stores ``property`` with none of
-      ``values`` (an empty list too) is dropped, every other record (property
-      absent, no Ticket node) passes. A stored value is compared trimmed and
+    - ``lists``: a record whose Ticket or pull request node stores ``property``
+      with none of ``values`` (an empty list too) is dropped, every other record
+      (property absent, no such node) passes. A stored value is compared trimmed and
       upper case; one outside printable ASCII always passes, as a store cannot
       put it in the evaluator's canonical form (NFC, Unicode case mapping).
     - ``walk``: only the records walked from ``ids`` (``extensions.Walk``)

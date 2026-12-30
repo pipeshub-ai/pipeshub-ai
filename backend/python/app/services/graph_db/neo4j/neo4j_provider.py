@@ -31669,7 +31669,9 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                   }}),
                   pullRequest: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(pr:Prs)
-                    RETURN {{status: pr.status, stateCategory: pr.stateCategory}} LIMIT 1
+                    RETURN {{status: pr.status, stateCategory: pr.stateCategory, labels: pr.labels,
+                            milestone: pr.milestone, closedAt: pr.closedAtTimestamp,
+                            mergedAt: pr.mergedAtTimestamp}} LIMIT 1
                   }}),
                   deal: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(d:Deals)
@@ -31816,7 +31818,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             prop = pushed_list_property(entry)
             params[f"lists_{i}"] = [str(v).upper() for v in entry["values"]]
             where.append(
-                f"NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(t:Ticket) WHERE t.{prop} IS NOT NULL "
+                f"NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(t) WHERE (t:Ticket OR t:Prs) AND t.{prop} IS NOT NULL "
                 f"AND none(v IN t.{prop} WHERE NOT toString(v) =~ '[ -~]*' "
                 f"OR toUpper(trim(toString(v))) IN $lists_{i}) }}"
             )

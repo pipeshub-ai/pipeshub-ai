@@ -29,9 +29,13 @@ from app.connectors.core.base.data_processor.commenters import (
     comment_record_types,
 )
 from app.models.entities import pull_request_state_category
-from app.models.work_state import state_category_of
+from app.models.work_state import StateCategory, state_category_of
 from app.modules.attributes.canonical import Case, canonical_keyword, keyword_set
-from app.modules.retrieval.carried_fields import Carries, carries
+from app.modules.retrieval.carried_fields import (
+    PULL_REQUEST_MILESTONE_CONNECTORS,
+    Carries,
+    carries,
+)
 from app.modules.retrieval.person_identity import (
     Viewer,
     group_people,
@@ -126,6 +130,36 @@ def raw_status(row: Row) -> str:
                or NO_STATUS)
 
 
+# The state categories of a pull request that is not closed: it has no resolved date yet, whatever its node holds.
+_UNRESOLVED = frozenset({StateCategory.OPEN.value, StateCategory.NOT_STARTED.value, StateCategory.IN_PROGRESS.value})
+
+
+def _reads_pull_request(row: Row, spec: RecordField) -> bool:
+    """Whether ``row``'s value for ``spec`` is read from its pull request node rather than a ticket node."""
+    return spec.pull_requests and not row.get("ticket") and bool(row.get("pullRequest"))
+
+
+def _pull_request_value(row: Row, spec: RecordField) -> Any:  # noqa: ANN401 - as the provider returned it
+    pull = row["pullRequest"]
+    if spec.name != "resolved":
+        return pull.get(spec.row_name)
+    if state_category(row) in _UNRESOLVED:
+        # A reopened pull request may still hold the date it was first closed.
+        return None
+    # GitHub sets the closed date on a merge too; GitLab may set only the merged one.
+    return pull.get("closedAt") or pull.get("mergedAt")
+
+
+def _pull_request_unwritten(row: Row, spec: RecordField) -> bool:
+    """Whether a pull request without a value for ``spec`` may have one: a milestone its connector does not store, or
+    a resolved date it lacks though it is closed or its state is not known. An open one has no resolved date."""
+    if spec.name == "milestone":
+        return str(row.get("connectorName")) not in PULL_REQUEST_MILESTONE_CONNECTORS
+    if spec.name == "resolved":
+        return state_category(row) not in _UNRESOLVED
+    return carries(spec.name, row) is not Carries.NEVER
+
+
 def stored_value(row: Row, spec: RecordField) -> Any:  # noqa: ANN401 - as the provider returned it
     """The value ``row`` carries for the stored field ``spec``, read where the
     field registry says the row holds it; None when the record does not carry it.
@@ -166,7 +200,7 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
     spec = INTERNAL_FIELDS.get(name) or FIELDS.get(name)
     if spec is None:
         raise KeyError(name)
-    value = stored_value(row, spec)
+    value = _pull_request_value(row, spec) if _reads_pull_request(row, spec) else stored_value(row, spec)
     if spec.multi:
         return None if value is None else [str(v) for v in value if v not in (None, "")]
     if spec.blank_is_missing:
@@ -243,8 +277,12 @@ def _field(cond: FieldCondition, row: Row) -> Verdict:
     if cond.attribute:
         return _attribute(cond, row)
     if cond.missing is not None:
-        # Never unknown: carrying no value (or carrying one) is the fact asked about.
-        return Verdict((field_value(row, cond.field) in (None, [])) is cond.missing)
+        # Carrying no value (or carrying one) is the fact asked about; only a pull request may not have it written.
+        value = field_value(row, cond.field)
+        spec = field_spec(cond.field)
+        if value is None and _reads_pull_request(row, spec) and _pull_request_unwritten(row, spec):
+            return Verdict(None, frozenset({cond.field}))
+        return Verdict((value in (None, [])) is cond.missing)
     if cond.field == "container":
         # Only ever top level (RecordQuery checks), where the provider applies it
         # with nested groups included; a row knows only its own group.
@@ -276,12 +314,14 @@ def _field(cond: FieldCondition, row: Row) -> Verdict:
 def _not_written(spec: RecordField, row: Row) -> bool:
     """Whether a missing value means the field is not known yet rather than empty: the state category (said apart by
     raw status) or a list stored only by newer writers, unless the record's type never carries it, the content state
-    (most sources do not state it, so its absence says nothing of archived), or a field of the type node the record does
-    not have yet."""
+    (most sources do not state it, so its absence says nothing of archived), a field of the type node the record does
+    not have yet, or one a pull request may hold and has not written (``_pull_request_unwritten``)."""
     if spec.name == CONTENT_STATE:
         return True
     if (carried := carries(spec.name, row)) is not None:
         return carried is not Carries.NEVER
+    if _reads_pull_request(row, spec):
+        return _pull_request_unwritten(row, spec)
     if spec.record_types is not None and row.get("recordType") not in spec.record_types:
         return False
     node = DERIVED_INPUT_NODE.get(spec.name) if spec.store is Store.DERIVED else _TYPE_NODE.get(spec.store)

@@ -28398,7 +28398,11 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                             targetAt: pj.targetDateTimestamp, completedAt: pj.completedAtTimestamp,
                             stateCategory: pj.stateCategory,
                         }},
-                        "pullRequest": pull == null ? null : {{status: pull.status, stateCategory: pull.stateCategory}},
+                        "pullRequest": pull == null ? null : {{
+                            status: pull.status, stateCategory: pull.stateCategory, labels: pull.labels,
+                            milestone: pull.milestone, closedAt: pull.closedAtTimestamp,
+                            mergedAt: pull.mergedAtTimestamp,
+                        }},
                         "deal": d == null ? null : {{
                             amount: d.amount, closeDate: d.closeDate, isWon: d.isWon, isClosed: d.isClosed,
                         }},
@@ -28595,7 +28599,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             prop = pushed_list_property(entry)
             bind_vars[f"lists_{i}"] = [str(v).upper() for v in entry["values"]]
             where.append(f"""LENGTH(FOR t IN 1..1 OUTBOUND rec {is_of_type}
-                        FILTER IS_SAME_COLLECTION("{tickets}", t) AND IS_ARRAY(t.{prop})
+                        FILTER (IS_SAME_COLLECTION("{tickets}", t) OR IS_SAME_COLLECTION("{pulls}", t))
+                            AND IS_ARRAY(t.{prop})
                             AND LENGTH(t.{prop}[* FILTER NOT REGEX_TEST(TO_STRING(CURRENT), "^[ -~]*$")
                                 OR UPPER(TRIM(TO_STRING(CURRENT))) IN @lists_{i}]) == 0
                         LIMIT 1 RETURN 1) == 0""")
