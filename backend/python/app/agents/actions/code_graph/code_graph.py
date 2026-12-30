@@ -139,17 +139,19 @@ _SITES_SCANNED = 5000
 _SITE_OUTLINES = 4
 # How far up an override's chain of bases its callers are gathered from.
 _DISPATCH_BASES = 3
-# Extensions whose files can call a definition in a file of this one (a `.tsx` view
-# calls a `.ts` helper); any other extension is searched alone.
+# Extensions whose files can call a definition in a file of this one, its own first (a `.tsx` view calls a `.ts`
+# helper, a `.ts` file a `.js` one, a `.py` file what a `.pyi` stub declares); any other extension is searched alone.
+_TS_EXTENSIONS, _JS_EXTENSIONS = ("ts", "tsx", "mts", "cts"), ("js", "jsx", "mjs", "cjs")
 _CALLER_EXTENSIONS = {
-    **dict.fromkeys(("ts", "tsx", "mts", "cts"), ("ts", "tsx", "mts", "cts")),
-    **dict.fromkeys(("js", "jsx", "mjs", "cjs"), ("js", "jsx", "mjs", "cjs")),
+    **dict.fromkeys(_TS_EXTENSIONS, _TS_EXTENSIONS + _JS_EXTENSIONS),
+    **dict.fromkeys(_JS_EXTENSIONS, _JS_EXTENSIONS + _TS_EXTENSIONS),
+    "pyi": ("pyi", "py"),
 }
 # What `Thing(` runs, where the language says: a Python `constructor` or `Thing` method is an ordinary one. Other files keep
 # every spelling (`Thing.Thing` in Java, C#, C++).
 _CONSTRUCTOR_NAMES = {
     **dict.fromkeys(("py", "pyi"), ("__init__", "__new__")),
-    **dict.fromkeys(_CALLER_EXTENSIONS, ("constructor",)),
+    **dict.fromkeys(_TS_EXTENSIONS + _JS_EXTENSIONS, ("constructor",)),
     "php": ("__construct",),
 }
 
@@ -402,7 +404,7 @@ class CodeGraph:
             # A function by its name, bare or through a module (`mod.run(`); never as a method of self or this.
             call = rf"(?<![\w$])(?<!self\.)(?<!this\.)(?<!cls\.){name}\s*\("
         # A call in another language never reaches this definition (a JS `.set(` is not a
-        # Python `set`), so only the target's own files are read: others would use up the cap.
+        # Python `set`), so only the files that can call the target's are read: others would use up the cap.
         globs = [f"*.{e}" for e in _CALLER_EXTENSIONS.get(ext, (ext,))] if target_path and ext.isalnum() else ["**"]
         matches: list[dict[str, Any]] = []
         incomplete = failed = False
