@@ -170,8 +170,8 @@ Only needed for the connectors you actually run. If a credential is missing, tha
 | `S3_SECRET_KEY`                  | S3          | AWS secret key. |
 | `S3_REGION`                      | S3          | Optional; default `us-east-1`. |
 | `GCS_SERVICE_ACCOUNT_JSON`       | GCS         | Full JSON key for a GCP service account (single line or multiline string). |
-| `AZURE_BLOB_CONNECTION_STRING`   | Azure Blob  | Azure Storage connection string for Blob. |
-| `AZURE_FILES_CONNECTION_STRING`  | Azure Files | Azure Storage connection string for File Share. |
+| `AZURE_BLOB_CONNECTION_STRING`   | Azure Blob  | Connection string of a real storage account, to run the suite against one. CI runs it against the simulator (`connectors/azure_blob_sim.env`). |
+| `AZURE_FILES_CONNECTION_STRING`  | Azure Files | Connection string of a real storage account, to run the suite against one. CI runs it against the simulator (`connectors/azure_files_sim.env`). |
 
 ---
 

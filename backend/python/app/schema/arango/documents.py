@@ -434,6 +434,9 @@ app_schema = {
             # createdBy; this is who may delete an empty unused copy after a
             # lost link race (they are WRITER, not OWNER).
             "initiatedBy": {"type": ["string", "null"]},
+            # The commenter backfill's version once it has passed every record of the connector
+            # (data_processor/commenters.py, COMMENTERS_BACKFILL_VERSION).
+            "commentersBackfilled": {"type": ["integer", "null"], "minimum": 1},
         },
         "required": [
             "name",
@@ -449,9 +452,9 @@ app_schema = {
     "message": "Document does not match the app schema.",
 }
 
-# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (an earlier build's rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor; 13: + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled; 14: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq; 15: + connectorDeclaration; 16: + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp; 17: + switchOffNoticePendingAt; 18: + linkKeysRunFor, linkKeysRunVersion, linkCatchUpFrom; 19: + accessLimitKept; 20: + accessLimitHeldBy; 21: + accessLimit NONE and the custom source's fields); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
+# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (an earlier build's rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor; 13: + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled; 14: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq; 15: + connectorDeclaration; 16: + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp; 17: + switchOffNoticePendingAt; 18: + linkKeysRunFor, linkKeysRunVersion, linkCatchUpFrom; 19: + accessLimitKept; 20: + accessLimitHeldBy; 21: + accessLimit NONE and the custom source's fields; 22: + commentersBackfilled); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 21
+APP_SCHEMA_GENERATION = 22
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB
@@ -729,6 +732,9 @@ record_schema = {
             # Only while an artifact's record is PENDING_RECONCILE: the run that wrote the version the marker carries ("" for
             # none), for the repair's bookkeeping entry; cleared with the marker.
             "pendingVersionRunId": {"type": ["string", "null"]},
+            # How many people wrote a comment on the record that every reader of it can see, linked or not
+            # (data_processor/commenters.py). Absent until the connector reads them; never written as null.
+            "commenterCount": {"type": "integer", "minimum": 0},
         },
         "required": [
             "recordName",
@@ -747,7 +753,7 @@ record_schema = {
 # Raised by one with every change to ``record_schema``. A process applies its own schema only while the live
 # collection's generation is lower, so an older image cannot narrow a newer one without being re-widened.
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-RECORD_SCHEMA_GENERATION = 26
+RECORD_SCHEMA_GENERATION = 27
 record_schema["rule"]["$comment"] = f"pipeshub-record-schema gen={RECORD_SCHEMA_GENERATION}"
 
 

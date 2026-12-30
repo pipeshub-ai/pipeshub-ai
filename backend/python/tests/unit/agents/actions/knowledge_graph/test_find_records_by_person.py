@@ -33,6 +33,7 @@ from app.modules.retrieval.entity_permissions import (
     EntityRecordPage,
 )
 from app.modules.retrieval.listing_cursor import ListingCursor
+from app.modules.retrieval.person_roles import OFFERED_ROLE_NAMES
 from app.modules.retrieval.provenance import RETRIEVED_BY_KEY
 from app.modules.retrieval.selection_scope import SelectionScope
 from tests.support.cursor_config import cursor_config, printed_cursor
@@ -469,7 +470,7 @@ class TestRouting:
     def test_tool_roles_are_the_ops_roles_and_description_is_short(self) -> None:
         meta = _meta()
         roles = next(p for p in meta.parameters if p.name == "roles")
-        assert roles.items["enum"] == list(record_fields.ROLE_EDGES)
+        assert roles.items["enum"] == list(OFFERED_ROLE_NAMES)
         assert len(meta.description.split()) <= 120
         assert "assigned" in meta.description and "\"me\"" in meta.description
 

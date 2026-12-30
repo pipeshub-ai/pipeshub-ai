@@ -3,6 +3,7 @@ import pytest
 
 from app.agents.actions.code_graph.results import attach_graph_status, touched
 from app.modules.code_graph.build_state import sync_point_key_for
+from app.modules.code_graph.version import EDGE_RULES_VERSION
 from tests.unit.modules.code_graph.sync_point_fakes import FakeSyncPoints
 
 pytestmark = pytest.mark.asyncio
@@ -23,7 +24,7 @@ def _graph(**repos: dict) -> FakeSyncPoints:
 
 async def test_a_ready_repo_adds_nothing() -> None:
     result = touched({"neighbors": []}, [{"recordGroupId": "shop"}])
-    graph = _graph(shop={"lastEdgeBuildAt": 5, "edgeBuildStatus": "ready"})
+    graph = _graph(shop={"lastEdgeBuildAt": 5, "edgeBuildStatus": "ready", "edgeBuildVersion": EDGE_RULES_VERSION})
     assert await attach_graph_status(result, graph, "org", _names) == {"neighbors": []}
 
 
@@ -44,7 +45,7 @@ async def test_an_empty_walk_says_why_it_may_be_empty(fields, status) -> None:
 
 async def test_only_the_repos_the_result_touched_are_reported() -> None:
     result = touched({"found": False}, [{"recordGroupId": "shop"}])
-    graph = _graph(shop={"lastEdgeBuildAt": 5}, admin={"edgeBuildStatus": "failed"})
+    graph = _graph(shop={"lastEdgeBuildAt": 5, "edgeBuildVersion": EDGE_RULES_VERSION}, admin={"edgeBuildStatus": "failed"})
     assert "graph_status" not in await attach_graph_status(result, graph, "org", _names)
 
 

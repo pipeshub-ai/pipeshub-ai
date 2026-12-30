@@ -216,7 +216,8 @@ list of them: assignee `ASSIGNED_TO`; reporter `REPORTED_BY`; creator
 `CREATED_BY`; author `AUTHORED_BY`; owner `OWNED_BY`; reviewer `REVIEWED_BY`;
 editor `LAST_MODIFIED_BY`; shared_with `SHARED_WITH`; recipient
 `ADDRESSED_TO`; lead `LEAD_BY`; mentioned `MENTIONED_IN`; involved
-`INVOLVED_IN` (also asked as participant). No role means any of them. A
+`INVOLVED_IN` (also asked as participant); commenter `COMMENTED_BY` (also
+asked as commented; see "Commenters" below). No role means any of them. A
 question that means either of two roles ("who wrote it": creator or author)
 says so with `any_of`. `find_records_by_person` takes the same roles, in the
 same order. `MENTIONED_IN` and
@@ -1170,12 +1171,84 @@ It is a bounded hybrid search beside the engine
   live, all 20 possible matches the judge marked unclear for that question
   were mail, files, pages or deals. On ArangoDB an edge that names a record
   the write cannot read fails the batch, since its pair could not be noted.
+  When an edge type joins the set (`ROLE_CARRIERS_ADDED_EDGE_TYPES`), a
+  connector completed under the set before it
+  (`superseded_role_carriers_version`) is not paged again: the first
+  backfill call probes the store for the added types on that connector's
+  records, adds the pairs it finds, and sets the new version, in one claimed
+  step that applies only while the stored set is still the superseded one.
+  The probe has a time limit (`ROLE_CARRIERS_PROBE_TIMEOUT_SECONDS`); past it,
+  or when the claim was lost, the connector is paged as before.
 - **Render**: the exact total as before, then "Possible matches the graph
   could not confirm: M" with up to 10 listed and cited like rows, and the
   rule that they are never added to an exact total. A failed or late search
   says the check did not run; the call itself never fails for it.
 - **Logs** carry counts only (searched, outside, admitted, possible by
   connector and by condition kind) with the query's correlation id.
+
+## Commenters
+
+`commenter` is a role like the others (edge `COMMENTED_BY`, record ->
+person), but a source holds who commented in its comments, which a sync may
+not read. So three things are kept apart: a commenter linked (an edge), a
+record whose commenters were read (`commenterCount` on the record), and a
+record never read (no `commenterCount`).
+
+- **Writers.** Only a connector in `COMMENTER_WRITERS`
+  (`connectors/core/base/data_processor/commenters.py`) writes the edges and
+  the count. It is empty: the stores and the record schema accept the edge
+  type and the field, and a sync keeps whatever is stored. A record whose
+  `commenters` is `None` (not read), or whose connector is not a writer,
+  keeps its stored `COMMENTED_BY` edges and its count.
+- **The count.** `record_people.link_record_people` writes
+  `commenterCount` after the edges: distinct people linked, plus identities
+  read that resolve to nobody in the org, plus `commenters_unlinked` (people
+  the source counts but does not name). It is never stored as null. At most
+  `MAX_COMMENTERS_PER_RECORD` edges are written, in order of first comment,
+  so the count is above the edges exactly when a commenter is not linked. A
+  store that refuses the new edge type still gets the count, so the missing
+  edge reads as unknown, never as "not a commenter".
+- **Which records can have comments.** `COMMENT_RECORD_TYPES` declares, per
+  connector, the record types that carry comments; an empty set means none
+  do. A connector not listed declares nothing, and every one of its records
+  is unknown for the role.
+- **Rows.** `get_record_query_rows` returns `commenterCount` and
+  `commenterEdges`, the store's own count of the record's `COMMENTED_BY`
+  edges to this org's people, which the row's capped people list cannot
+  give.
+- **Evaluation** (`evaluate._commenter`). An edge to the person asked is a
+  match. On a type its connector declares without comments, there is no
+  commenter. Otherwise a missing edge is a miss only when `commenterCount`
+  is read and equals `commenterEdges`; a count other than the edges (above
+  them: a commenter not linked; below them: a stale count whose write failed
+  after the edges), or no count, is unknown. "Nobody commented" is true only
+  on a count of 0. Grouped by commenter, records whose commenters are not all
+  linked (no count, or a count other than the edges, even with some
+  commenters linked) may be in any group: those in no shown group go to
+  "unknown (commenters not read)", apart from "(no commenter)". Role carriers
+  never rule a comment-bearing record out for the role.
+- **The "at least" line.** A question by the commenter role, whether it
+  names people or asks whether anyone commented, over a source that may
+  carry comments and is not a writer, or a writer whose backfill has not set
+  `commentersBackfilled` on its connector node to
+  `COMMENTERS_BACKFILL_VERSION`, gets `COMMENTERS_NOT_ALL_READ` and is never
+  exact. A question that names a commenter gets it over a writer too, even
+  after its backfill: a record keeps at most `MAX_COMMENTERS_PER_RECORD`
+  edges, and the store's filter drops a record without the person's edge
+  before its count is read. A question that names a person in no role says
+  it whenever a writer is in scope, for the same reason: the person may be a
+  record's commenter past the cap and hold no other role on it. Over sources
+  that do not write commenters it says nothing, so every answer that ignored
+  commenters before says what it said. A failed read of the stamps
+  (`get_commenter_backfill_stamps`) says it too.
+- **What the agent sees.** Every API accepts the role. The lists offered to
+  the model (`OFFERED_ROLE_NAMES` in Python, `OFFERED_PERSON_ROLES` in Node)
+  leave it out while no connector writes it, since it could not match yet.
+- **Stores.** Neo4j, ArangoDB and PostgreSQL each count a row's commenter
+  edges in the store (`commenterEdges`), return `commenterCount` as stored,
+  read the stamps, and carry a role-carrier set forward by the probe.
+- **Known limit.** An edge lasts until the next sync that reads the record's
+  commenters, as stale content does.
 
 ## Judging possible matches
 
@@ -1429,8 +1502,10 @@ questions worse.
   the other record indexes at startup. It reads stored statuses only: every
   record write stores one, and a record with none is still judged unknown
   wherever another seed reaches it. On PostgreSQL a partial index holds the
-  ids of those records alone (`nodes_record_unclassified`, `graph_0057`), the
-  ones with no stored status included.
+  ids of those records alone (`nodes_record_unclassified_c`, `graph_0059`),
+  the ones with no stored status included. The seed asks for them in
+  `ucs_basic` order, which that index alone gives: in plain id order the
+  primary key serves too, and reads every record of the organisation.
 - **Indexes** back each stored field a query filters on (record org,
   connector, type and timestamps; ticket status, priority and resolved;
   deal amount and close date). They are added per backend with a migration,

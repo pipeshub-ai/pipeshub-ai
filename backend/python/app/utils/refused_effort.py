@@ -17,13 +17,18 @@ import logging
 import re
 import threading
 import time
-from typing import Any, Final
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import TYPE_CHECKING, Any, Final
 
 import httpx
 
 from app.agent_loop_lib.transport.provider_conflicts import API_SHAPE_CONFLICT_MARKERS
 from app.services.llm_gateway.wire import forget_last_request
 from app.services.model_identity.transport.client_paths import iter_http_clients
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +49,21 @@ _VALUE: Final = re.compile(rf"\b({'|'.join(EFFORTS)})\b")
 # be …" (pydantic), "must be one of …".
 _LIST_START: Final = re.compile(r"\b(supported|allowed|permitted|accepted|valid|one of|should be|must be|expected)\b")
 _LIST_CHARS: Final = 300
+# The same list with its values whole, for people to read: "deeper", "x-high".
+_ITEM: Final = r"['\"`]?[A-Za-z0-9](?:[\w.-]{0,30}[A-Za-z0-9])?['\"`]?(?:\s*\(default\))?"
+_SHOWN_LIST: Final = re.compile(
+    rf"{_LIST_START.pattern}\s*(?:reasoning[ _.-]?efforts?\s*)?(?:(?:values|types|efforts|levels|options)\b\s*)?"
+    rf"(?:(?:are|is|be)\b\s*)?:?\s*(?:one of\b:?\s*)?[\[(]?\s*"
+    rf"(?P<items>{_ITEM}(?:(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+|\s*\|\s*){_ITEM})*)",
+    re.IGNORECASE,
+)
+_ANNOUNCED: Final = re.compile(r"\b(values|types|efforts|levels|options|one of|must be|should be)\b|:", re.IGNORECASE)
+# A server may answer with a page of any size, and matching a list takes far longer on long text or runs of spaces.
+_SHOWN_CHARS: Final = 2000
+_SHOWN_ITEM: Final = re.compile(
+    r"(?:^|[\s,|'\"`])(?!(?:and|or)\s)(?P<value>[A-Za-z0-9](?:[\w.-]{0,30}[A-Za-z0-9])?)(?=$|[\s,|'\"`(])",
+    re.IGNORECASE,
+)
 _REFUSES_FIELD: Final = re.compile(
     r"unsupported parameter|unrecognized|unknown|unexpected keyword|extra (inputs|fields)|not permitted|not support"
 )
@@ -69,6 +89,31 @@ def _nearest(asked: str, accepted: set[str]) -> str | None:
     return ranked[0] if ranked else None
 
 
+def _listed(text: str) -> set[str]:
+    """The efforts a refusal says the server takes."""
+    start = _LIST_START.search(text)
+    return set(_VALUE.findall(text[start.end():start.end() + _LIST_CHARS])) if start else set()
+
+
+def accepted_efforts(refusal: str) -> list[str] | None:
+    """The values a server's answer says it takes, in its own words and order, or ``None`` when the answer is not about
+    the effort. Only to show: a value of the server's own has no neighbours to choose among."""
+    refusal = " ".join(refusal[:_SHOWN_CHARS].split())
+    if not _NAMES_EFFORT.search(refusal.lower()):
+        return None
+    for listing in _SHOWN_LIST.finditer(refusal):
+        shown = [item["value"] for item in _SHOWN_ITEM.finditer(listing["items"])]
+        # A lone bare word is a value only where one is announced ("values are x-high.") and nothing follows it:
+        # "supported by this model" goes on.
+        announced = _ANNOUNCED.search(refusal[listing.start():listing.start("items")])
+        alone = announced and refusal[listing.end():listing.end() + 1] in ("", ".", ";", ")", "]")
+        if len(shown) > 1 or listing["items"][0] in "'\"`" or alone:
+            return shown
+    # Not the "high" of a server's own "x-high".
+    whole = {word.strip(".") for word in re.findall(r"[\w.-]+", refusal.lower())}
+    return sorted(_listed(refusal.lower()) & whole, key=EFFORTS.index)
+
+
 class _Remembered:
     """What each server took instead of an effort it refused; ``None``: the request without one. Kept for this process:
     a new one learns it again from a refusal, which costs no tokens."""
@@ -89,6 +134,10 @@ class _Remembered:
             while len(self._taken) >= _MAX_REMEMBERED:
                 self._taken.pop(next(iter(self._taken)))
             self._taken[key] = (effort, time.monotonic() + _REMEMBERED_S)
+
+    def forget(self, key: tuple[str, str, str]) -> None:
+        with self._lock:
+            self._taken.pop(key, None)
 
     def clear(self) -> None:
         with self._lock:
@@ -125,7 +174,11 @@ class _EffortCall:
         if effort not in EFFORTS:
             return None
         address = str(request.url.copy_with(query=None, fragment=None, username=None, password=None))
-        return cls(request, body, (address, str(body.get("model") or ""), effort))
+        key = (address, str(body.get("model") or ""), effort)
+        if _as_asked.get():
+            REMEMBERED.forget(key)  # the server is being asked again
+            return None
+        return cls(request, body, key)
 
     def request(self) -> httpx.Request:
         if self._sent == self._asked:
@@ -175,8 +228,7 @@ class _EffortCall:
             return "low"
         if not _NAMES_EFFORT.search(text):
             return None
-        start = _LIST_START.search(text)
-        listed = set(_VALUE.findall(text[start.end():start.end() + _LIST_CHARS])) if start else set()
+        listed = _listed(text)
         if listed - self._refused:
             return _nearest(self._asked, listed - self._refused)
         # "… does not support reasoning_effort 'high'" can mean the field or the value: with the value named, others are tried.
@@ -193,6 +245,19 @@ class _EffortCall:
             "model_effort.refused: %s takes reasoning effort %s in place of %s for model %s",
             self._original.url.host, self._sent or "(not sent)", self._asked, self._key[1],
         )
+
+
+_as_asked: Final[ContextVar[bool]] = ContextVar("reasoning_effort_as_asked", default=False)
+
+
+@contextmanager
+def without_substitutes() -> Iterator[None]:
+    """Send every effort exactly as asked, so that a server's refusal is seen: for checking an effort someone typed."""
+    token = _as_asked.set(True)
+    try:
+        yield
+    finally:
+        _as_asked.reset(token)
 
 
 _installing: Final = threading.Lock()

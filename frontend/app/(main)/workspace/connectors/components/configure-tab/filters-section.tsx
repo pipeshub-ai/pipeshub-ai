@@ -360,6 +360,7 @@ const OPTION_SCOPE_PARENT_FIELDS: Record<string, string[]> = {
   project_ids: ['group_ids'], // GitLab: projects under the selected groups
   repo_ids: ['org_ids'], // GitHub: repos under the selected orgs
   branch: ['repo_ids', 'project_ids'], // GitHub / GitLab: branches of the selected repository
+  folder_ids: ['site_ids'], // SharePoint: folders of the selected sites, saved or not
 };
 
 /** Sync filters that only make sense for one parent selection, cleared when it changes. */
@@ -381,6 +382,9 @@ function rowIds(raw: unknown): string[] {
   return isFilterRowValue(raw) ? listFilterIds(raw.value) : [];
 }
 
+/** More than this many parents do not fit in a request's address: the picker then goes by the saved ones. */
+const MAX_SCOPE_SITES = 20;
+
 /** Scope a repository picker based on the parent container currently selected. */
 function groupPathsForOptionsScope(
   syncValues: Record<string, unknown> | undefined,
@@ -394,7 +398,7 @@ function groupPathsForOptionsScope(
     .trim()
     .toLowerCase();
   const ids = listFilterIds(raw.value);
-  if (ids.length === 0) return undefined;
+  if (ids.length === 0 || (parentFieldName === 'site_ids' && ids.length > MAX_SCOPE_SITES)) return undefined;
   // A single-select parent (repository) is saved with `in`, or `is` in older configs.
   if (op === 'in' || op === 'is') return { include: ids };
   if (op === 'not_in') return { exclude: ids };
