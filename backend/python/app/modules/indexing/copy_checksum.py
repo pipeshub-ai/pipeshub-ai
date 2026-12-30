@@ -23,6 +23,7 @@ from app.modules.indexing.page_limit import normalise_md5
 from app.modules.indexing.record_diagnostics import (
     FAILED_AT,
     INDEXING_ATTEMPTS,
+    REBUILD_CLAIM,
     is_number,
     is_open,
 )
@@ -88,10 +89,12 @@ KEPT_BY_A_REBUILD = (
 def _last_run_failed(record: Mapping[str, Any]) -> bool:
     """Whether the last run did not index the file. A rebuild resets FAILED, and the time of the failure stays; the other statuses here it
     does not reset. A run that began and has no end yet (the file waits for another one with the same content) counts too: a rebuild starts
-    the count of attempts again only for a file whose last run ended; a restore starts it again for any file."""
+    the count of attempts again only for a file whose last run ended; a restore starts it again for any file. A file with automatic indexing
+    off is QUEUED while a rebuild sends it, and the rebuild's claim is what still says so."""
     failed, indexed, attempts = record.get(FAILED_AT), record.get("lastIndexTimestamp"), record.get(INDEXING_ATTEMPTS)
     return (
         record.get("indexingStatus") in (ProgressStatus.FAILED.value, *KEPT_BY_A_REBUILD)
+        or record.get(REBUILD_CLAIM) is not None
         or (is_number(failed) and not (is_number(indexed) and indexed > failed))
         or (is_number(attempts) and attempts > 0 and is_open(record))
     )

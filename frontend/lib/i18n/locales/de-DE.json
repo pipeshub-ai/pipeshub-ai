@@ -3593,6 +3593,8 @@
       },
       "modelPickerSelected": "Ausgewählte Modelle ({{count}})",
       "modelPickerSelectedHint": "Jedes Modell wird einzeln geprüft und gespeichert. Legen Sie hier Name, Kontextlänge und Fähigkeiten fest.",
+      "defaultEffortPlatform": "Plattformstandard",
+      "defaultEffortHint": "Wird verwendet, wenn ein Chat oder Agent keinen auswählt. Modelle ohne diese Einstellung ignorieren ihn.",
       "modelPickerFieldFor": "{{field}} für {{model}}",
       "modelPickerDefaultFor": "{{model}} als Standard festlegen",
       "modelPickerRemoveFor": "{{model}} entfernen",

@@ -453,6 +453,8 @@ class Walk:
     incomplete: bool = False
     stone_blocks: dict[str, dict[str, Any]] = field(default_factory=dict)
     implementations_omitted: int = 0
+    test_rows: list[dict[str, Any]] = field(default_factory=list)
+    test_blocks: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 async def walk_neighbours(
@@ -607,11 +609,15 @@ async def walk_neighbours(
         rid_set = {b.get("recordId") for b in blocks.values() if b.get("recordId")}
         roles = await get_record_roles(graph_provider, org_id, rid_set)
         hidden_tests = {k for k, b in blocks.items() if roles.get(b.get("recordId")) == TEST_ROLE}
+        test_blocks = {k: b for k, b in blocks.items() if k in hidden_tests}
         blocks = {k: b for k, b in blocks.items() if k not in hidden_tests}
+    else:
+        test_blocks = {}
 
     present = [row for row in rows if row.get("key") in blocks]
+    test_rows = [row for row in rows if row.get("key") in test_blocks]
     return Walk(anchors, present, blocks, hidden_tests, fanout_capped, incomplete, stone_blocks,
-                implementations_omitted)
+                implementations_omitted, test_rows, test_blocks)
 
 
 async def get_neighbour_impl(
@@ -633,6 +639,7 @@ async def get_neighbour_impl(
     override_bases: bool = False,
     with_importers: bool = False,
     walk: bool = True,
+    keep_hidden: bool = False,
 ) -> dict[str, Any]:
     """Callers and callees of one symbol (or every symbol of a file), as the code-graph neighbours tool answers them.
 
@@ -704,67 +711,73 @@ async def get_neighbour_impl(
     anchor_names = {k: a.get("qualifiedName") for a in anchors
                     if (k := a.get("_key") or a.get("id"))}
     anchor_keys = list(anchor_names)
-    anchor_order = {k: i for i, k in enumerate(anchor_keys)}
 
     # Rank each row among its own anchor's, then take rank 0 from every anchor
     # before rank 1 from any: a whole-file walk otherwise spends the entire
     # budget on the first hub symbol and reports the rest of the file as having
     # no edges. With one anchor the ranks are already row order, so a
     # single-symbol walk still returns its nearest neighbours first.
-    ranked: list[tuple[int, int, int, dict[str, Any], dict[str, Any]]] = []
-    per_origin: dict[str, int] = {}
-    # Ordered by what the rows say, not by the order the database returned
-    # them in, so the same walk reads the same twice (A-8).
-    present = sorted(found.rows, key=lambda row: (
-        row.get("hop", 1), row.get("relationshipType") or "",
-        blocks[row["key"]].get("filePath") or "", blocks[row["key"]].get("qualifiedName") or "",
-        row.get("direction") or "",
-    ))
-    for order, row in enumerate(present):
-        block = blocks[row["key"]]
-        origin = row.get("_origin")
-        rank = per_origin.get(origin, 0)
-        per_origin[origin] = rank + 1
-        ranked.append((rank, row.get("hop", 1), order, row, block))
-    ranked.sort(key=lambda item: item[:3])
-    total = len(ranked)
-    # Pages partition RANK order (so `offset` keeps the round-robin above),
-    # while each page is displayed anchor-grouped below. Consecutive pages
-    # therefore cover the full set, but not in the full result's display order.
-    kept = ranked[offset:offset + limit]
-    kept.sort(key=lambda item: (anchor_order.get(item[3].get("_origin"), 0), *item[:3]))
+    def shape(
+        rows_in: list[dict[str, Any]], blocks: dict[str, dict[str, Any]], via_blocks: dict[str, dict[str, Any]],
+    ) -> tuple[list[dict[str, Any]], int, list[dict[str, Any]]]:
+        ranked: list[tuple[int, int, int, dict[str, Any], dict[str, Any]]] = []
+        per_origin: dict[str, int] = {}
+        # Ordered by what the rows say, not by the order the database returned
+        # them in, so the same walk reads the same twice (A-8).
+        present = sorted(rows_in, key=lambda row: (
+            row.get("hop", 1), row.get("relationshipType") or "",
+            blocks[row["key"]].get("filePath") or "", blocks[row["key"]].get("qualifiedName") or "",
+            row.get("direction") or "",
+        ))
+        for order, row in enumerate(present):
+            block = blocks[row["key"]]
+            origin = row.get("_origin")
+            rank = per_origin.get(origin, 0)
+            per_origin[origin] = rank + 1
+            ranked.append((rank, row.get("hop", 1), order, row, block))
+        ranked.sort(key=lambda item: item[:3])
+        total = len(ranked)
+        # Pages partition RANK order (so `offset` keeps the round-robin above) and are shown in it: a page
+        # cut to fit the result size keeps a prefix, and only a rank prefix continues at an `offset`.
+        kept = ranked[offset:offset + limit]
 
-    neighbors: list[dict[str, Any]] = []
-    for _rank, _hop, _order, row, block in kept:
-        ref = SymbolRef.from_block(block)
-        # The qualified name's own prefix already says it (A-8).
-        ref.pop("kind", None)
-        ref["relation"] = row.get("relationshipType")
-        # Which way the edge points, from the node this row was reached from:
-        # with direction="any", callers and callees otherwise read the same.
-        ref["direction"] = row.get("direction") or (direction if direction != "any" else None)
-        if not qualified_name:
-            ref["from"] = anchor_names.get(row.get("_origin"))
-        if depth > 1:
-            ref["hop"] = row.get("hop")
-            via = blocks.get(row.get("_via")) if row.get("hop", 1) > 1 else None
-            if via is not None:
-                ref["via"] = f"{via.get('filePath')}#{via.get('qualifiedName')}"
-        stone = stone_blocks.get(row.get("_stone")) if row.get("_stone") else None
-        if stone is not None:
-            ref["via_override"] = f"{stone.get('filePath')}#{stone.get('qualifiedName')}"
-        if row.get("_impl_of"):
-            # Not an edge of its own: the callee's implementation, so `of` names the method the call names. Past
-            # hop 1 `via` keeps the hop path every row there has; `of` alone marks the implementation.
-            ref.setdefault("via", "implementation")
-            if (of := blocks.get(row["_impl_of"])) is not None:
-                ref["of"] = f"{of.get('filePath')}#{of.get('qualifiedName')}"
-            ref["instantiated"] = row["_instantiated"]
-        if row.get("line") is not None:
-            ref["line"] = row.get("line")
-        if row.get("confidence"):
-            ref["confidence"] = row.get("confidence")
-        neighbors.append(ref)
+        neighbors: list[dict[str, Any]] = []
+        for _rank, _hop, _order, row, block in kept:
+            ref = SymbolRef.from_block(block)
+            # The qualified name's own prefix already says it (A-8).
+            ref.pop("kind", None)
+            ref["relation"] = row.get("relationshipType")
+            # Which way the edge points, from the node this row was reached from:
+            # with direction="any", callers and callees otherwise read the same.
+            ref["direction"] = row.get("direction") or (direction if direction != "any" else None)
+            if not qualified_name:
+                ref["from"] = anchor_names.get(row.get("_origin"))
+            if depth > 1:
+                ref["hop"] = row.get("hop")
+                via = via_blocks.get(row.get("_via")) if row.get("hop", 1) > 1 else None
+                if via is not None:
+                    ref["via"] = f"{via.get('filePath')}#{via.get('qualifiedName')}"
+            stone = stone_blocks.get(row.get("_stone")) if row.get("_stone") else None
+            if stone is not None:
+                ref["via_override"] = f"{stone.get('filePath')}#{stone.get('qualifiedName')}"
+            if row.get("_impl_of"):
+                # Not an edge of its own: the callee's implementation, so `of` names the method the call names. Past
+                # hop 1 `via` keeps the hop path every row there has; `of` alone marks the implementation.
+                ref.setdefault("via", "implementation")
+                if (of := via_blocks.get(row["_impl_of"])) is not None:
+                    ref["of"] = f"{of.get('filePath')}#{of.get('qualifiedName')}"
+                ref["instantiated"] = row["_instantiated"]
+            if row.get("line") is not None:
+                ref["line"] = row.get("line")
+            if row.get("confidence"):
+                ref["confidence"] = row.get("confidence")
+            neighbors.append(ref)
+        return neighbors, total, present
+
+    neighbors, total, present = shape(found.rows, blocks, blocks)
+    hidden_rows = None
+    if keep_hidden and found.test_rows:
+        hidden_rows = shape(found.test_rows, found.test_blocks, {**blocks, **found.test_blocks})
 
     importers = None
     if with_importers:
@@ -816,12 +829,11 @@ async def get_neighbour_impl(
         result["incomplete"] = True
     if importers is not None:
         result["_importers"] = importers[:3]  # impact_impl takes it off; never part of an answer
+    if hidden_rows is not None:
+        result["_hidden_rows"] = hidden_rows  # impact_impl takes it off; never part of an answer
     if total > offset + limit:
         shown_to = offset + len(neighbors)
-        result["next"] = (
-            f"Showing neighbours {offset + 1}-{shown_to} of {total}. Continue "
-            f"with offset={shown_to} (same arguments) for the rest."
-        )
+        result["next"] = page_note(offset, shown_to, total)
     if incomplete:
         cap_note = (
             "The walk stopped scanning a node's edges before the end, so `total` is a lower "
@@ -910,11 +922,12 @@ async def impact_impl(
             user_id=user_id, file_path=file_path, qualified_name=qualified_name,
             direction="inbound", edge_types=relations or IMPACT_RELATIONS, depth=depth,
             limit=_IMPACT_ROWS, include_tests=tests, repo=repo, max_depth=MAX_IMPACT_DEPTH,
-            override_bases=True, with_importers=importers, walk=bool(relations),
+            override_bases=True, with_importers=importers, walk=bool(relations), keep_hidden=not tests,
         )
 
     walk = await walk_with(tests=include_tests, importers=with_importers)
     importers, test_importers, omitted = walk.pop("_importers", None) or ([], [], 0)
+    hidden_rows = walk.pop("_hidden_rows", None)
     if "error" in walk or "neighbors" not in walk:
         return walk
     if qualified_name and walk.get("symbol") is None:
@@ -932,12 +945,19 @@ async def impact_impl(
     if not include_tests and walk.get("hidden_tests"):
         # The tests a change reaches are the ones to run: listed apart, not just counted,
         # so "what breaks" needs no second call.
-        everything = await walk_with(tests=True)
         shown = {(n.get("file_path"), n.get("qualified_name")) for n in walk["neighbors"]}
-        tests = [n for n in everything.get("neighbors", ())
-                 if (n.get("file_path"), n.get("qualified_name")) not in shown]
+        if walk.get("fanout_capped") or walk.get("incomplete"):
+            # A capped hop keeps test rows last, so the frontier it cut can differ from a walk with tests: walk again.
+            everything = await walk_with(tests=True)
+            tests = [n for n in everything.get("neighbors", ())
+                     if (n.get("file_path"), n.get("qualified_name")) not in shown]
+            out["truncated"] = out.get("truncated") or bool(everything.get("truncated"))
+        else:
+            # From the same walk: it traversed the test blocks too and kept their rows apart, so no second walk.
+            tests, tests_total, _ = hidden_rows or ([], 0, [])
+            tests = [n for n in tests if (n.get("file_path"), n.get("qualified_name")) not in shown]
+            out["truncated"] = out.get("truncated") or walk.get("total", 0) + tests_total > _IMPACT_ROWS
         out["impacted_tests"] = _by_file(tests)
-        out["truncated"] = out.get("truncated") or bool(everything.get("truncated"))
     if test_importers:
         out["impacted_tests"] = _with_importers(out.get("impacted_tests") or [], test_importers)
     if omitted:
@@ -947,6 +967,12 @@ async def impact_impl(
                        "files are listed per symbol, nearest first. Run impact on that symbol alone, or "
                        "search_code for its name, to see the rest.")
     return out
+
+
+def page_note(offset: int, shown_to: int, total: int) -> str:
+    """Where a page of neighbours stops and the offset that continues it (the route rewrites it after a cut)."""
+    return (f"Showing neighbours {offset + 1}-{shown_to} of {total}. Continue "
+            f"with offset={shown_to} (same arguments) for the rest.")
 
 
 def _with_importers(files: list[dict[str, Any]], importers: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -82,6 +82,14 @@ def _fresh_connector_name_cache() -> None:
 
 
 @pytest.fixture(autouse=True)
+def _fresh_generated_code_switch_cache() -> None:
+    """The indexer's 30 s memory of each connector's "Index Generated Code" switch starts empty in every test."""
+    flags = sys.modules.get("app.connectors.core.registry.code_indexing_flags")
+    if flags is not None:
+        flags._generated_on.clear()
+
+
+@pytest.fixture(autouse=True)
 def _fresh_model_queries() -> None:
     """The search route keeps a model's versions of a query per process; a test must not search with another's."""
     search = sys.modules.get("app.api.routes.search")

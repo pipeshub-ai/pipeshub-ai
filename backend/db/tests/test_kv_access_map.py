@@ -161,6 +161,7 @@ _COMMON_NOT_READ = {
     "/services/agent-tool-confirmations*": "admin confirmations of service account agents' tools (agent_tool_confirmation.py): query's "
                                           "agents and the connectors service's routes",
     "/services/aiModelApiModes": "read only by query, which creates the store at start (query_main.py::initialize_container); elsewhere get_llm_api_mode_store() is None",
+    "/services/codingSessions*": "each person's sessions collection and folder ids: the connectors service's upload route",
     "/services/systemPrompts": _QUERY, "/services/demoData/*": "demo data markers: the connectors service and query's retrieval",
     "/services/softDeletePurge/*": _CJOBS, "/services/storageRelease/*": _CJOBS, "/services/lateWriteSweep/*": _CJOBS,
     "/services/storageMigration/*": _CJOBS, "/migrations/*": _CJOBS, "/services/janitor/*": _CJOBS,

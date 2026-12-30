@@ -27,7 +27,7 @@ for arg in "$@"; do
   [ -e "$root/backend/python/${arg%%::*}" ] && [[ "$arg" != -* ]] && { given_path=1; break; }
 done
 if [ "$given_path" = 0 ]; then
-  mapfile -t files < <(cd "$root/backend/python" && python3 "$root/scripts/pg_shared_graph_files.py")
+  mapfile -t files < <(cd "$root/backend/python" && python3 "$root/scripts/pg_shared_graph_files.py" --local)
   set -- "${files[@]}" -m integration -k 'postgres and not neo4j and not arango' "$@"
 fi
 

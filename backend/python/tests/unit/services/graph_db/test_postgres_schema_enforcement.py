@@ -281,7 +281,7 @@ CLASSIFICATION: dict[str, str] = {
     **dict.fromkeys(["stash_external_memberships", "restore_external_memberships"], "none"),
     **dict.fromkeys([
         "backfill_block_name_folded", "backfill_code_path_scope", "backfill_indexed_copy_flags", "batch_delete_edges", "copy_document_relationships", "delete_all_edges_for_node",
-        "delete_blocks_for_records", "delete_edges_between_collections", "delete_edges_by_relationship_types", "delete_edges_by_source_keys",
+        "delete_blocks_for_records", "delete_orphan_blocks", "delete_edges_between_collections", "delete_edges_by_relationship_types", "delete_edges_by_source_keys",
         "delete_all_team_permissions", "remove_user_access_to_connector", "remove_kb_permission", "limit_project_files_access", "delete_kb_hub_app", "delete_connector_sync_edges", "reap_stale_external_app_relations", "delete_edges_from", "delete_edges_to", "delete_edges_to_groups", "delete_edges_touching_nodes", "delete_nodes", "delete_node_if_match", "delete_parent_child_edge_to_record",
         "delete_connector_instance", "delete_record", "delete_records_and_relations", "delete_records_recursive", "delete_single_record", "delete_team_member_edges",
         "delete_record_entity_relations",
@@ -290,6 +290,7 @@ CLASSIFICATION: dict[str, str] = {
         "remove_sync_point", "delete_sync_points_by_connector_id", "stage_states_delete_for_virtual_records", "stage_states_delete_unheld_revisions", "sweep_deleted_connector_writes", "remove_orphan_owed_markers",
         "update_sync_point_if", "upsert_sync_point", "create_sync_point_if_absent",
     ], "none"),
+    "backfill_role_carriers": "none",            # the record type and role pairs its connector's stored edges hold, and the claim and cursor of the walk that reads them
 }
 #: Targeted writers whose every value comes from a typed argument that no schema narrows (a count, a free string, a constant), so no caller
 #: input can be invalid; they are classified for completeness and exercised only by the valid-path matrix where that is cheap.

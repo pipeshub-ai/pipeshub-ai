@@ -20,10 +20,14 @@ from app.agents.actions.code_graph.repos import (
 )
 from app.api import connection_limit
 from app.api.routes import code_graph as routes
+from app.config.constants.arangodb import ProgressStatus
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.entities import RecordType
 from app.modules.retrieval.selection_scope import SelectionTooLargeError
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
+from app.utils.error_class import classify_error
+from tests.support.log_capture import failure_line
+from tests.support.openapi_spec import openapi_spec
 
 from .conftest import CONN, ORG, USER, FakeBlobStore, QueryGraphProvider
 from .test_repo_identity import BLOBS, MAIN, TwoRepos
@@ -436,12 +440,89 @@ async def test_repos_route_reports_each_repos_graph_status() -> None:
             return await super().get_nodes_by_filters(collection, filters, return_fields,
                                                       transaction, raise_on_error)
 
-    res = _client(Built()).get("/api/v1/code-graph/repos")
+        async def get_nodes_by_field_in(self, collection, field_name, field_values, return_fields=None,
+                                        transaction=None, raise_on_error=False) -> list[dict]:
+            if collection == "syncPoints":
+                self.state_reads = getattr(self, "state_reads", 0) + 1
+                return [{"orgId": ORG, "syncPointKey": k, **(await self.get_nodes_by_filters(
+                    collection, {"syncPointKey": k}))[0]} for k in field_values]
+            return await super().get_nodes_by_field_in(collection, field_name, field_values, return_fields,
+                                                       transaction, raise_on_error)
+
+    graph = Built()
+    res = _client(graph).get("/api/v1/code-graph/repos")
+    assert graph.state_reads == 1  # CG06 P3: one read for every repo
     by_repo = {r["repo"]: r for r in res.json()["repos"]}
     assert by_repo["acme/shop"]["graph_status"] == "ready"
     assert by_repo["acme/shop"]["last_built_at"] == 1700
     assert by_repo["acme/admin"]["graph_status"] == "failed"
     assert by_repo["acme/admin"]["last_error"] == "boom"
+
+
+class _Indexing(Repos):
+    """Both repos built and ready at a commit; shop has a file still indexing."""
+
+    def __init__(self, down: bool = False) -> None:
+        super().__init__()
+        self.records["rec-shop"]["indexingStatus"] = ProgressStatus.QUEUED.value
+        self.down = down
+
+    async def get_nodes_by_filters(self, collection, filters, return_fields=None, transaction=None,
+                                   raise_on_error=False) -> list[dict]:
+        if collection == "syncPoints":
+            return [{"lastEdgeBuildAt": 1700, "edgeBuildStatus": "ready", "graphCommit": "a" * 40}]
+        return await super().get_nodes_by_filters(collection, filters, return_fields, transaction, raise_on_error)
+
+    async def get_nodes_by_field_in(self, collection, field_name, field_values, return_fields=None,
+                                    transaction=None, raise_on_error=False) -> list[dict]:
+        if collection == "syncPoints":  # /repos reads every repo's state in one call (CG06)
+            return [{"orgId": ORG, "syncPointKey": k, **(await self.get_nodes_by_filters(
+                collection, {"syncPointKey": k}))[0]} for k in field_values]
+        return await super().get_nodes_by_field_in(collection, field_name, field_values, return_fields,
+                                                   transaction, raise_on_error)
+
+    async def has_nodes_by_filters(self, collection, filters=None, in_filters=None, transaction=None) -> bool:
+        if self.down:
+            raise ConnectionError("graph down")
+        return await super().has_nodes_by_filters(collection, filters, in_filters, transaction)
+
+
+async def test_the_repos_route_says_waiting_for_a_repo_whose_files_index() -> None:
+    res = _client(_Indexing()).get("/api/v1/code-graph/repos")
+    by_repo = {r["repo"]: r for r in res.json()["repos"]}
+    assert by_repo["acme/shop"]["graph_status"] == "waiting_on_indexing"
+    assert by_repo["acme/admin"]["graph_status"] == "ready"
+    # Shown on /repos whatever the status.
+    assert by_repo["acme/shop"]["graph_commit"] == by_repo["acme/admin"]["graph_commit"] == "a" * 40
+
+
+async def test_the_repos_route_says_unknown_when_the_drain_check_fails(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.DEBUG, logger="test"):
+        res = _client(_Indexing(down=True)).get("/api/v1/code-graph/repos")
+    assert res.status_code == 200
+    assert {r["graph_status"] for r in res.json()["repos"]} == {"unknown"}
+    lines = [r for r in caplog.records if r.getMessage() == "code_graph.status_unreadable"]
+    assert len(lines) == len(res.json()["repos"])          # one per repo, each naming its group
+    for line in lines:
+        assert failure_line([line], "code_graph.status_unreadable", classify_error(ConnectionError("x")), logging.WARNING, "graph down")["record_group_id"]
+
+
+async def test_the_repos_route_keeps_the_state_it_read_when_only_the_drain_check_fails() -> None:
+    res = _client(_Indexing(down=True)).get("/api/v1/code-graph/repos")
+    for r in res.json()["repos"]:
+        assert r["graph_status"] == "unknown"
+        assert r["graph_commit"] == "a" * 40 and r["last_built_at"] == 1700
+
+
+async def test_every_key_of_a_repos_item_is_in_the_spec() -> None:
+    """The spec's item is ``additionalProperties: false``: a key the route adds must be documented with it."""
+    item = openapi_spec()["paths"]["/code-graph/repos"]["get"]["responses"]["200"]["content"]["application/json"][
+        "schema"]["properties"]["repos"]["items"]
+    res = _client(_Indexing()).get("/api/v1/code-graph/repos")
+    keys = {k for r in res.json()["repos"] for k in r}
+    assert "graph_commit" in keys
+    assert keys <= set(item["properties"]), keys - set(item["properties"])
+    assert {r["graph_status"] for r in res.json()["repos"]} <= set(item["properties"]["graph_status"]["enum"])
 
 
 @pytest.mark.parametrize("scopes", [["semantic:write"], ["connector:read", "semantic:read"]])

@@ -7,6 +7,7 @@ with ``touched``; the toolset turns that into ``graph_status`` in one place.
 """
 from __future__ import annotations
 
+import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
@@ -14,8 +15,11 @@ from typing import TYPE_CHECKING, Any
 from app.modules.code_graph.build_state import (
     BuildStateStore,
     GraphStatus,
-    graph_status,
+    reported_graph_status,
 )
+from app.utils.error_class import log_failure
+
+_log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Iterator
@@ -144,6 +148,13 @@ _EXPLAIN = {
     GraphStatus.WAITING_ON_MEMORY: "its edge build is waiting for memory on the host",
     GraphStatus.DEFERRED_DISK: "its edge build is waiting for scratch disk space on the host",
 }
+_UNKNOWN = "unknown"
+
+
+def _explain(status: str) -> str:
+    if status == _UNKNOWN:
+        return "its build state could not be read"
+    return _EXPLAIN.get(GraphStatus(status), status)
 
 
 def touched(result: dict[str, Any], blocks: Iterable[dict[str, Any] | None]) -> dict[str, Any]:
@@ -189,13 +200,34 @@ async def attach_graph_status(
     if not groups:
         return result
     store = BuildStateStore(graph_provider)
-    statuses = {g: graph_status(await store.read(org_id, g)) for g in groups}
-    not_ready = {g: s for g, s in statuses.items() if s is not GraphStatus.READY}
+    statuses: dict[str, str] = {}
+    commits: dict[str, str] = {}
+    for g in groups:
+        state = None
+        try:
+            state = await store.read(org_id, g)
+            statuses[g] = (await reported_graph_status(graph_provider, org_id, g, state)).value
+        except Exception as exc:
+            # An unreadable state or record set is not a ready graph: the result says so instead of saying nothing.
+            log_failure(_log, "code_graph.status_unreadable", exc, include_error_text=False, level=logging.WARNING,
+                        record_group_id=g)
+            statuses[g] = _UNKNOWN
+        if state is not None and state.graph_commit:
+            commits[g] = state.graph_commit
+    not_ready = {g: s for g, s in statuses.items() if s != GraphStatus.READY.value}
     if not not_ready:
         return result
-    names = await names_for(sorted(not_ready))
-    result["graph_status"] = {names.get(g) or g: s.value for g, s in not_ready.items()}
+    try:
+        names = await names_for(sorted(not_ready))
+    except Exception as exc:
+        # The status outlives a failed name lookup: the repos are named by their group ids instead.
+        log_failure(_log, "code_graph.repo_names_unreadable", exc, include_error_text=False, level=logging.WARNING)
+        names = {}
+    result["graph_status"] = {names.get(g) or g: s for g, s in not_ready.items()}
+    built_at = {names.get(g) or g: commits[g] for g in not_ready if g in commits}
+    if built_at:
+        result["graph_commit"] = built_at
     result["graph_note"] = "Edges may be incomplete: " + "; ".join(
-        f"{names.get(g) or g}: {_EXPLAIN.get(s, s.value)}" for g, s in not_ready.items()
+        f"{names.get(g) or g}: {_explain(s)}" for g, s in not_ready.items()
     ) + ". A missing neighbour or path here is not proof there is none."
     return result

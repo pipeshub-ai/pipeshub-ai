@@ -42,6 +42,7 @@ from app.services.vector_db.rebuild_state import (
     set_cleanup_phase,
 )
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.user_errors import CONNECTOR_OFF
 
 if TYPE_CHECKING:
     from logging import Logger
@@ -258,17 +259,19 @@ async def _park_unsent(
     """Park the claimed records whose event was not sent again; return the unpublished ones that still exist."""
     if claimed:
         try:
-            await graph_provider.update_nodes_fields_if_match(
-                CollectionNames.RECORDS.value,
-                [
-                    (
-                        record_id,
-                        {"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value, REBUILD_CLAIM: None},
-                        {"indexingStatus": ProgressStatus.QUEUED.value, REBUILD_CLAIM: claim_token},
-                    )
-                    for record_id in claimed
-                ],
-            )
+            # Those of a turned-off connector first: the mark of that turn-off is set only by a write that has the status and the reason.
+            for reason in ({"reason": CONNECTOR_OFF}, {}):
+                await graph_provider.update_nodes_fields_if_match(
+                    CollectionNames.RECORDS.value,
+                    [
+                        (
+                            record_id,
+                            {"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value, REBUILD_CLAIM: None, **reason},
+                            {"indexingStatus": ProgressStatus.QUEUED.value, REBUILD_CLAIM: claim_token, **reason},
+                        )
+                        for record_id in claimed
+                    ],
+                )
         except Exception:
             # Left QUEUED: the busy gate holds cleanup back and the stranded sweep sends them.
             logger.exception("Failed to park %d unsent manual-indexing record(s) again", len(claimed))

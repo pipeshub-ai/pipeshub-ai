@@ -9,6 +9,7 @@ All methods support optional transaction parameter for atomic operations.
 
 import asyncio
 import contextlib
+import logging
 import re
 import time
 import unicodedata
@@ -4625,11 +4626,13 @@ class IGraphDBProvider(ABC):
         """Up to ``limit`` ids of live records of ``record_type`` filed directly in a record group: a sample for an access check, in no
         particular order. An override raises on a failed read rather than answering ``[]``.
 
-        This default samples the first ``limit`` direct records of any type (``get_records_by_record_group``, which answers ``[]`` on a
-        failed read) and keeps the ones of ``record_type``. PostgreSQL overrides it with a read that stops at ``limit``.
+        This default samples the first ``limit`` direct records of any type (``get_records_by_record_group``, raising on a failed
+        read so a caller never takes an outage for "no readable record") and keeps the ones of ``record_type``. PostgreSQL
+        overrides it with a read that stops at ``limit``.
         """
         records = await self.get_records_by_record_group(
             record_group_id=record_group_id, connector_id=connector_id, org_id=org_id, depth=0, limit=limit,
+            raise_on_error=True,
         ) or []
         return [r.id for r in records if getattr(r, "record_type", None) == record_type]
 
@@ -8075,7 +8078,8 @@ class IGraphDBProvider(ABC):
         max_attempts: int = 5,
         transaction: str | None = None,
     ) -> dict[str, Any]:
-        """Remove records from the trash for good: every edge, the type doc and the vertex.
+        """Remove records from the trash for good: every edge, the type doc, the vertex and the blocks projected
+        from it (by ``recordId``; on a store where they go after the commit, see ``_purge_blocks_of``).
 
         Each record is checked again inside the delete, after its write lock is
         taken: it must still be in the trash in ``org_id``, since
@@ -8231,6 +8235,9 @@ class IGraphDBProvider(ABC):
         self,
         record_ids: list[str],
         transaction: str | None = None,
+        *,
+        only_if_record_gone: bool = False,
+        raise_edge_errors: bool = False,
     ) -> int:
         """Delete the blocks projected from the given records, and their edges.
 
@@ -8239,7 +8246,60 @@ class IGraphDBProvider(ABC):
         point straight at a block, never at its record, and outlive the record
         sweep too -- both halves have to be removed here.
 
+        ``only_if_record_gone``: the deleting statement skips a block while any
+        record with its ``recordId`` exists (trashed included), checked on every
+        batch. For a delete after the record's own delete committed: a record
+        re-created under the same id meanwhile (a KB push key is a uuid5) keeps
+        its new blocks. ``raise_edge_errors``: an edge or block that cannot be removed
+        raises instead of being skipped while the rest goes (ArangoDB outside a
+        transaction; the other stores remove both in one statement).
+
         Returns the number of block nodes removed.
+        """
+        raise NotImplementedError
+
+    async def _purge_blocks_of(self, record_ids: list[str], transaction: str | None) -> None:
+        """The blocks of records the purge just removed, on a store whose purge statement leaves them (Neo4j, ArangoDB).
+
+        After the commit, in the delete's own batches: inside, a page's blocks could trip a transaction's memory cap or hold
+        the purge's locks for a page's worth of block edges. With no caller transaction a failure is logged and not raised:
+        the records are gone and still owed their events, and ``orphanCodeBlocks`` removes what is left. In a caller's
+        transaction it raises, for the caller's unit to decide."""
+        if not record_ids:
+            return
+        try:
+            await self.delete_blocks_for_records(
+                record_ids, transaction=transaction, only_if_record_gone=True, raise_edge_errors=True,
+            )
+        except Exception as exc:
+            if transaction is not None:
+                raise
+            error_class.log_failure(
+                self.logger, "graph.provider.step_failed", exc, include_error_text=False, level=logging.WARNING,
+                op="purge_trashed_records", step="block_delete", records=len(record_ids),
+            )
+
+    async def delete_orphan_blocks(
+        self,
+        org_id: str,
+        *,
+        after: Any,  # noqa: ANN401 - the store's cursor, as the last page returned it
+        limit: int,
+        older_than_ms: int,
+        dry_run: bool,
+    ) -> dict[str, Any]:
+        """One page of the org's code blocks, at most ``limit`` of them, after the cursor ``after`` (None: the first page): the
+        blocks among them whose record no longer exists are deleted (``orphanCodeBlocks``).
+
+        Each store walks one index in its order: Neo4j ``(orgId, recordGroupId, id)`` (cursor ``[recordGroupId, id]``),
+        ArangoDB ``(orgId, recordId, qualifiedName)`` (cursor ``[recordId, qualifiedName]``), PostgreSQL the primary key
+        (cursor: the block id). A block qualifies when no record with its
+        ``recordId`` exists in any state, trashed included, and it was last written before ``older_than_ms``. A block with no
+        ``recordId`` never does. The records read raises on failure (an outage is not an absence); the deleting statement
+        checks the record again, so a stale read deletes nothing live. ``dry_run`` counts the same blocks and deletes nothing.
+
+        Returns ``{"examined" (blocks in the page), "deleted" (blocks deleted; would-delete in dry-run), "records" (ids of
+        the record-less blocks in the page), "next"}``; ``next`` is None after the last page.
         """
         raise NotImplementedError
 
@@ -11485,7 +11545,9 @@ class IGraphDBProvider(ABC):
         yet (``record_query_rows.classification_pending``). The scan stops at
         ``scan_cap`` candidates and ``capped`` says more were left: a scope of
         exactly ``scan_cap`` is not capped, so a caller that rescans a capped
-        scan with a bigger cap never reads a whole scope twice. One query per call:
+        scan with a bigger cap never reads a whole scope twice. One query per call
+        (on PostgreSQL several, in one snapshot, and one whose ``timeout_seconds``
+        are nearly up between two of them stops there and is ``capped`` too):
         the keys come back ordered as entity candidates are (newest first,
         then id), each with the timestamp it is ordered by.
 

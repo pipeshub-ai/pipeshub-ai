@@ -109,8 +109,15 @@ export const GraphApi = {
       { record_id: recordId, lines: `${from}-${to}`, include_tests: includeTests },
       { signal, ...own },
     );
-    const block = data?.blocks?.[0];
-    return block ? { startLine: block.start_line, code: block.code, webUrl: data.web_url } : null;
+    const blocks = data?.blocks ?? [];
+    if (!blocks.length) return null;
+    // A range over lines no span holds comes back as one block per run; blank lines keep the numbering right.
+    const lines: string[] = [];
+    for (const block of blocks) {
+      while (lines.length < block.start_line - blocks[0].start_line) lines.push('');
+      lines.push(...block.code.split('\n'));
+    }
+    return { startLine: blocks[0].start_line, code: lines.join('\n'), webUrl: data.web_url };
   },
 
   async knowledgeSearch(query: string, signal?: AbortSignal): Promise<{ id: string; label?: string }[]> {

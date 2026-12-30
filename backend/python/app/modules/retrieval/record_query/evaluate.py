@@ -2,7 +2,7 @@
 unknowns and aggregates are decided.
 
 The engine runs it over the rows the access check admitted; the contract
-tests run it over a seeded graph's rows as the reference both providers must
+tests run it over a seeded graph's rows as the reference every provider must
 equal. A row is the provider's candidate shape (``docs/record-query.md``).
 
 Conditions use three values: a record that lacks a field a condition reads is

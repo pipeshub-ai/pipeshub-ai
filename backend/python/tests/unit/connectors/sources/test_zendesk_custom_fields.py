@@ -271,6 +271,7 @@ class TestDefinitionsPass:
         _wire(zendesk_connector, [_fields_page(zendesk_world.TICKET_FIELDS, None)])
         await zendesk_connector._load_ticket_fields()
         before = await GenerationalCatalogStore(zendesk_connector.config_service).load_scope(ORG, CONN)
+        await zendesk_connector._read_ticket_fields_generation()  # the next run starts
         config = zendesk_connector.config_service
         _wire(zendesk_connector, [_fields_page(zendesk_world.TICKET_FIELDS[:4], "c1"),
                                   _make_response(success=False, error="forbidden", status_code=403)])
@@ -308,6 +309,7 @@ class TestDefinitionsPass:
         await zendesk_connector._load_ticket_fields()
         config = zendesk_connector.config_service
         before = await GenerationalCatalogStore(config).load_scope(ORG, CONN)
+        await zendesk_connector._read_ticket_fields_generation()  # the next run starts
         lone = _make_response(data={"ticket_fields": zendesk_world.TICKET_FIELDS[0]}, status_code=200)
         _wire(zendesk_connector, [lone])
         zendesk_connector.config_service = config
@@ -324,6 +326,7 @@ class TestDefinitionsPass:
         await zendesk_connector._load_ticket_fields()
         config = zendesk_connector.config_service
         before = await GenerationalCatalogStore(config).load_scope(ORG, CONN)
+        await zendesk_connector._read_ticket_fields_generation()  # the next run starts
         assert any(d.visibility is Visibility.RECORD for d in before)
         pages = {
             "cut_short": [_fields_page(zendesk_world.TICKET_FIELDS[:4], "c1"),
@@ -351,10 +354,13 @@ class TestDefinitionsPass:
         _wire(zendesk_connector, [_fields_page(zendesk_world.TICKET_FIELDS, None)])
         await zendesk_connector._load_ticket_fields()
         config = zendesk_connector.config_service
-        before = {d.key: d.visibility for d in await GenerationalCatalogStore(config).load_scope(ORG, CONN)}
+        stored = await GenerationalCatalogStore(config).load_scope(ORG, CONN)
+        before = {d.key: d.visibility for d in stored}
+        await zendesk_connector._read_ticket_fields_generation()  # the next run starts
         _wire(zendesk_connector, [_fields_page([*zendesk_world.TICKET_FIELDS, None], None)])
         zendesk_connector.config_service = config
         await zendesk_connector._load_ticket_fields()
+        assert _unconfirmed(await GenerationalCatalogStore(config).load_scope(ORG, CONN), stored)
         _wire(zendesk_connector, [_fields_page(zendesk_world.TICKET_FIELDS, None)])
         zendesk_connector.config_service = config
         await zendesk_connector._load_ticket_fields()

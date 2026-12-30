@@ -1130,6 +1130,8 @@ class GitSync:
                     if not await self._persist_folders(repo, kept, code_on=code_on):
                         return False
             self.rates.observe("listing_s", time.monotonic() - started)
+            # Judged on the stored nested rules; learned after the listing, by blob sha (a changed file is read again).
+            await r._learn_nested(repo, head_sha, counts.nested_gitattributes)
             stored_folders = await self._page_stored(repo, index)
             index.mark_complete()
             self._last_paths[key] = counts.kept + counts.folders

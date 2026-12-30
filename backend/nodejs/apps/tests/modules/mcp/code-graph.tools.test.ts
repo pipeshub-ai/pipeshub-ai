@@ -117,6 +117,22 @@ describe('MCP code-graph tools', () => {
     expect(result.content[0].text).to.include('No indexed repository')
   })
 
+  it("hands an unavailable answer's Retry-After to the agent as retry_after_s", async () => {
+    fetchStub.resolves(new Response(JSON.stringify({ error: 'graph unavailable' }), {
+      status: 503,
+      headers: { 'content-type': 'application/json', 'retry-after': '5' },
+    }))
+    const result = await register().get('pipeshub_code_read')!.handler({ repo: 'x/y', file_path: 'a.py' })
+    expect(result.isError).to.equal(true)
+    expect(JSON.parse(result.content[0].text)).to.deep.equal({ error: 'graph unavailable', retry_after_s: 5 })
+  })
+
+  it('adds no retry_after_s without a Retry-After', async () => {
+    fetchStub.resolves(jsonResponse(503, { error: 'graph unavailable' }))
+    const result = await register().get('pipeshub_code_read')!.handler({ repo: 'x/y', file_path: 'a.py' })
+    expect(JSON.parse(result.content[0].text)).to.deep.equal({ error: 'graph unavailable' })
+  })
+
   it('reports an error payload in a 200 as an error', async () => {
     fetchStub.resolves(jsonResponse(200, { error: 'a.py is a test file' }))
     const result = await register().get('pipeshub_code_read')!.handler({ repo: 'x/y', file_path: 'a.py' })

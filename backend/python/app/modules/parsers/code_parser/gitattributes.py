@@ -8,15 +8,30 @@ Pure functions -- the caller fetches the file.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from app.utils.path_glob import glob_regex
 
 if TYPE_CHECKING:
-    import re
+    from collections.abc import Iterable, Mapping
 
-__all__ = ["LinguistExclusions", "glob_regex", "parse_linguist_exclusions"]
+__all__ = [
+    "MAX_NESTED_GITATTRIBUTES",
+    "MAX_NESTED_GITATTRIBUTES_BYTES",
+    "LinguistExclusions",
+    "glob_regex",
+    "nested_gitattributes_paths",
+    "parse_linguist_exclusions",
+    "with_nested",
+]
+
+# A nested `.gitattributes` applies to its folder (git gives the deeper file priority). A monorepo may hold many: past these
+# caps the shallowest that fit are read and the rest are left out with a warning; the repository still syncs.
+MAX_NESTED_GITATTRIBUTES = 200
+MAX_NESTED_GITATTRIBUTES_BYTES = 256 * 1024
+_GITATTRIBUTES = ".gitattributes"
 
 _ATTRS = ("linguist-generated", "linguist-vendored")
 
@@ -72,25 +87,36 @@ def _may_match_below(pattern: str, folder_parts: list[str]) -> bool:
 class LinguistExclusions:
     rules: tuple[tuple[re.Pattern[str], tuple[tuple[str, bool], ...]], ...] = ()
 
-    def excludes(self, file_path: str) -> bool:
-        """True when the last matching rules leave the file generated or vendored.
-
-        As in git, a later line overrides an earlier one for the same attribute.
-        """
+    def state(self, file_path: str) -> dict[str, bool]:
+        """The attributes the matching rules leave on the file. As in git, a later line overrides an earlier one for the same
+        attribute (a deeper `.gitattributes` comes later, see ``with_nested``)."""
         state: dict[str, bool] = {}
         for regex, attrs in self.rules:
             if regex.match(file_path):
                 state.update(attrs)
-        return any(state.values())
+        return state
+
+    def vendored(self, file_path: str) -> bool:
+        return self.state(file_path).get("linguist-vendored") is True
+
+    def generated(self, file_path: str) -> bool:
+        return self.state(file_path).get("linguist-generated") is True
+
+    def unset_generated(self, file_path: str) -> bool:
+        """The repo says the file is not generated (`-linguist-generated`)."""
+        return self.state(file_path).get("linguist-generated") is False
+
+    def excludes(self, file_path: str, *, generated_ok: bool = False) -> bool:
+        """True when the last matching rules leave the file vendored, or generated (unless ``generated_ok``: the connector
+        indexes generated code symbols-only)."""
+        state = self.state(file_path)
+        return state.get("linguist-vendored") is True or (state.get("linguist-generated") is True and not generated_ok)
 
     def forces_in(self, file_path: str) -> bool:
         """True when the matching rules explicitly mark the file not generated and
         not vendored (`-linguist-generated`): the repo says it is source, which
         overrides the path heuristics (P-7)."""
-        state: dict[str, bool] = {}
-        for regex, attrs in self.rules:
-            if regex.match(file_path):
-                state.update(attrs)
+        state = self.state(file_path)
         return bool(state) and not any(state.values())
 
     def may_force_in_under(self, folder_path: str) -> bool:
@@ -116,7 +142,30 @@ class LinguistExclusions:
         return bool(self.rules)
 
 
-def parse_linguist_exclusions(text: str) -> LinguistExclusions:
+def _under(base: str, pattern: str) -> str:
+    """``pattern`` of the `.gitattributes` in folder ``base``, as a pattern from the repo root (git semantics: one with no
+    slash matches a name at any depth below the folder, one with a slash is relative to it)."""
+    if not base:
+        return pattern
+    if "/" in pattern.rstrip("/"):
+        return f"{base}/{pattern.lstrip('/')}"
+    return f"{base}/**/{pattern}"
+
+
+# Stands for the folder while a nested pattern is compiled: the folder's name is then put in as literal text, since it is a
+# path, not a glob (``src/[id]/`` must not match ``src/i/``).
+_BASE = "\x01"
+
+
+def _compile_under(base: str, pattern: str) -> re.Pattern[str]:
+    if not base:
+        return glob_regex(pattern)
+    return re.compile(glob_regex(_under(_BASE, pattern)).pattern.replace(_BASE, re.escape(base)))
+
+
+def parse_linguist_exclusions(text: str, base: str = "") -> LinguistExclusions:
+    """The linguist rules of one `.gitattributes`; ``base`` is its folder (empty for the root file)."""
+    base = base.strip("/")
     rules = []
     for raw in (text or "").splitlines():
         line = raw.strip()
@@ -128,5 +177,39 @@ def parse_linguist_exclusions(text: str) -> LinguistExclusions:
             continue
         attrs = tuple(a for a in (_attr_state(t) for t in tokens) if a is not None)
         if attrs:
-            rules.append((glob_regex(pattern), attrs))
+            try:
+                rules.append((_compile_under(base, pattern), attrs))
+            except Exception:
+                if not base:
+                    raise
+                continue  # a nested pattern the base made too deep for glob_regex: that one line is left out
     return LinguistExclusions(tuple(rules))
+
+
+def _depth_key(path: str) -> tuple[int, str]:
+    return path.count("/"), path
+
+
+def nested_gitattributes_paths(paths: Iterable[str]) -> tuple[list[str], bool]:
+    """The nested `.gitattributes` paths among ``paths`` to read, shallowest first, at most ``MAX_NESTED_GITATTRIBUTES``;
+    and whether that is all of them."""
+    nested = sorted(
+        (p for p in paths if p.endswith(f"/{_GITATTRIBUTES}") and p.strip("/") != _GITATTRIBUTES), key=_depth_key,
+    )
+    return nested[:MAX_NESTED_GITATTRIBUTES], len(nested) <= MAX_NESTED_GITATTRIBUTES
+
+
+def with_nested(root: LinguistExclusions, files: Mapping[str, str]) -> tuple[LinguistExclusions, bool]:
+    """``root``'s rules followed by those of the nested `.gitattributes` in ``files`` (path -> text), shallowest first, so a
+    deeper file wins (last match). Past the caps, the shallowest that fit; the flag says whether every file was read."""
+    order, complete = nested_gitattributes_paths(files)
+    rules = list(getattr(root, "rules", None) or ())  # a caller (or a test double) may give no rules object
+    used = 0
+    for path in order:
+        text = files[path] or ""
+        used += len(text.encode("utf-8", "replace"))
+        if used > MAX_NESTED_GITATTRIBUTES_BYTES:
+            complete = False
+            break
+        rules.extend(parse_linguist_exclusions(text, path.rsplit("/", 1)[0]).rules)
+    return LinguistExclusions(tuple(rules)), complete

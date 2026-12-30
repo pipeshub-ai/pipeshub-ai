@@ -61,6 +61,9 @@ class CONFIG:
     # then answer 404 as if absent.
     ENABLE_KB_PUSH = "ENABLE_KB_PUSH"
     ENABLE_CUSTOM_SOURCES = "ENABLE_CUSTOM_SOURCES"
+    # Experimental. The route the Claude Code plugin uploads sessions to. Defaults to
+    # disabled; the route then answers 404.
+    ENABLE_CODING_SESSIONS = "ENABLE_CODING_SESSIONS"
     # Query-side record reads also read the artifact set and compare it with the
     # stored record they serve. Defaults to disabled.
     ENABLE_ARTIFACT_READ_SHADOW = "ENABLE_ARTIFACT_READ_SHADOW"

@@ -67,6 +67,7 @@ _ROUTERS = {
     "knowledge_publications": ("app.api.routes.knowledge_publications", "router"),
     "openai_models": ("app.api.routes.openai_models", "router"),
     "demo_data": ("app.modules.demo_data.router", "demo_data_router"),
+    "coding_sessions": ("app.api.routes.coding_sessions", "router"),
     "local_repos": ("app.api.routes.local_repos", "router"),
     "kb_push": ("app.connectors.sources.localKB.api.kb_router", "kb_push_router"),
     "permission_explain": (

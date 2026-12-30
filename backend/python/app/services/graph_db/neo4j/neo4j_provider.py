@@ -1564,6 +1564,26 @@ _CONNECTOR_STATUS_HINT = "USING INDEX SEEK r:Record(connectorId, indexingStatus,
 # is read without the hint: these reads always answer. Readiness is asked by definition (``_HINTED_INDEX_DEFINITIONS``).
 _KEYSET_CONNECTOR_PAGE_HINT = "USING INDEX SEEK n:Record(connectorId, id)"
 _REPOSITORY_BLOCKS_INDEX = "block_org_group_id"
+# A block is an orphan while no record has its recordId, in any state (the orphanCodeBlocks janitor and the purge's block delete).
+_NO_RECORD_CYPHER = " AND NOT EXISTS { MATCH (:Record {id: n.recordId}) }"
+# The orphan walk goes by the org's live block index: (orgId, recordId, qualifiedName) is retired (index_retirement.py).
+_ORPHAN_BLOCKS_HINT = "USING INDEX SEEK b:Block(orgId, recordGroupId, id)"
+
+
+def _orphan_blocks_page(hint: str, *, same_group: bool) -> str:
+    # After [$gid, $bid] in the index's order (Limit over the seek, no Top). The rest of the cursor's group is one seek that starts at
+    # ($gid, $bid); the groups after it are another. One seek with "recordGroupId >= $gid" would read the group from its first block
+    # on every page. One row: collect keeps the order of the rows it is given.
+    keyset = "b.recordGroupId = $gid AND b.id > $bid" if same_group else "b.recordGroupId > $gid AND b.id IS NOT NULL"
+    return f"""
+        MATCH (b:Block) {hint}
+        WHERE b.orgId = $org AND {keyset}
+        WITH b ORDER BY b.orgId, b.recordGroupId, b.id LIMIT $limit
+        WITH collect(b) AS page
+        RETURN [x IN page | x.recordId] AS rids, size(page) AS n, last(page).recordGroupId AS gid, last(page).id AS bid
+    """
+
+
 _KEYSET_REPOSITORY_BLOCKS_HINT = "USING INDEX SEEK n:Block(orgId, recordGroupId, id)"
 _KEYSET_PARTIAL_SEEKS: dict[tuple[str, tuple[str, ...]], tuple[str, str, tuple[str, ...]]] = {
     # The status index serves the seek; orgId, a filter on the rows of one connector, is kept out of the ORDER BY, which otherwise sorts
@@ -6134,22 +6154,25 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         in_filters: dict[str, list[Any]] | None = None,
         transaction: str | None = None,
     ) -> bool:
-        try:
-            label = collection_to_label(collection)
-            conditions, parameters = self._filter_conditions(filters, in_filters, var="node")
-            where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
-            query = f"""
-            MATCH (node:{label})
-            {where_clause}
-            RETURN 1 AS matched
-            LIMIT 1
-            """
-            rows = await self.client.execute_query(
-                query, parameters=parameters, txn_id=transaction
-            )
-            return bool(rows)
-        except Exception:
-            raise
+        label = collection_to_label(collection)
+        conditions, parameters = self._filter_conditions(filters, in_filters, var="node")
+        # Asked of every repository a code-graph answer touches (is it still indexing?): the seek of the repository's index, not a read of the org.
+        hint, tail_set, index = _repository_seek(label, [*(filters or ()), *(in_filters or ())])
+        if tail_set:
+            conditions.append(tail_set)
+        where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        query = f"""
+        MATCH (node:{label})
+        {hint}
+        {where_clause}
+        RETURN 1 AS matched
+        LIMIT 1
+        """
+        if index:
+            rows = await self._execute_hinted(query, query.replace(hint, ""), parameters, transaction, index=index)
+        else:
+            rows = await self.client.execute_query(query, parameters=parameters, txn_id=transaction)
+        return bool(rows)
 
     async def get_nodes_updated_since(
         self,
@@ -19109,6 +19132,9 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         self,
         record_ids: list[str],
         transaction: str | None = None,
+        *,
+        only_if_record_gone: bool = False,
+        raise_edge_errors: bool = False,  # DETACH DELETE removes a block and its edges in one statement
     ) -> int:
         """Delete the blocks projected from the given records, and their edges.
 
@@ -19119,8 +19145,63 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         if not record_ids:
             return 0
         return await self._delete_blocks_where(
-            "n.recordId IN $record_ids", {"record_ids": record_ids}, transaction
+            "n.recordId IN $record_ids" + (_NO_RECORD_CYPHER if only_if_record_gone else ""),
+            {"record_ids": record_ids}, transaction,
         )
+
+    async def delete_orphan_blocks(
+        self,
+        org_id: str,
+        *,
+        after: Any,  # noqa: ANN401
+        limit: int,
+        older_than_ms: int,
+        dry_run: bool,
+    ) -> dict[str, Any]:
+        """See ``IGraphDBProvider.delete_orphan_blocks``. Neo4j walks ``(orgId, recordGroupId, id)``, cursor ``[recordGroupId, id]``:
+        the record-keyed composite index is retired. A block with no ``recordGroupId`` is never visited."""
+        gid, bid = after if isinstance(after, list) and len(after) == 2 else ("", "")
+        limit = max(1, int(limit))
+        examined, found, last = 0, [], None
+        for same_group in (True, False):
+            rows = await self._execute_hinted(
+                _orphan_blocks_page(_ORPHAN_BLOCKS_HINT, same_group=same_group), _orphan_blocks_page("", same_group=same_group),
+                {"org": org_id, "gid": gid, "bid": bid, "limit": limit - examined}, None,
+                index=_REPOSITORY_BLOCKS_INDEX, background=True,
+            ) or []
+            page = rows[0] if rows else {"n": 0}
+            if page["n"]:
+                examined += int(page["n"])
+                found += page["rids"]
+                last = [page["gid"], page["bid"]]
+            if examined >= limit:
+                break
+        if not examined:
+            return {"examined": 0, "deleted": 0, "records": [], "next": None}
+        rids = sorted({r for r in found if r})
+        live = await self.client.execute_query(
+            "UNWIND $ids AS rid MATCH (r:Record {id: rid}) RETURN DISTINCT rid", parameters={"ids": rids},
+        ) if rids else []
+        orphans = sorted(set(rids) - {row["rid"] for row in live or []})
+        deleted = 0
+        if orphans:
+            # Only this page's window, and the record checked again where the block is deleted.
+            condition = (
+                "n.orgId = $org AND n.recordId IN $record_ids"
+                " AND (n.recordGroupId > $gid OR (n.recordGroupId = $gid AND n.id > $bid))"
+                " AND (n.recordGroupId < $last_gid OR (n.recordGroupId = $last_gid AND n.id <= $last_bid))"
+                " AND coalesce(n.updatedAtTimestamp, 0) < $older" + _NO_RECORD_CYPHER
+            )
+            params = {"org": org_id, "record_ids": orphans, "gid": gid, "bid": bid, "last_gid": last[0], "last_bid": last[1],
+                      "older": older_than_ms}
+            if dry_run:
+                counted = await self.client.execute_query(
+                    f"MATCH (n:Block) WHERE {condition} RETURN count(n) AS n", parameters=params,
+                )
+                deleted = int(counted[0]["n"]) if counted else 0
+            else:
+                deleted = await self._delete_blocks_where(condition, params, None)
+        return {"examined": examined, "deleted": deleted, "records": orphans, "next": last if examined >= limit else None}
 
     async def delete_blocks_by_connector_id(
         self,
@@ -19984,6 +20065,9 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             txn_id=transaction,
         )
         rows = rows or []
+        # Blocks join their record by recordId, not by an edge, so the DETACH DELETE above leaves them. Batched after it,
+        # as delete_records_recursive does: a page's blocks in the purge statement could trip the transaction memory cap.
+        await self._purge_blocks_of([row["id"] for row in rows if row["due"]], transaction)
         purged = [
             await self._trash_purge_row(
                 row["rec"], row.get("type_doc"),

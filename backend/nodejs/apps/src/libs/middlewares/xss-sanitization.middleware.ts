@@ -88,6 +88,8 @@ function sanitizeString(value: string, budget?: MarkupBudget): string {
 // As the router matches: a trailing slash and any letter case reach the same handler.
 const LOCAL_REPO_PUSH_PATH =
   /^\/api\/v1\/local-repos\/[^/]+\/(files|manifest)\/?$/i;
+// A coding session is a transcript: code, HTML and shell output. It is stored as text and shown only as text.
+const CODING_SESSION_PATH = /^\/api\/v1\/coding-sessions\/[^/]+\/?$/i;
 // The license install route matches the same way.
 const LICENSE_INSTALL_PATH = /^\/api\/v1\/license\/?$/i;
 const AGENTS_LIST_PATH = /^\/api\/v1\/agents\/?$/i;
@@ -635,6 +637,11 @@ export const xssSanitizationMiddleware = (
       LOCAL_REPO_PUSH_PATH.test(req.path) &&
       (req.method === 'POST' || req.method === 'PUT')
     ) {
+      next();
+      return;
+    }
+
+    if (CODING_SESSION_PATH.test(req.path) && req.method === 'PUT') {
       next();
       return;
     }

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef, useLayoutEffect } from 'react';
+import { useState, useEffect, useRef, useLayoutEffect, type ComponentType } from 'react';
 import { Box, Flex, Text } from '@radix-ui/themes';
 import { useThemeAppearance } from '@/app/components/theme-provider';
 import ReactMarkdown, { type Components } from 'react-markdown';
@@ -42,7 +42,7 @@ const TEXT_MAX_WIDTH = '736px';
  * Defined once: with new functions on each render React takes every block for another component, and builds the whole
  * page again. That drops the reader's selection and the citation highlights, and loads the images again.
  */
-const MARKDOWN_COMPONENTS: Components = {
+export const MARKDOWN_COMPONENTS: Components = {
   h1: ({ node: _node, ...props }) => (
     <h1 style={{ maxWidth: TEXT_MAX_WIDTH, fontSize: '32px', fontWeight: 700, marginBottom: 'var(--space-4)', color: 'var(--slate-12)' }} {...props} />
   ),
@@ -107,7 +107,7 @@ const MARKDOWN_COMPONENTS: Components = {
   ),
 };
 
-interface MarkdownRendererProps {
+export interface MarkdownRendererProps {
   fileUrl: string;
   fileName: string;
   citations?: PreviewCitation[];
@@ -115,9 +115,11 @@ interface MarkdownRendererProps {
   /** Increments on every click on a citation, so a repeat click on the active one scrolls again. */
   citationClickVersion?: number;
   onHighlightClick?: (citationId: string) => void;
+  /** Draws the file in place of the Markdown page, for a format that is not one Markdown document. Must be a stable component. */
+  Page?: ComponentType<{ content: string }>;
 }
 
-export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, activeCitationId, citationClickVersion, onHighlightClick }: MarkdownRendererProps) {
+export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, activeCitationId, citationClickVersion, onHighlightClick, Page }: MarkdownRendererProps) {
   const { appearance } = useThemeAppearance();
   const isDark = appearance === 'dark';
   const [content, setContent] = useState<string>('');
@@ -336,14 +338,18 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
         }}
         ref={containerRef}
       >
-        <ReactMarkdown
-          remarkPlugins={[remarkGfm]}
-          rehypePlugins={[rehypeRaw, [rehypeSanitize, MARKDOWN_PREVIEW_SANITIZE_SCHEMA], rehypeSafeInlineStyle]}
-          urlTransform={markdownUrlTransform}
-          components={MARKDOWN_COMPONENTS}
-        >
-          {content}
-        </ReactMarkdown>
+        {Page ? (
+          <Page content={content} />
+        ) : (
+          <ReactMarkdown
+            remarkPlugins={[remarkGfm]}
+            rehypePlugins={[rehypeRaw, [rehypeSanitize, MARKDOWN_PREVIEW_SANITIZE_SCHEMA], rehypeSafeInlineStyle]}
+            urlTransform={markdownUrlTransform}
+            components={MARKDOWN_COMPONENTS}
+          >
+            {content}
+          </ReactMarkdown>
+        )}
       </Box>
     </Box>
   );

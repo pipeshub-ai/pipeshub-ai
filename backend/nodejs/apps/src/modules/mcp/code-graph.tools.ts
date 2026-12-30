@@ -253,6 +253,10 @@ async function call(
       }
     }
     const failed = response.statusCode >= 400 || 'error' in data;
+    // An agent cannot see headers: the query service's (or a limiter's) Retry-After tells it when to try again.
+    const retryAfter = Number(response.headers?.['retry-after']);
+    if (failed && Number.isInteger(retryAfter) && retryAfter > 0)
+      data.retry_after_s = retryAfter;
     return {
       content: [
         {

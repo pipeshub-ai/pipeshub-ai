@@ -492,6 +492,14 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
             etcd: { host: 'http://127.0.0.1', port: (server.address() as AddressInfo).port, callTimeout: 200 },
           })
 
+        // The list's own 30 s, brought down to the length of a test. Not by a fake clock: the gRPC client reads the clock too.
+        const shortenListLimit = () => {
+          const { options } = etcd3.MultiRangeBuilder.prototype
+          sinon.stub(etcd3.MultiRangeBuilder.prototype, 'options').callsFake(function (this: etcd3.MultiRangeBuilder, given) {
+            return options.call(this, { ...given, deadline: Number(given?.deadline) - 29_500 })
+          })
+        }
+
         beforeEach(async () => {
           calls = 0
           server = createServer()
@@ -519,8 +527,7 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
           const service = hanging()
           sinon.stub(service, 'isEtcdAvailable').resolves(true)
           sinon.stub(service as any, 'redisProvider').returns({ keyNamespace: '', createClient: () => ({ get: async () => null, quit: async () => 'OK' }) })
-          const read = Date.now
-          sinon.stub(Date, 'now').callsFake(() => read() - 29_500)
+          shortenListLimit()
           const result = await service.migrate()
           expect(result.silent).to.be.instanceOf(EtcdLost)
         }).timeout(5000)
@@ -541,9 +548,7 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
           const service = hanging()
           sinon.stub(service, 'isEtcdAvailable').resolves(true)
           sinon.stub(service as any, 'redisProvider').returns({ keyNamespace: '', createClient: () => ({ get: async () => null, quit: async () => 'OK' }) })
-          const read = Date.now
-          // the list's own limit, brought down to the length of a test
-          sinon.stub(Date, 'now').callsFake(() => read() - 29_500)
+          shortenListLimit()
           const result = await service.migrate()
           expect(result.success).to.equal(false)
           expect(result.error).to.equal('etcd did not list its keys: no answer within 30 s')

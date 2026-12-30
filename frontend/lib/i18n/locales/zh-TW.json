@@ -3669,6 +3669,8 @@
       },
       "modelPickerSelected": "已選模型（{{count}}）",
       "modelPickerSelectedHint": "每個模型會個別檢查並儲存。請在此設定其名稱、上下文長度和能力。",
+      "defaultEffortPlatform": "平台預設",
+      "defaultEffortHint": "當聊天或智慧體未選擇時使用。沒有此設定的模型會忽略它。",
       "modelPickerFieldFor": "{{model}} 的{{field}}",
       "modelPickerDefaultFor": "將 {{model}} 設為預設",
       "modelPickerRemoveFor": "移除 {{model}}",
