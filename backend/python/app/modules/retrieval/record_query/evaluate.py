@@ -215,7 +215,7 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
             return None
     if name == "state_category":
         return state_category(row)
-    if _mail_field(name) and not answers_mail_fields(row.get("connectorName")):
+    if _mail_field(name) and not answers_mail_fields(stored_value(row, FIELDS["source"])):
         return None
     if name == "subject":
         return subject_or_none(stored_value(row, FIELDS["subject"]))
@@ -402,7 +402,7 @@ def _not_written(spec: RecordField, row: Row) -> bool:
     and has not written (``_pull_request_unwritten``)."""
     if spec.name == CONTENT_STATE or (spec.missing_is_unknown and _of_types(spec, row) and not _folder(row)):
         return True
-    if spec.store is Store.MAIL and _of_types(spec, row) and not answers_mail_fields(row.get("connectorName")):
+    if spec.store is Store.MAIL and _of_types(spec, row) and not answers_mail_fields(stored_value(row, FIELDS["source"])):
         return True
     if spec.unknown_values and _of_types(spec, row) and _told_unknown(spec, stored_value(row, spec)):
         return True
@@ -933,7 +933,7 @@ def without_group(query: RecordQuery, rows: list[Row]) -> dict[str, list[Row]]:
     for row in rows:
         if not _group_keys(query, row):
             unknown = (attr.is_unknown(row, str(by.field)) if is_attribute_key(by.field)
-                       else (by_commenter or by.field is not None) and may_be_in_another_group(query, row)
+                       else (by_commenter or _mail_field(by.field)) and may_be_in_another_group(query, row)
                        or name is not None and _pull_request_value_unknown(row, name))
             out[VALUE_UNKNOWN if unknown else NO_VALUE].append(row)
     return {why: lacking for why, lacking in out.items() if lacking}
