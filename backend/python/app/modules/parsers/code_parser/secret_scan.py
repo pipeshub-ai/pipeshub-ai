@@ -47,7 +47,9 @@ class _KeyBlock:
             end = self._END.search(text, begin.end())
             if not end:
                 break  # no later BEGIN can have one either
-            out += [text[at:begin.start()], repl(text[begin.start():end.end()])]
+            piece = repl(text[begin.start():end.end()])
+            # The END line sat between a lone CR and the LF after the block; keep it as a space so they stay two breaks.
+            out += [text[at:begin.start()], piece + " " if piece.endswith("\r") and text.startswith("\n", end.end()) else piece]
             at = end.end()
         return "".join(out) + text[at:]
 

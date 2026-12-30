@@ -305,6 +305,16 @@ def test_a_removed_key_block_with_a_lone_cr_then_a_lone_lf_keeps_both_breaks() -
     assert out.splitlines()[4] == "last = 2"
 
 
+def test_a_lone_cr_before_the_end_line_and_an_lf_after_it_stay_two_breaks() -> None:
+    """The END line itself sits between the two line ends; removing it must not join them into one CRLF."""
+    lines = _PEM.split("\n")
+    text = "first = 1\n" + "\n".join(lines[:-1]) + "\r" + lines[-1] + "\nlast = 2\n"
+    out = redact_secrets(text).text
+    assert "MIIEowIBAAKCAQEA7Yt0aQ" not in out
+    assert len(out.splitlines()) == len(text.splitlines())
+    assert out.splitlines()[-1] == "last = 2"
+
+
 @pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"])
 def test_utf16_and_utf32_text_with_a_byte_order_mark_is_scanned(codec: str) -> None:
     """Every text reader decodes these, so the scan reads them too and writes the result back in the same encoding."""
