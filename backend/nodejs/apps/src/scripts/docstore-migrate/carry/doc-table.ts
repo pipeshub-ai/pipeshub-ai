@@ -17,6 +17,7 @@ import {
   encodeDoc,
   rowRegion,
 } from '../../../libs/repositories/agent-harness/pg-documents/pg';
+import { REGION_PATH } from '../../../libs/repositories/agent-harness/schema/harness-model.schema';
 import { fill } from '../../../libs/repositories/pg-util';
 import { deletePath, getPath, hasPath, setPath } from '../canonical';
 import {
@@ -198,6 +199,15 @@ const columnOwns = (spec: DocTableSpec, path: string | undefined): boolean =>
   path !== '_id' &&
   (!spec.doc || spec.doc.omit.includes(path));
 
+/**
+ * The table's `region` column is the document's own `region` (every harness document is stamped with one, `stampRegion`): there is
+ * no `doc` column that keeps it, and no column of the table's own that holds it under another name.
+ */
+const columnIsRegion = (spec: DocTableSpec): boolean =>
+  !spec.doc &&
+  !spec.noRegion &&
+  ![...spec.key, ...(spec.columns ?? [])].some((c) => c.path === REGION_PATH);
+
 /** A row's organisation as the key map and the compare name it. */
 const rowOrg = (spec: DocTableSpec, row: Record<string, unknown>): string =>
   spec.deployment ? DEPLOYMENT : String(row.org_id);
@@ -243,6 +253,12 @@ export class DocTable {
           `${this.spec.collection}: absent ${c.path} read as ${JSON.stringify(c.absentAs)}`,
         );
       }
+    if (columnIsRegion(this.spec) && !hasPath(d, REGION_PATH)) {
+      setPath(d, REGION_PATH, rowRegion());
+      note(
+        `${this.spec.collection}: absent ${REGION_PATH} read as ${JSON.stringify(rowRegion())}`,
+      );
+    }
     return d;
   }
 
@@ -266,6 +282,7 @@ export class DocTable {
       // a column the store writes null into (never leaves out) gives back null
       else if (columnOwns(this.spec, c.path) && c.absentAs === null)
         setPath(d, c.path, null);
+    if (columnIsRegion(this.spec)) setPath(d, REGION_PATH, row.region);
     for (const [path, f] of Object.entries(this.spec.derived ?? {})) {
       const v = f(d);
       if (v !== undefined) setPath(d, path, v);
@@ -277,7 +294,7 @@ export class DocTable {
     return rowKey(this.spec.key.map((c) => fromColumn(c, row[c.col])));
   }
 
-  /** The row a document becomes, as the statement's parameters (`doc` and json columns as JSON text), without the region. */
+  /** The row a document becomes, as the statement's parameters (`doc` and json columns as JSON text). */
   rowOf(src: SourceDoc): Row {
     const s = this.spec;
     if (s.idCol && src.oid)
@@ -294,6 +311,9 @@ export class DocTable {
       if (s.doc.idAs) setPath(doc, s.doc.idAs, src.id);
       row.doc = docParam(doc);
     }
+    if (!s.noRegion)
+      row.region =
+        (columnIsRegion(s) ? src.doc[REGION_PATH] : undefined) ?? rowRegion();
     return row;
   }
 
@@ -321,7 +341,7 @@ export class DocTable {
     const entries: KeyEntry[] = [];
     for (const src of docs) {
       const row = this.rowOf(src);
-      const values = cols.map((c) => (c === 'region' ? rowRegion() : row[c]));
+      const values = cols.map((c) => row[c]);
       await k.query(
         fill(
           '/* pipeshub:migrate.carry_write */ INSERT INTO @{T} (@{C}) VALUES (@{V}) ON CONFLICT (@{K}) DO @{U}',

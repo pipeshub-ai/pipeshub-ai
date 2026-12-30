@@ -9,6 +9,7 @@ import { Binary, Int32, Long, ObjectId } from 'mongodb';
 import { sourceDoc, canonicalText, withObjectIds } from '../../../src/scripts/docstore-migrate/carry/plain';
 import { DocTable } from '../../../src/scripts/docstore-migrate/carry/doc-table';
 import { DATA_KEY_AND_WORKSPACE_TABLES } from '../../../src/scripts/docstore-migrate/carry/keys-workspaces';
+import { AUDIT_TABLES } from '../../../src/scripts/docstore-migrate/carry/audit';
 import { CODING_ENGINE_CHOICES } from '../../../src/scripts/docstore-migrate/carry/choices';
 import { BUILT_IN_CARRIERS, CARRIERS, EDITION_CARRIERS } from '../../../src/scripts/docstore-migrate/carry';
 import { EDITION_DOCSTORE_COVERAGE } from '../../../src/edition';
@@ -132,9 +133,17 @@ describe('docstore-migrate carriers without a database (R45-CARRY)', () => {
       const [, old] = fx.dataKeys();
       const notes: string[] = [];
       const src = sourceDoc(old!, 'agentHarnessDataKeys');
-      expect(t.rowOf(src)).to.deep.equal({ org_id: fx.ORG, kid: 'Kid-B2', version: 2, kek_id: 'kek-1', wrapped: 'd3JhcHBlZC1rZXktMg==', created_at_ms: 1_700_000_100_000, seals: 0 });
+      expect(t.rowOf(src)).to.deep.equal({ org_id: fx.ORG, kid: 'Kid-B2', version: 2, kek_id: 'kek-1', wrapped: 'd3JhcHBlZC1rZXktMg==', created_at_ms: 1_700_000_100_000, seals: 0, region: 'default' });
       expect(t.expectedDoc(src, (n) => notes.push(n)).seals).to.equal(0);
-      expect(notes).to.deep.equal(['agentHarnessDataKeys: absent seals read as 0']);
+      expect(notes).to.deep.equal(['agentHarnessDataKeys: absent seals read as 0', 'agentHarnessDataKeys: absent region read as "default"']);
+    });
+
+    it('the region the app stamps on a document comes back from the region column, in every table with no doc column', () => {
+      const anchor = { ...fx.auditChain().anchors[0]!, region: 'eu' };
+      const t = new DocTable(AUDIT_TABLES.find((s) => s.collection === 'agentAuditAnchors')!);
+      const src = sourceDoc(anchor, 'agentAuditAnchors');
+      expect(t.rowOf(src).region).to.equal('eu');
+      expect(canonicalText(t.docOf(asStored(t.rowOf(src))))).to.equal(canonicalText(src.doc));
     });
 
     it('the workspace key row keeps the document without its keys, as PgWorkspaceKeyStore writes it', () => {
