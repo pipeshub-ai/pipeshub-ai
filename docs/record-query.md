@@ -1237,8 +1237,12 @@ record never read (no `commenterCount`).
   source call: everything it stores is written with its commenters (Jira at
   sync, Confluence when indexing streams the page). Records stored before get
   theirs from `commenter_backfill.CommenterBackfill`, run after a sync's own
-  work: pages of 100 stored records by key, a 0.5 s pause between pages and at
-  most 5 minutes per run, resuming from a cursor in the connector's sync point.
+  work: pages of 100 stored records by key, a 0.5 s pause between pages and
+  5 minutes per run, resuming from a cursor in the connector's sync point. The
+  time is checked before each read chunk and the cursor saved after it, so a
+  run can pass 5 minutes by one chunk and always keeps what it finished: Jira
+  reads a page's owed issues in one bulk fetch (one chunk per page), Confluence
+  one page or blog post per chunk.
   It writes edges and the count only; no record is indexed again. A record
   that stores a `commenterCount` owes nothing and is not read
   (`DataSourceEntitiesProcessor.records_with_commenter_count`): the stored

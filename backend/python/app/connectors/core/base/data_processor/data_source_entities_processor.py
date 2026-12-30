@@ -4024,7 +4024,9 @@ class DataSourceEntitiesProcessor:
         if not writes_commenters(record.connector_name):
             return
         only = commenters_only(record, commenters, unlinked=unlinked)
-        async with self._sync_transaction() as tx_store:
+        # The edges and the count commit together even where transactions are off by default
+        # (NEO4J_EXPLICIT_TRANSACTIONS=false): new edges beside an old equal count would read as complete.
+        async with self._sync_transaction(explicit=True) as tx_store:
             await link_record_people(only, tx_store, self.logger, lambda e: self._must_propagate(e, tx_store))
 
     async def records_with_commenter_count(self, record_ids: list[str]) -> set[str]:
