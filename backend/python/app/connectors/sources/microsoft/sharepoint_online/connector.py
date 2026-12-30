@@ -15,7 +15,7 @@ import uuid
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from enum import Enum
 from http import HTTPStatus
 from logging import Logger
@@ -43,7 +43,6 @@ from msgraph.generated.models.drive_item import DriveItem
 from msgraph.generated.models.list_item import ListItem
 from msgraph.generated.models.site import Site
 from msgraph.generated.models.site_page import SitePage
-from msgraph.generated.models.subscription import Subscription
 
 from app.config.configuration_service import NO_CHANGE, ConfigurationService
 from app.config.constants.arangodb import (
@@ -223,6 +222,7 @@ from app.models.entities import (
     SharePointPageRecord,
 )
 from app.models.permission import Permission
+from app.sources.client.http.read_only import ReadOnlyGuard
 from app.sources.client.microsoft.send_safe_middleware import credential_graph_adapter
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import NotificationOutcome, NotificationSeverity, NotificationType
@@ -897,6 +897,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         self._filtered_out_sites: list[Site] = []
         # Stored sites the listing left out that Graph could not read this run (_remove_deleted_sites).
         self._unread_site_ids: set[str] = set()
+        # Every Graph and SharePoint REST request of this connector passes it: only reads leave the process.
+        self._read_only = ReadOnlyGuard("SharePoint", self.logger)
         # Every SharePoint REST read asks for a token, so a credential that stopped working is reported once a run.
         self._token_failure_notified = False
         # The credential the current one replaced, closed later (_reinitialize_credential_if_needed).
@@ -1192,7 +1194,9 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
         # Initialize Graph Client
         self.client = GraphServiceClient(
-            request_adapter=credential_graph_adapter(self.credential, resilience=self.resilience)
+            request_adapter=credential_graph_adapter(
+                self.credential, resilience=self.resilience, read_only=self._read_only
+            )
         )
         self.msgraph_client = MSGraphClient(self.connector_name, self.connector_id, self.client, self.logger)
 
@@ -4569,7 +4573,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         """
         host = urlparse(url).netloc
         next_url: str | None = url
-        async with httpx.AsyncClient(timeout=30.0) as http_client:
+        async with self._read_only.httpx_client(timeout=30.0) as http_client:
             while next_url:
                 if urlparse(next_url).netloc != host:
                     # The bearer token is for this host only.
@@ -4811,7 +4815,9 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
             # Recreate Graph client with new credential
             self.client = GraphServiceClient(
-                request_adapter=credential_graph_adapter(credential, resilience=self.resilience)
+                request_adapter=credential_graph_adapter(
+                    credential, resilience=self.resilience, read_only=self._read_only
+                )
             )
             self.msgraph_client = MSGraphClient(self.connector_name, self.connector_id, self.client, self.logger)
             self.credential = credential
@@ -4844,6 +4850,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         remove what it did not see (full_sync_coverage).
         """
         self._metadata_reader().new_sync()
+        # Refusals are counted, never reset: one made after this point fails this run.
+        run_refusals = self._read_only.refusals
         start_time = datetime.now()
         self.stats = {
             'sites_processed': 0,
@@ -5024,6 +5032,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     ),
                     recipient_user_ids=[self.created_by],
                 )
+            # A refused write fails the run even where the code above caught the refusal.
+            self._read_only.raise_if_refused(run_refusals)
             self._health.raise_if_incomplete()
 
         except SharePointSyncIncomplete:
@@ -5133,7 +5143,11 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         )
 
     async def stream_record(self, record: Record) -> StreamingResponse:
-        """Stream record content (file or page) from SharePoint."""
+        """Stream record content (file or page) from SharePoint. A refused write fails it, even one a caller caught."""
+        with self._read_only.operation():
+            return await self._stream_record(record)
+
+    async def _stream_record(self, record: Record) -> StreamingResponse:
         try:
             if record.record_type == RecordType.FILE:
                 # Get signed URL for file download
@@ -5148,6 +5162,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                         file_name=record.record_name,
                         connector=self.display_name,
                         public_only=public_only_for_scope(self.scope),
+                        read_only=self._read_only,
                     ),
                     filename=record.record_name,
                     mime_type=record.mime_type,
@@ -5212,7 +5227,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
             timeout_config = httpx.Timeout(30.0, connect=10.0)
 
-            async with httpx.AsyncClient(timeout=timeout_config) as http_client:
+            async with self._read_only.httpx_client(timeout=timeout_config) as http_client:
                 resp = await http_client.get(api_url, headers=headers, params=params)
 
                 if resp.status_code == HttpStatusCode.NOT_FOUND.value:
@@ -5602,7 +5617,12 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         other._group_grace.streaks = {g: n for g, n in (self._group_grace.streaks or {}).items() if n >= UNCONFIRMED_SYNCS_BEFORE_CLOSE}
         return other
 
-    async def reindex_records(self, records: List[Record]) -> None:
+    async def reindex_records(self, records: list[Record]) -> None:
+        """Reindex records for SharePoint (``_reindex_records``). A refused write fails it, even one a caller caught."""
+        with self._read_only.operation():
+            await self._reindex_records(records)
+
+    async def _reindex_records(self, records: List[Record]) -> None:
         """Reindex records for SharePoint.
 
         Each record is read again at the source, against the saved sync filters: an instance that has not synced
@@ -6513,115 +6533,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             created_by,
         )
 
-# Subscription manager for webhook handling
-class SharePointSubscriptionManager:
-    """Manages webhook subscriptions for SharePoint change notifications."""
 
-    def __init__(self, msgraph_client: MSGraphClient, logger: Logger) -> None:
-        self.client = msgraph_client
-        self.logger = logger
-        self.subscriptions: Dict[str, str] = {}
-
-    async def create_site_subscription(self, site_id: str, notification_url: str) -> Optional[str]:
-        """Create a subscription for SharePoint site changes."""
-        try:
-            expiration_datetime = (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()
-
-            subscription = Subscription(
-                change_type="updated",
-                notification_url=notification_url,
-                resource=f"sites/{site_id}",
-                expiration_date_time=expiration_datetime,
-                client_state="SharePointConnector"
-            )
-
-            result = await self.client.subscriptions.post(subscription)
-
-            if result and result.id:
-                self.subscriptions[f"sites/{site_id}"] = result.id
-                self.logger.info(f"Created subscription {result.id} for site {site_id}")
-                return result.id
-
-            return None
-
-        except Exception as e:
-            self.logger.error(f"❌ Error creating subscription for site {site_id}: {e}")
-            return None
-
-    async def create_drive_subscription(self, site_id: str, drive_id: str, notification_url: str) -> Optional[str]:
-        """Create a subscription for document library changes."""
-        try:
-            expiration_datetime = (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()
-
-            subscription = Subscription(
-                change_type="updated",
-                notification_url=notification_url,
-                resource=f"sites/{site_id}/drives/{drive_id}/root",
-                expiration_date_time=expiration_datetime,
-                client_state="SharePointConnector"
-            )
-
-            result = await self.client.subscriptions.post(subscription)
-
-            if result and result.id:
-                resource_key = f"sites/{site_id}/drives/{drive_id}"
-                self.subscriptions[resource_key] = result.id
-                self.logger.info(f"Created subscription {result.id} for drive {drive_id}")
-                return result.id
-
-            return None
-
-        except Exception as e:
-            self.logger.error(f"❌ Error creating subscription for drive {drive_id}: {e}")
-            return None
-
-    async def renew_subscription(self, subscription_id: str) -> bool:
-        """Renew an existing subscription."""
-        try:
-            expiration_datetime = (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()
-
-            subscription_update = Subscription(
-                expiration_date_time=expiration_datetime
-            )
-
-            await self.client.subscriptions.by_subscription_id(subscription_id).patch(subscription_update)
-            self.logger.info(f"Renewed subscription {subscription_id}")
-            return True
-
-        except Exception as e:
-            self.logger.error(f"❌ Error renewing subscription {subscription_id}: {e}")
-            return False
-
-    async def delete_subscription(self, subscription_id: str) -> bool:
-        """Delete a subscription."""
-        try:
-            await self.client.subscriptions.by_subscription_id(subscription_id).delete()
-
-            # Remove from tracking
-            resource = next((k for k, v in self.subscriptions.items() if v == subscription_id), None)
-            if resource:
-                del self.subscriptions[resource]
-
-            self.logger.info(f"Deleted subscription {subscription_id}")
-            return True
-
-        except Exception as e:
-            self.logger.error(f"❌ Error deleting subscription {subscription_id}: {e}")
-            return False
-
-    async def cleanup_subscriptions(self) -> None:
-        """Clean up all subscriptions during shutdown."""
-        try:
-            self.logger.info("Cleaning up SharePoint subscriptions")
-
-            for subscription_id in list(self.subscriptions.values()):
-                await self.delete_subscription(subscription_id)
-
-            self.subscriptions.clear()
-            self.logger.info("SharePoint subscription cleanup completed")
-
-        except Exception as e:
-            self.logger.error(f"❌ Error during subscription cleanup: {e}")
 
 
 def _person_label(user: dict[str, str]) -> str:

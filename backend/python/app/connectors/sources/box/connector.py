@@ -219,6 +219,7 @@ from app.sources.client.box.box import (
     IdentityUnusable,
     SignInRefused,
 )
+from app.sources.client.http.read_only import ReadOnlyGuard
 from app.sources.external.box.box import ALL_FILES_ID, BoxDataSource
 from app.utils import error_class
 from app.utils.api_call import ApiCallError
@@ -910,6 +911,8 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         self._anchor_refusal: Optional[BoxResponse] = None
 
         self.data_source: Optional[BoxDataSource] = None
+        # Every request to Box this connector sends passes it: only reads leave the process.
+        self._read_only = ReadOnlyGuard("Box", self.logger)
         self._executor: Optional[ThreadPoolExecutor] = None
         self.batch_size = 100
         self.max_concurrent_batches = 5
@@ -1075,6 +1078,8 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 client_secret=client_secret,
                 enterprise_id=enterprise_id,
                 pool_size=workers,
+                # Part of the client from its construction: no session of it is built without the guard.
+                read_only=self._read_only,
             )
             client = await BoxClient.build_with_config(config_obj)
             await client.get_client().create_client()
@@ -4691,8 +4696,11 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         """
         async with self._one_sync_at_a_time(), self._governed_run(), self._reported_run():
             ended = False
+            # Refusals are counted, never reset: one made after this point fails this run, even where it was caught.
+            run_refusals = self._read_only.refusals
             try:
                 await self._run_sync()
+                self._read_only.raise_if_refused(run_refusals)
                 ended = True
             finally:
                 await self._place_what_the_run_could_not_vouch_for(ended=ended)
@@ -5898,7 +5906,8 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         """
         async with self._one_sync_at_a_time(), self._governed_run(), self._reported_run():
             try:
-                await self._run_incremental_sync()
+                with self._read_only.operation():
+                    await self._run_incremental_sync()
             finally:
                 await self._withhold_content_hidden_this_run()
 
@@ -6820,7 +6829,11 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             raise to_stream_error(e, connector=self.display_name) from e
 
     async def stream_record(self, record: Record) -> StreamingResponse:
-        """Stream a Box file."""
+        """Stream a Box file. A refused write fails it, even one a caller caught."""
+        with self._read_only.operation():
+            return await self._stream_record(record)
+
+    async def _stream_record(self, record: Record) -> StreamingResponse:
         signed_url = await self.get_signed_url(record)
         if not signed_url:
             raise not_found_at_source(self.display_name)
@@ -6832,6 +6845,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 file_name=record.record_name,
                 connector=self.display_name,
                 public_only=public_only_for_scope(self.scope),
+                read_only=self._read_only,
             ),
             filename=record.record_name,
             mime_type=record.mime_type,
@@ -6903,7 +6917,12 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             # A call already running ends on its own; queued ones are dropped, so a late caller fails at once.
             executor.shutdown(wait=False, cancel_futures=True)
 
-    async def reindex_records(self, records: List[Record]) -> None:
+    async def reindex_records(self, records: list[Record]) -> None:
+        """Reindex a list of Box records (``_reindex_records``). A refused write fails it, even one a caller caught."""
+        with self._read_only.operation():
+            await self._reindex_records(records)
+
+    async def _reindex_records(self, records: List[Record]) -> None:
         """
         Reindex a list of Box records.
         """

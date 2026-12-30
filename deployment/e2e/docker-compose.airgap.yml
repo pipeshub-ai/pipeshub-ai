@@ -23,6 +23,7 @@ services:
     ports: !reset []
     environment:
       - TELEMETRY_COLLECTION_FLAG=false
+      - READ_ONLY_SOURCES=${READ_ONLY_SOURCES:-}
       - UPDATE_CHECK=off
       - HF_HUB_OFFLINE=1
       - TRANSFORMERS_OFFLINE=1

@@ -43,6 +43,10 @@ from app.sources.client.resilience import (
 )
 
 GRAPH_DEFAULT_SCOPE = "https://graph.microsoft.com/.default"
+# Of every Graph client, the read-only one included (see http1_client).
+HTTP1_TIMEOUT = httpx.Timeout(DEFAULT_REQUEST_TIMEOUT, connect=DEFAULT_CONNECTION_TIMEOUT)
+HTTP1_LIMITS = httpx.Limits(max_connections=100, max_keepalive_connections=100)
+
 # In a request's ``extensions``: it reads one mailbox, for a client that caps its calls to each mailbox. So few calls
 # wait out that mailbox's 429 (in the retry handler, holding their places) that nothing else has to stop for it.
 ONE_MAILBOX = "pipeshub_one_mailbox"
@@ -52,6 +56,7 @@ if TYPE_CHECKING:
     from kiota_abstractions.authentication import AuthenticationProvider  # type: ignore
     from kiota_http.middleware.options import RetryHandlerOption  # type: ignore
 
+    from app.sources.client.http.read_only import ReadOnlyGuard
     from app.sources.client.resilience import ResiliencePolicy
 
 
@@ -116,32 +121,36 @@ def http1_client() -> httpx.AsyncClient:
     but httpcore drops all of that, so requests sent in parallel fail. As many idle connections are kept as may be open:
     with httpx's default of 20, more than 20 requests at once would connect anew nearly every time.
     """
-    timeout = httpx.Timeout(DEFAULT_REQUEST_TIMEOUT, connect=DEFAULT_CONNECTION_TIMEOUT)
-    return httpx.AsyncClient(timeout=timeout, limits=httpx.Limits(max_connections=100, max_keepalive_connections=100))
+    return httpx.AsyncClient(timeout=HTTP1_TIMEOUT, limits=HTTP1_LIMITS)
 
 
 def send_safe_graph_adapter(
-    authentication_provider: AuthenticationProvider, *, resilience: ResiliencePolicy | None = None
+    authentication_provider: AuthenticationProvider, *, resilience: ResiliencePolicy | None = None,
+    read_only: ReadOnlyGuard | None = None,
 ) -> HttpxRequestAdapter:
     """``HttpxRequestAdapter(authentication_provider)`` with kiota's default middleware under the send-safe rule;
-    with ``resilience`` (a syncing connector's), every attempt is paced by it."""
+    with ``resilience`` (a syncing connector's), every attempt is paced by it; with ``read_only``, every attempt
+    that is not a read is refused by the transports themselves (``ReadOnlyGuard.httpx_client``), below every
+    middleware: kiota hands each handler the transport, so no handler, redirect or added middleware sends around it."""
     middleware: list[BaseMiddleware] = [
         SendSafeRetryHandler() if isinstance(handler, RetryHandler) else handler
         for handler in KiotaClientFactory.get_default_middleware(None)
     ]
     if resilience is not None:
         middleware.append(ResilienceHandler(resilience))
-    client = KiotaClientFactory.create_with_custom_middleware([*middleware, SendReportHandler()], http1_client())
+    http = http1_client() if read_only is None else read_only.httpx_client(timeout=HTTP1_TIMEOUT, limits=HTTP1_LIMITS)
+    client = KiotaClientFactory.create_with_custom_middleware([*middleware, SendReportHandler()], http)
     return HttpxRequestAdapter(authentication_provider=authentication_provider, http_client=client)
 
 
 def credential_graph_adapter(
-    credential: AsyncTokenCredential, *, resilience: ResiliencePolicy | None = None
+    credential: AsyncTokenCredential, *, resilience: ResiliencePolicy | None = None,
+    read_only: ReadOnlyGuard | None = None,
 ) -> HttpxRequestAdapter:
     """What ``GraphServiceClient(credential, scopes=[".default"])`` builds, through ``send_safe_graph_adapter``: for
     a connector that holds an azure-identity credential, so its sync is paced and reports its throttles too."""
     provider = AzureIdentityAuthenticationProvider(credential, scopes=[GRAPH_DEFAULT_SCOPE])
-    return send_safe_graph_adapter(provider, resilience=resilience)
+    return send_safe_graph_adapter(provider, resilience=resilience, read_only=read_only)
 
 
 __all__ = [

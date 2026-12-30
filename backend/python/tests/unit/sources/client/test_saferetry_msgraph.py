@@ -18,6 +18,7 @@ from msgraph.generated.users.item.send_mail.send_mail_post_request_body import (
     SendMailPostRequestBody,
 )
 
+from app.sources.client.http.read_only import ReadOnlyGuard
 from app.sources.client.microsoft.microsoft import MSGraphClientWithDelegatedAuth
 from app.sources.client.microsoft.send_safe_middleware import (
     SendSafeRetryHandler,
@@ -88,9 +89,12 @@ def test_sr_3_only_a_refused_write_is_retried(method: str, status: int, retried:
     assert SendSafeRetryHandler().should_retry(request, RetryHandlerOption(), response) is retried
 
 
-def test_graph_calls_do_not_share_one_http2_connection() -> None:
+@pytest.mark.parametrize("read_only", [None, ReadOnlyGuard("SharePoint")], ids=["any", "read-only"])
+def test_graph_calls_do_not_share_one_http2_connection(read_only: ReadOnlyGuard | None) -> None:
     """Microsoft closes a shared connection after 20 to 30 s, and httpcore then drops every request open on it."""
-    client = send_safe_graph_adapter(AnonymousAuthenticationProvider())._http_client
+    client = send_safe_graph_adapter(AnonymousAuthenticationProvider(), read_only=read_only)._http_client
     transports = [client._transport, *(mount for mount in client._mounts.values() if mount)]
-    assert not any(kiota.transport._pool._http2 for kiota in transports)
+    pools = [getattr(kiota.transport, "_inner", kiota.transport)._pool for kiota in transports]
+    assert not any(pool._http2 for pool in pools)
+    assert all(pool._max_keepalive_connections == 100 for pool in pools)
     assert client.timeout == KiotaClientFactory.get_default_client().timeout

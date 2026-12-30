@@ -1,0 +1,35 @@
+name: native-launcher
+
+# The no-Docker launcher's own tests (deployment/native/launcher): a fake bundle, no build, so they run on every pull request
+# that touches the launcher. The bundle itself is built and started by native-bundle.yml (heavy, label-gated).
+on:
+  pull_request:
+    branches:
+      - 'main'
+    paths:
+      - 'deployment/native/launcher/**'
+      - '.github/workflows/native-launcher.yml'
+  push:
+    branches:
+      - 'main'
+    paths:
+      - 'deployment/native/launcher/**'
+
+permissions:
+  contents: read
+
+jobs:
+  launcher-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Launcher tests
+        working-directory: deployment/native/launcher
+        run: npm test

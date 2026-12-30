@@ -1,0 +1,140 @@
+"""SharePoint Online, read-only, against the fake Microsoft 365 stub: every client the connector builds refuses a
+write, and a write refused anywhere fails the operation that made it (a sync run, a reindex, a stream), even where
+the code caught it.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import functools
+from typing import TYPE_CHECKING
+
+import pytest
+from kiota_abstractions.method import Method
+from kiota_abstractions.request_information import RequestInformation
+from ms_graph_fakes import _StubAdapter
+from msgraph.generated.models.drive_item import DriveItem
+from test_sharepoint_online_sync_behaviour import (  # noqa: F401  (fixtures)
+    api,
+    connector,
+    serve_eng_and_ops,
+)
+
+from app.sources.client.http.read_only import SourceWriteRefused
+from tests.support.read_only_census import (
+    ClientCensus,
+    assert_every_client_refuses_writes,
+    read_body_offline,
+)
+
+if TYPE_CHECKING:
+    from app.connectors.sources.microsoft.sharepoint_online.connector import (
+        SharePointConnector,
+    )
+
+
+async def write(sp: SharePointConnector, plant: str) -> None:
+    """A write sent the way the connector could send one, caught by its caller."""
+    with contextlib.suppress(Exception):
+        if plant == "graph_delete":
+            await sp.client.drives.by_drive_id("d").items.by_drive_item_id("x").delete()
+        elif plant == "graph_patch_through_the_probe":
+            await sp._graph_probe(functools.partial(
+                sp.client.drives.by_drive_id("d").items.by_drive_item_id("x").patch, DriveItem()))
+        elif plant == "rest_post":
+            async with sp._read_only.httpx_client() as client:
+                await client.post("https://contoso.sharepoint.com/_api/web/lists", json={})
+        elif plant == "batch_with_write":
+            info = RequestInformation(Method.POST, "https://graph.microsoft.com/v1.0/$batch")
+            info.set_stream_content(b'{"requests":[{"id":"1","method":"DELETE","url":"/drives/d/items/x"}]}',
+                                    "application/json")
+            await sp.client.request_adapter.send_primitive_async(info, "bytes", {})
+
+
+PLANTS = ["graph_delete", "graph_patch_through_the_probe", "rest_post", "batch_with_write"]
+
+
+@pytest.fixture
+async def synced(connector, api, db) -> SharePointConnector:  # noqa: F811
+    serve_eng_and_ops(api)
+    await connector.run_sync()
+    return connector
+
+
+def plant_in_run(sp: SharePointConnector, monkeypatch: pytest.MonkeyPatch, plant: str) -> None:
+    original = sp._sync_site_content
+
+    async def planted(group: object) -> None:
+        await write(sp, plant)
+        await original(group)
+
+    monkeypatch.setattr(sp, "_sync_site_content", planted)
+
+
+class TestEveryClientRefusesWrites:
+    async def test_every_client_a_sync_a_reindex_a_stream_and_a_connection_test_build(
+        self, api, db, checkpoints, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    ) -> None:
+        from sharepoint_behaviour_fakes import ready_connector
+
+        census = ClientCensus().watch(monkeypatch)
+        serve_eng_and_ops(api)
+        built = await ready_connector(api, db, checkpoints)
+        await built.run_sync()
+        await built.reindex_records([db.records["i1"]])
+        await read_body_offline(await built.stream_record(db.records["i1"]), monkeypatch)
+        assert census.aiohttp_sessions, "the file's download session was built and seen"
+        await built.test_connection_and_access()
+
+        # The harness hands the Azure credential a requests session on this adapter: its sign-in, not SharePoint.
+        assert await assert_every_client_refuses_writes(census, monkeypatch, sign_in=lambda client: isinstance(
+            getattr(client, "adapters", {}).get("https://"), _StubAdapter)) >= 2
+
+
+class TestARefusedWriteFailsTheOperation:
+    @pytest.mark.parametrize("plant", PLANTS)
+    async def test_a_run_whose_code_caught_it_fails(
+        self, synced, api, monkeypatch: pytest.MonkeyPatch, plant: str  # noqa: F811
+    ) -> None:
+        before = len(api.requests)
+        plant_in_run(synced, monkeypatch, plant)
+
+        with pytest.raises(SourceWriteRefused):
+            await synced.run_sync()
+
+        assert all(r.method in ("GET", "HEAD") or r.url.path.endswith("/search/query")
+                   for r in api.requests[before:]), "the refused write never reached the source"
+
+    async def test_a_refusal_in_an_earlier_run_does_not_fail_the_next(
+        self, synced, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        with monkeypatch.context() as m:
+            plant_in_run(synced, m, "graph_delete")
+            with pytest.raises(SourceWriteRefused):
+                await synced.run_sync()
+
+        await synced.run_sync()
+
+    async def test_a_reindex_whose_code_caught_it_fails(self, synced, db, monkeypatch: pytest.MonkeyPatch) -> None:
+        original = synced._check_and_fetch_updated_record
+
+        async def planted(*args: object, **kwargs: object) -> object:
+            await write(synced, "graph_delete")
+            return await original(*args, **kwargs)
+
+        monkeypatch.setattr(synced, "_check_and_fetch_updated_record", planted)
+
+        with pytest.raises(SourceWriteRefused):
+            await synced.reindex_records([db.records["i1"]])
+
+    async def test_a_stream_whose_code_caught_it_fails(self, synced, db, monkeypatch: pytest.MonkeyPatch) -> None:
+        original = synced.get_signed_url
+
+        async def planted(record: object) -> object:
+            await write(synced, "rest_post")
+            return await original(record)
+
+        monkeypatch.setattr(synced, "get_signed_url", planted)
+
+        with pytest.raises(SourceWriteRefused):
+            await synced.stream_record(db.records["i1"])

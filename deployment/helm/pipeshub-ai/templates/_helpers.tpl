@@ -2848,6 +2848,10 @@ An extraEnv entry of the same name wins. */}}
               value: {{ .Values.config.logFormat | default "text" | quote }}
             - name: HIDE_SECRET_CONFIG
               value: {{ .Values.config.hideSecretConfig | quote }}
+{{- if ne (toString .Values.config.readOnlySources) "" }}
+            - name: READ_ONLY_SOURCES
+              value: {{ .Values.config.readOnlySources | quote }}
+{{- end }}
 {{- if ne (toString .Values.telemetry.collection.enabled) "" }}
             - name: TELEMETRY_COLLECTION_FLAG
               value: {{ .Values.telemetry.collection.enabled | quote }}
