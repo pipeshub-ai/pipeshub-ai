@@ -63,6 +63,28 @@ class Stage:
     image_check: bool = False
 
 
+#: How many machines the engine lanes run on, one stage each: as one stage they took over an hour of every release.
+ENGINE_PARTS = 4
+ENGINE_LANES = ("tests/unit/harness/engines", "tests/unit/harness_engines")
+ENGINE_SECONDS = Path("scripts/engine_lane_seconds.json")
+
+
+def engine_parts(repo: Path = REPO) -> list[list[str]]:
+    """The engine lanes' test files in ENGINE_PARTS even parts, longest file first to the part with the least so far. Read
+    from the folders, so a new file is always in exactly one part; until ENGINE_SECONDS holds it, it counts as an average
+    one. To refresh the seconds, add up the `slowest durations` each part prints, per file."""
+    root = repo / PYTHON_DIR
+    files = [p.relative_to(root).as_posix() for lane in ENGINE_LANES for p in (root / lane).rglob("test_*.py")]
+    files.append("tests/unit/harness/sandbox_broker/test_engine_tools_image_docker.py")
+    seconds = json.loads((repo / ENGINE_SECONDS).read_text(encoding="utf-8"))
+    average = sum(seconds.values()) / max(len(seconds), 1)
+    cost = {f: seconds.get(f, average) for f in files}
+    parts: list[list[str]] = [[] for _ in range(ENGINE_PARTS)]
+    for file in sorted(files, key=lambda f: (-cost[f], f)):
+        min(parts, key=lambda part: (sum(cost[f] for f in part), len(part))).append(file)
+    return [sorted(part) for part in parts]
+
+
 def _qa14_scans(repo: Path) -> list[str]:
     root = repo / PYTHON_DIR
     return sorted(p.relative_to(root).as_posix() for p in (root / "tests").rglob("test_qa14_*.py"))
@@ -145,26 +167,30 @@ def stages(repo: Path = REPO) -> list[Stage]:
             allow_skips=("is not built",),
             min_tests=20,
         ),
-        Stage(
-            "engines",
-            "each redistributable engine's real lane and tools-layer licence scan, on the images built for it",
-            pytest=(
-                "-n",
-                "2",
-                "-m",
-                "docker and not slow",
-                "tests/unit/harness/engines",
-                "tests/unit/harness_engines",
-                "tests/unit/harness/sandbox_broker/test_engine_tools_image_docker.py",
-                "--timeout=900",
-                *TIMEOUT,
-            ),
-            # The matrix lane's MCP runner image is built FROM the sandbox image.
-            env={**docker, "SANDBOX_TEST_IMAGE": SANDBOX_IMAGE},
-            docker=True,
-            allow_skips=None,
-            min_tests=20,
-            image_check=True,
+        *(
+            Stage(
+                f"engines-{part}",
+                "each redistributable engine's real lane and tools-layer licence scan, on the images built for it "
+                f"(part {part} of {ENGINE_PARTS})",
+                pytest=(
+                    "-n",
+                    "2",
+                    "-m",
+                    "docker and not slow",
+                    *files,
+                    "--timeout=900",
+                    "--durations=0",
+                    "--durations-min=1",
+                    *TIMEOUT,
+                ),
+                # The matrix lane's MCP runner image is built FROM the sandbox image.
+                env={**docker, "SANDBOX_TEST_IMAGE": SANDBOX_IMAGE},
+                docker=True,
+                allow_skips=None,
+                min_tests=20,
+                image_check=True,
+            )
+            for part, files in enumerate(engine_parts(repo), start=1)
         ),
     ]
 
