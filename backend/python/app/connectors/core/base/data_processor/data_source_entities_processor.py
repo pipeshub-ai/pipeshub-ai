@@ -48,6 +48,12 @@ from app.connectors.core.base.connector.source_user_listing import (
     SourceUserListing,
 )
 from app.connectors.core.base.content_cache.types import StoredRow
+from app.connectors.core.base.data_processor.commenters import (
+    COMMENTER_COUNT_FIELD,
+    COMMENTERS_BACKFILL_VERSION,
+    COMMENTERS_BACKFILLED_FIELD,
+    writes_commenters,
+)
 from app.connectors.core.base.data_processor.indexing_off_deindex import (
     DeindexScope,
     load_deindex_scope,
@@ -73,7 +79,10 @@ from app.connectors.core.base.data_processor.pr_links import Linked, write_modif
 from app.connectors.core.base.data_processor.record_organizations import (
     link_record_organization,
 )
-from app.connectors.core.base.data_processor.record_people import link_record_people
+from app.connectors.core.base.data_processor.record_people import (
+    commenters_only,
+    link_record_people,
+)
 from app.connectors.core.base.data_processor.source_accounts import (
     ACCOUNTS,
     AUTHENTICATOR,
@@ -160,6 +169,7 @@ from app.models.entities import (
     AppRole,
     AppUser,
     AppUserGroup,
+    Commenter,
     CommentRecord,
     FileRecord,
     LinkPublicStatus,
@@ -869,6 +879,17 @@ def _write_outcome(
     if restored or record.external_revision_id != existing_record.external_revision_id:
         return RecordOutcome.UPDATED
     return RecordOutcome.UNCHANGED
+
+
+def _lost_write_conflict(error: BaseException) -> bool:
+    """Whether a transaction lost an ArangoDB write conflict, so that a smaller one may get through: on a document it
+    wrote, or on its connector's structure counter, which is written last. Indexing notes its own work on that same
+    connector document, so a large batch that stays open for seconds can lose the counter on every attempt.
+
+    A counter lost to another store's conflict (a Neo4j deadlock) does not count: that batch is run again as it was."""
+    return is_write_conflict(error) or (
+        isinstance(error, ScopeGenerationConflict) and error.__cause__ is not None and is_write_conflict(error.__cause__)
+    )
 
 
 def _moves_that_can_commit_alone(moves: Sequence[tuple[str, Record, list[Permission]]]) -> int:
@@ -4007,6 +4028,49 @@ class DataSourceEntitiesProcessor:
             self._log_failure(f"Failed to update permissions for record {record.id}: {e}", e, exc_info=True)
             raise
 
+    async def link_record_commenters(self, record: Record, commenters: list[Commenter], *, unlinked: int = 0) -> None:
+        """Write ``record``'s commenters and ``commenterCount`` from comments read outside its sync (the indexing
+        stream, a commenter backfill). Its other person edges stay as the sync wrote them. Nothing is written for a
+        connector that is not a commenter writer. A failure is raised; the caller decides whether its work fails."""
+        if not writes_commenters(record.connector_name):
+            return
+        only = commenters_only(record, commenters, unlinked=unlinked)
+        # The edges and the count commit together even where transactions are off by default
+        # (NEO4J_EXPLICIT_TRANSACTIONS=false): new edges beside an old equal count would read as complete.
+        async with self._sync_transaction(explicit=True) as tx_store:
+            await link_record_people(only, tx_store, self.logger, lambda e: self._must_propagate(e, tx_store))
+
+    async def records_with_commenter_count(self, record_ids: list[str]) -> set[str]:
+        """Those of ``record_ids`` whose node stores a ``commenterCount``: their commenters were written, so a
+        commenter backfill owes them nothing. A failed read raises."""
+        if not record_ids:
+            return set()
+        docs = await self.data_store_provider.graph_provider.get_nodes_by_field_in(
+            CollectionNames.RECORDS.value, "_key", record_ids, return_fields=["_key", COMMENTER_COUNT_FIELD],
+            raise_on_error=True,
+        )
+        return {
+            str(doc.get("_key") or doc.get("id")) for doc in docs
+            if isinstance(doc.get(COMMENTER_COUNT_FIELD), int) and not isinstance(doc.get(COMMENTER_COUNT_FIELD), bool)
+        }
+
+    async def commenters_backfilled(self, connector_id: str) -> bool:
+        """Whether the connector's commenter backfill has passed every record it had stored. A failed read raises."""
+        app = await self.data_store_provider.graph_provider.get_document(
+            connector_id, CollectionNames.APPS.value, raise_on_error=True,
+        )
+        return (app or {}).get(COMMENTERS_BACKFILLED_FIELD) == COMMENTERS_BACKFILL_VERSION
+
+    async def mark_commenters_backfilled(self, connector_id: str) -> None:
+        """Stamp the connector node: every record it had stored has its commenters read, or was written by a sync that
+        reads them. A failed write raises."""
+        ensure_written(
+            await self.data_store_provider.graph_provider.update_node(
+                connector_id, CollectionNames.APPS.value, {COMMENTERS_BACKFILLED_FIELD: COMMENTERS_BACKFILL_VERSION},
+            ),
+            f"the commenter backfill stamp of connector {connector_id}",
+        )
+
     async def _relink_people_after_share_change(self, record: Record) -> None:
         """A share or unshare reaches a connector as a permission change only, so the people the record names are
         rewritten after its grants. In a transaction of their own, so a failure cannot roll the grant change back,
@@ -4988,7 +5052,7 @@ class DataSourceEntitiesProcessor:
                     retried = False
                     continue
                 except Exception as e:
-                    if is_write_conflict(e):
+                    if _lost_write_conflict(e):
                         if len(batch_slice) > 1:
                             size = await self._halve_after_conflict(len(batch_slice))
                             continue
@@ -5819,6 +5883,9 @@ class DataSourceEntitiesProcessor:
                             new_record, old_record, restored_from_trash=False, content_changed=True
                         )
 
+                # The connector's structure counter, which closing the transaction would write: losing it is a conflict of
+                # this slice too, and must be met while the slice can still be told apart from what follows it.
+                await tx_store.flush_scope_generation()
                 # Past the moves' own writes a failure may leave them stored (the link work runs after the commit), so
                 # from here a conflict runs the slice again whole, as retry_on_deadlock does.
                 moves_written = True
@@ -5931,7 +5998,7 @@ class DataSourceEntitiesProcessor:
             return True
 
         except Exception as e:
-            if divisible and not moves_written and is_write_conflict(e):
+            if divisible and not moves_written and _lost_write_conflict(e):
                 return False
             self._log_failure(f"on_records_moved failed: {e}", e, exc_info=True)
             raise
@@ -6988,6 +7055,19 @@ class DataSourceEntitiesProcessor:
             group = await tx_store.get_record_group_by_external_id(connector_id, external_group_id)
         if group is not None:
             self._note_full_sync_seen(connector_id, CollectionNames.RECORD_GROUPS.value, group.id)
+
+    async def principal_is_stored(self, entity: str, connector_id: str, external_id: str) -> bool:
+        """Whether this connector's ``user_group`` or ``role`` ``external_id`` has a node, with members or without: what a
+        grant to it needs. Read only, so unlike ``has_stored_permissions(keep=True)`` it never shields a principal the source
+        no longer lists from the unlink after a full sync. A read that fails raises."""
+        async with self.data_store_provider.transaction() as tx_store:
+            if entity == "user_group":
+                node = await tx_store.get_user_group_by_external_id(connector_id, external_id, raise_on_error=True)
+            elif entity == "role":
+                node = await tx_store.get_app_role_by_external_id(connector_id, external_id, raise_on_error=True)
+            else:
+                raise ValueError(f"Unknown entity {entity!r}")
+        return node is not None
 
     async def has_stored_permissions(
         self, entity: str, connector_id: str, external_id: str, *, keep: bool = False

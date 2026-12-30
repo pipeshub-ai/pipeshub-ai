@@ -28,6 +28,7 @@ from app.config.constants.service import TokenScopes
 from app.exceptions.indexing_exceptions import PasswordProtectedError
 from app.models.blocks import BlocksContainer
 from app.modules.parsers.pptx.pptx_parser import mark_slides_of_deck
+from app.modules.parsers.unread_pictures import unread_pictures_metadata
 from app.modules.pipeline.fingerprint import content_revision
 from app.services.base_client import (
     BaseServiceClient,
@@ -458,6 +459,7 @@ class ParsingClient(BaseServiceClient):
             caption_map = metadata.get("caption_map")
             if isinstance(caption_map, dict) and caption_map:
                 apply_caption_map(block_container, caption_map, logger)
+            metadata = {**unread_pictures_metadata(doc, block_container), **metadata}
         else:
             block_container = BlocksContainer(**(payload.block_container or {}))
 
