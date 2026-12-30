@@ -2941,7 +2941,8 @@ class ReposSync:
             weburl = weburl.replace("/-/blob/HEAD/", f"/-/blob/{commit_sha}/", 1)
         record = CodeFileRecord(
             language=detect_language(file_name),
-            file_role=file_role.value,
+            # Unread root rules would store a marked file as source and hide a later mark removal (CG40): keep the stored role.
+            file_role=file_role.value if self._rules_known else None,
             id=str(uuid.uuid4()),
             org_id=c.data_entities_processor.org_id,
             record_name=file_name,
@@ -2968,7 +2969,7 @@ class ReposSync:
             commit_sha=commit_sha,
         )
         # The save re-indexes a file whose generated outcome changed (CG40); under unread root rules the rule says nothing.
-        record._generated_ok = self._policy.generated_ok if self._rules_known else None
+        record._generated_ok = self._policy.generated_ok if self._rules_known else None  # pyright: ignore[reportPrivateUsage]
 
         if not code_files_enabled:
             record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value

@@ -4048,7 +4048,8 @@ class CodeFileRecord(Record):
             "fileHash": self.file_hash,
             "extension": self.extension,
             "language": self.language,
-            "fileRole": self.file_role,
+            # Left out when unknown: the stores merge a code-file write, so the stored role is kept.
+            **({"fileRole": self.file_role} if self.file_role is not None else {}),
             "commitSha": self.commit_sha,
             # The record's scope, so a path is looked up within a connector and a repo, not across the organisation.
             "connectorId": self.connector_id,
