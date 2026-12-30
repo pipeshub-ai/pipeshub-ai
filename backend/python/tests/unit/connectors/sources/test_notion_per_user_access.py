@@ -1107,6 +1107,14 @@ class TestWorkspaceGroup:
         assert order == [("deleted", ["r-private"])]
         logged_line(caplog.records, logging.WARNING, "stays closed", "unclear")  # the log names the page that blocks
 
+    @pytest.mark.parametrize("answer", [{"return_value": ("unknown", None)}, {"side_effect": ConnectionError("Notion is down")}])
+    async def test_notion_is_not_asked_for_every_page_while_it_is_down(self, answer: dict) -> None:
+        connector, _, order = self._back_in_workspace_mode([_record(f"p{n}") for n in range(500)], None)
+        connector._fetch_placeholder_object = AsyncMock(**answer)
+        with pytest.raises(_WorkspaceNotCleared, match="^500 pages"):
+            await connector._create_workspace_record_group()
+        assert connector._fetch_placeholder_object.await_count < 15 and order == []
+
     async def test_a_deleted_rows_table_is_saved_again(self) -> None:
         connector, _, _ = self._back_in_workspace_mode([_record("row", parent="db-1", parent_type=RecordType.DATASOURCE)], {})
         await connector._create_workspace_record_group()
