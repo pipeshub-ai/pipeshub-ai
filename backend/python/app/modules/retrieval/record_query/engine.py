@@ -28,6 +28,10 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import EntityRelations
+from app.connectors.core.base.data_processor.chat_authors import (
+    CHAT_AUTHORS_VERSION,
+    writes_chat_authors,
+)
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTERS_BACKFILL_VERSION,
     comment_record_types,
@@ -261,6 +265,7 @@ async def run_record_query(
     parents = ParentAdmission(graph_provider, context, window) if (pushed.get("facts") or {}).get("parents") else None
     carriers = await _role_carriers(graph_provider, context, query, connector_ids)
     commenters_note = await _commenters_not_all_read(graph_provider, context, query, connector_ids)
+    chat_authors_note = await _chat_authors_not_all_read(graph_provider, context, query, connector_ids)
     logger.debug("record query %s: scan start org=%s connectors=%d keys=%s", qid, context.org_id,
                  len(connector_ids), sorted(pushed))
     decided: dict[str, Row | None] = {}
@@ -369,7 +374,7 @@ async def run_record_query(
     admitted_rows, archived = split_archived(query, admitted_rows)
     result = _result(query, admitted_rows, approximate=stopped is not None and seen_any, app_names=context.app_names,
                      binding=attributes, group_key_cap=group_key_cap, stop=stop, resume=resume,
-                     not_exact=[*_qualifiers(query, walk), *commenters_note], stopped=stopped is not None)
+                     not_exact=[*_qualifiers(query, walk), *commenters_note, *chat_authors_note], stopped=stopped is not None)
     if query.limit and not result.page_stopped and (not timed or not result.next_cursor) and (
         found.capped or (walk is not None and walk.approximate) or (not timed and (stopped_early or undecided))
     ):
@@ -667,6 +672,37 @@ async def _commenters_not_all_read(
         return [policy.COMMENTERS_NOT_ALL_READ]
     if any(stamps.get(app) != COMMENTERS_BACKFILL_VERSION for app in writers):
         return [policy.COMMENTERS_NOT_ALL_READ]
+    return []
+
+
+def _asks_authors(query: RecordQuery) -> bool:
+    """Whether ``query`` asks about the author role: a person or nobody in it, or a grouping by it."""
+    authored = EntityRelations.AUTHORED_BY.value
+    by = query.group_by
+    if by is not None and by.person_role is not None and authored in role_edges(by.person_role):
+        return True
+    return any(isinstance(c, PersonCondition) and c.person.role is not None and authored in role_edges(c.person.role)
+               for c in walk_conditions(query.where))
+
+
+async def _chat_authors_not_all_read(
+    graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery, connector_ids: list[str],
+) -> list[str]:
+    """The one fixed line that withholds "exact" from an author question over a chat connector whose older records are not
+    all linked to their authors yet (``chat_authors``): until its backfill stamps it, a total over it is a lower bound
+    and "none" is not known. A failed read of the stamps reads as not stamped."""
+    if not _asks_authors(query):
+        return []
+    writers = [app for app in connector_ids if writes_chat_authors(context.app_types.get(app))]
+    if not writers:
+        return []
+    try:
+        stamps = await graph_provider.get_chat_author_stamps(context.org_id, writers)
+    except Exception as exc:  # the answer then says it may miss authors
+        log_failure(logger, "record_query.chat_author_stamps_not_read", exc, level=logging.INFO, include_error_text=False)
+        return [policy.CHAT_AUTHORS_NOT_ALL_READ]
+    if any(stamps.get(app) != CHAT_AUTHORS_VERSION for app in writers):
+        return [policy.CHAT_AUTHORS_NOT_ALL_READ]
     return []
 
 

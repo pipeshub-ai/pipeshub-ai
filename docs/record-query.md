@@ -222,7 +222,13 @@ Slack run of messages) names every writer in it as author, so author holds one p
 everywhere but there (`record_people.holds_one_person`). Only writers that resolve to a person get an
 edge (an app or a stranger from another workspace does not), so on a chat record no author edge is
 unknown, never "no author" (`record_fields.writers_may_lack_edges`). A total counts records, and a
-group by author counts a record under each of its writers. No role means any of them. A
+group by author counts a record under each of its writers.
+Chat records stored before their connector named every writer as author hold
+their writers only as involved. `backfill_chat_authors` copies those members to
+author, page by page and with no call to the source, on every chat record that has
+no author edge yet, and stamps the connector (`chatAuthorsVersion`) with its last
+page. The Slack connectors start it beside each sync. Until the stamp is there, an
+author question over the connector says "at least" (`policy.CHAT_AUTHORS_NOT_ALL_READ`). No role means any of them. A
 question that means either of two roles ("who wrote it": creator or author)
 says so with `any_of`. `find_records_by_person` takes the same roles, in the
 same order. `MENTIONED_IN` and
