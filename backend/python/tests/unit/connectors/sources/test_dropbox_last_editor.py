@@ -18,7 +18,7 @@ from app.sources.client.dropbox.dropbox_ import DropboxResponse
 
 LOGGER = logging.getLogger("dropbox-last-editor")
 ANN = "dbid:AAH4f99T0taONIb-OurWxbNQ6ywGRopQngc"  # an account id of the documented length (40)
-OUTSIDER = "dbid:AAB00000000000000000000000000000000000"
+OUTSIDER = "dbid:AAB00000000000000000000000000000000"
 LAST = EntityRelations.LAST_MODIFIED_BY.value
 WHEN = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
