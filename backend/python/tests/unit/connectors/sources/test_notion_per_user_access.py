@@ -40,7 +40,11 @@ from app.connectors.core.sync.run_context import (
     unread_parts,
 )
 from app.connectors.sources.notion.block_parser import NotionBlockParser
-from app.connectors.sources.notion.connector import _READ_REFUSALS, NotionConnector
+from app.connectors.sources.notion.connector import (
+    _READ_REFUSALS,
+    NotionConnector,
+    _WorkspaceNotCleared,
+)
 from app.connectors.sources.notion.per_user import (
     NotionAccessError,
     NotionIdentity,
@@ -59,7 +63,11 @@ from app.services.graph_db.conditions import holds
 from app.services.graph_db.interface.graph_db_provider import REVISION_BOUND_FIELDS
 from app.utils.encryption.encryption_service import SecretUnavailable
 from tests.support.config_double import bridge_cas
-from tests.support.log_capture import assert_not_logged, assert_not_logged_mock
+from tests.support.log_capture import (
+    assert_not_logged,
+    assert_not_logged_mock,
+    logged_line,
+)
 
 _MOD = "app.connectors.sources.notion.connector"
 
@@ -95,7 +103,7 @@ def _record(external_id: str, record_id: str | None = None, record_type=RecordTy
         id=record_id or f"r-{external_id}", external_record_id=external_id, record_type=record_type,
         is_placeholder=kw.get("is_placeholder", False), inherit_permissions=True,
         external_revision_id=kw.get("revision", "2026-01-01T10:00:00.000Z"),
-        parent_external_record_id=kw.get("parent"), record_group_id=kw.get("group"),
+        parent_external_record_id=kw.get("parent"), parent_record_type=kw.get("parent_type"), record_group_id=kw.get("group"),
         indexing_status=kw.get("status", "COMPLETED"), reason=kw.get("reason"),
     )
 
@@ -1011,20 +1019,8 @@ class TestWorkspaceGroup:
         assert all(rows.args[0][0][0].permission_model != PermissionModel.RECORD_LEVEL
                    for rows in dep.on_new_record_groups.await_args_list)
 
-    async def test_back_in_workspace_mode_the_workspace_is_everyones_again(self) -> None:
-        connector = _connector()
-        existing = self._group(PermissionModel.RECORD_LEVEL)
-        tx = MagicMock()
-        tx.get_record_group_by_external_id = AsyncMock(return_value=existing)
-        tx.__aenter__ = AsyncMock(return_value=tx)
-        tx.__aexit__ = AsyncMock(return_value=None)
-        connector.data_store_provider.transaction.return_value = tx
-        connector.data_entities_processor.on_new_record_groups = AsyncMock()
-        await connector._create_workspace_record_group()
-        group, _ = connector.data_entities_processor.on_new_record_groups.await_args.args[0][0]
-        assert group.permission_model == PermissionModel.RECORD_GROUP_LEVEL and group.inherit_permissions is True
-
-    async def test_back_in_workspace_mode_every_page_inherits_again_before_the_marker_moves(self) -> None:
+    def _back_in_workspace_mode(self, stored: list, listed: dict[str, dict] | None) -> tuple[MagicMock, MagicMock, list]:
+        """A connector back from per-user mode whose own sign-in is shown ``listed`` (None: the list was cut short)."""
         connector = _connector()
         existing = self._group(PermissionModel.RECORD_LEVEL)
         existing.id = "g-1"
@@ -1033,16 +1029,88 @@ class TestWorkspaceGroup:
         tx.__aenter__ = AsyncMock(return_value=tx)
         tx.__aexit__ = AsyncMock(return_value=None)
         connector.data_store_provider.transaction.return_value = tx
-        dep = connector.data_entities_processor
-        top, child = _record("p1"), _record("p2", parent="p1")
-        dep.get_records_by_record_type.side_effect = lambda _c, rt: [top, child] if rt == RecordType.WEBPAGE else []
-        dep.get_record_by_external_id = AsyncMock(side_effect=lambda _c, ext: {"p1": top}.get(ext))
-        order = []
+        connector._list_visible_objects = AsyncMock(side_effect=lambda kind: listed if kind == "page" or listed is None else {})
+        connector._fetch_placeholder_object = AsyncMock(return_value=("gone", None))
+        dep, order, stored = connector.data_entities_processor, [], list(stored)
+
+        async def delete(records: list) -> bool:
+            order.append(("deleted", [r.id for r in records]))
+            stored[:] = [r for r in stored if r not in records]
+            return True
+
+        connector._delete_records = AsyncMock(side_effect=delete)
+        dep.get_records_by_record_type.side_effect = lambda _c, rt: list(stored) if rt == RecordType.WEBPAGE else []
+        dep.get_record_by_external_id = AsyncMock(side_effect=lambda _c, ext: next((r for r in stored if r.external_record_id == ext), None))
         dep.resume_inheriting_permissions = AsyncMock(side_effect=lambda rid, _c, **kw: order.append((rid, kw)))
-        dep.on_new_record_groups = AsyncMock(side_effect=lambda rows: order.append("marker"))
+        dep.on_new_record_groups = AsyncMock(side_effect=lambda rows: order.append(rows[0][0]))
+        return connector, dep, order
+
+    async def test_back_in_workspace_mode_every_page_inherits_again_before_the_marker_moves(self) -> None:
+        connector, _, order = self._back_in_workspace_mode([_record("p1"), _record("p2", parent="p1")], {"p1": {}, "p2": {}})
         await connector._create_workspace_record_group()
-        assert order == [("r-p1", {"parent_record_id": None, "record_group_id": "g-1"}),
-                         ("r-p2", {"parent_record_id": "r-p1", "record_group_id": "g-1"}), "marker"]
+        *opened, group = order
+        assert opened == [("r-p1", {"parent_record_id": None, "record_group_id": "g-1"}),
+                          ("r-p2", {"parent_record_id": "r-p1", "record_group_id": "g-1"})]
+        assert group.permission_model == PermissionModel.RECORD_GROUP_LEVEL and group.inherit_permissions is True
+
+    @pytest.mark.parametrize("listed", [{"shared": {}}, {"shared": {}, "private": {"in_trash": True}}])
+    async def test_what_only_a_persons_account_could_open_is_gone_before_the_workspace_opens(self, listed: dict) -> None:
+        connector, _, order = self._back_in_workspace_mode([_record("private"), _record("shared", parent="private")], listed)
+        await connector._create_workspace_record_group()
+        assert order[:2] == [("deleted", ["r-private"]), ("r-shared", {"parent_record_id": None, "record_group_id": "g-1"})]
+        assert order[2].permission_model == PermissionModel.RECORD_GROUP_LEVEL
+
+    async def test_a_page_search_does_not_list_yet_is_kept_when_notion_shows_it(self) -> None:
+        connector, _, order = self._back_in_workspace_mode([_record("p1")], {})
+        connector._fetch_placeholder_object = AsyncMock(return_value=("in_scope", {}))
+        await connector._create_workspace_record_group()
+        assert [entry[0] for entry in order[:-1]] == ["r-p1"]
+
+    async def test_a_cut_list_vouches_for_nothing_so_each_page_is_asked_for_by_its_id(self) -> None:
+        connector, _, order = self._back_in_workspace_mode([_record("private"), _record("shared")], None)
+        connector._fetch_placeholder_object = AsyncMock(
+            side_effect=lambda r: ("gone", None) if r.external_record_id == "private" else ("in_scope", {}))
+        await connector._create_workspace_record_group()
+        assert order[0] == ("deleted", ["r-private"])
+        assert order[1][0] == "r-shared" and order[2].permission_model == PermissionModel.RECORD_GROUP_LEVEL
+
+    @pytest.mark.parametrize("trouble", ["unclear answer", "no answer", "failed delete"])
+    async def test_the_workspace_stays_closed_while_a_private_page_may_still_be_stored(self, trouble: str) -> None:
+        connector, dep, order = self._back_in_workspace_mode([_record("private")], {})
+        if trouble == "unclear answer":
+            connector._fetch_placeholder_object = AsyncMock(return_value=("unknown", None))
+        elif trouble == "no answer":
+            connector._fetch_placeholder_object = AsyncMock(side_effect=ConnectionError("Notion is down"))
+        elif trouble == "failed delete":
+            connector._delete_records = AsyncMock(return_value=False)
+        connector._load_access_mode = AsyncMock(return_value=False)
+        connector._get_fresh_datasource = AsyncMock()
+        connector._assert_required_capabilities = AsyncMock()
+        connector._ensure_workspace_from_bot = AsyncMock()
+        connector._sync_users = AsyncMock()  # opens the workspace group
+        connector._sync_objects_by_type = AsyncMock()  # saves pages that inherit from it
+        await connector._run_sync_once()
+        assert order == []  # nothing deleted on an unclear answer, nothing opened, and the marker stays: the next sync tries again
+        dep.on_new_record_groups.assert_not_awaited()
+        connector._sync_users.assert_not_awaited()
+        connector._sync_objects_by_type.assert_not_awaited()
+        assert "cannot see its pages" in connector.last_sync_summary["skipped"]
+        assert not connector.full_sync_coverage().complete  # and nothing is unlinked for not being seen
+
+    async def test_the_pages_notion_did_answer_for_go_while_one_keeps_the_workspace_closed(self, caplog) -> None:
+        connector, dep, order = self._back_in_workspace_mode([_record("private"), _record("unclear")], {})
+        connector._fetch_placeholder_object = AsyncMock(
+            side_effect=lambda r: ("gone" if r.external_record_id == "private" else "unknown", None))
+        connector.logger = logging.getLogger("notion-workspace-closed")
+        with caplog.at_level(logging.WARNING, logger=connector.logger.name), pytest.raises(_WorkspaceNotCleared, match="^1 pages"):
+            await connector._create_workspace_record_group()
+        assert order == [("deleted", ["r-private"])]
+        logged_line(caplog.records, logging.WARNING, "stays closed", "unclear")  # the log names the page that blocks
+
+    async def test_a_deleted_rows_table_is_saved_again(self) -> None:
+        connector, _, _ = self._back_in_workspace_mode([_record("row", parent="db-1", parent_type=RecordType.DATASOURCE)], {})
+        await connector._create_workspace_record_group()
+        assert connector._touched_data_sources == {"db-1"}
 
 
 # ---------------------------------------------------------------- content that differs per viewer
