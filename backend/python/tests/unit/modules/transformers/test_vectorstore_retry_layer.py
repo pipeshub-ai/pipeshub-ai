@@ -11,6 +11,7 @@ import openai
 import pytest
 
 from app.exceptions.indexing_exceptions import EmbeddingError
+from app.services.llm_gateway import throttle_pause
 from app.services.llm_gateway.embedding_gateway import (
     EmbeddingGateway,
     EmbeddingRateLimited,
@@ -36,9 +37,15 @@ def _store(*outcomes: object) -> Any:  # noqa: ANN401 - a VectorStore with its e
     return vs
 
 
+def _time_passes(seconds: float) -> None:
+    for pause in throttle_pause._pauses.values():
+        pause._until -= seconds
+        pause._next -= seconds
+
+
 async def _run(vs: Any, gateway: EmbeddingGateway) -> tuple[Any, Any]:  # noqa: ANN401
     with patch("app.modules.transformers.vectorstore.get_embedding_gateway", return_value=gateway), \
-            patch("app.modules.transformers.vectorstore.asyncio.sleep", AsyncMock()) as sleep:
+            patch("app.modules.transformers.vectorstore.asyncio.sleep", AsyncMock(side_effect=_time_passes)) as sleep:
         try:
             return await vs._embed_documents_with_retry(["hello"], "rec-1"), sleep
         except Exception as exc:
@@ -64,7 +71,8 @@ async def test_a_retry_after_that_fits_is_the_wait() -> None:
     vs = _store(_error(429, retry_after="9"), [[0.5]])
     result, sleep = await _run(vs, EmbeddingGateway(retry_budget=RetryBudget()))
     assert result == [[0.5]]
-    assert sleep.await_args_list[0].args[0] == 9.0
+    [wait] = [c.args[0] for c in sleep.await_args_list if c.args[0]]
+    assert wait == pytest.approx(9.0, abs=0.1)
 
 
 async def test_a_success_pays_a_retry_token_back() -> None:
@@ -89,8 +97,8 @@ async def test_the_wait_never_overruns_the_sleep_allowance() -> None:
     """After a 59 s Retry-After only 1 s of the 60 s allowance is left: the next wait is at most that, not a 4 s floor."""
     vs = _store(_error(429, retry_after="59"), _error(503), [[0.1]])
     _result, sleep = await _run(vs, EmbeddingGateway(retry_budget=RetryBudget()))
-    waits = [c.args[0] for c in sleep.await_args_list]
-    assert waits[0] == 59.0 and sum(waits) <= 60.0
+    waits = [c.args[0] for c in sleep.await_args_list if c.args[0]]
+    assert 58.9 < waits[0] and sum(waits) <= 60.001
 
 
 async def test_a_remote_500_is_retried_by_the_gateways_decision() -> None:

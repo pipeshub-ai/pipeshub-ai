@@ -139,12 +139,14 @@ from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.llm_gateway import wire
 from app.services.llm_gateway.embedding_gateway import (
     EmbeddingGateway,
+    EmbeddingRateLimited,
     charge_failed_attempt,
     get_embedding_gateway,
     retry_after_of,
 )
 from app.services.llm_gateway.limiter import Reservation, ReservationHold
 from app.services.llm_gateway.rate_bucket import RepackNeeded
+from app.services.llm_gateway.throttle_pause import pause_of
 from app.services.messaging.backpressure import get_default_backpressure_coordinator
 from app.services.messaging.config import Topic, messaging_env
 from app.services.messaging.consumer_concurrency import RecordLeaseHeld
@@ -3833,9 +3835,12 @@ class VectorStore(Transformer):
             embedder = self.dense_embeddings
         if service_name is None:
             service_name = self.embedding_provider or EmbeddingProvider.DEFAULT.value
+        # No limit is configured for the key, so nothing paces it but its own refusals: every indexing call shares them.
+        pause = pause_of(embedder) if admitted is None and gateway is not None else None
         progress = current_progress()
         if progress is not None:
             progress.call_start()
+        sent_at = time.monotonic()
         # What the attempt puts on the wire is counted: a failed request is a send of the stage job it runs in.
         attempt_wire, attempt_token = wire.open_scope() if gateway is not None else (None, None)
         try:
@@ -3873,6 +3878,8 @@ class VectorStore(Transformer):
                     )
                 if gateway is not None:
                     gateway.note_success()
+                if pause is not None:
+                    pause.served(sent_at=sent_at)
                 return vectors
         except asyncio.CancelledError:
             # The stage's deadline: what the attempt sent counts before the cancellation goes on, so the run that commits
@@ -3893,6 +3900,8 @@ class VectorStore(Transformer):
                     service_name=service_name,
                     coordinator=get_default_backpressure_coordinator(),
                 )
+                if pause is not None and gateway is not None and (throttle := _throttle_in_chain(gateway, e)) is not None:
+                    pause.note(retry_after_of(throttle), sent_at=sent_at)
             elif gateway is not None:
                 throttle = _throttle_in_chain(gateway, e)
                 if throttle is not None:
@@ -3905,6 +3914,8 @@ class VectorStore(Transformer):
                     service_name=service_name,
                     coordinator=get_default_backpressure_coordinator(),
                 )
+                if pause is not None and gateway is not None and gateway.retry_kind(e) is RetryKind.THROTTLE:
+                    pause.note(retry_after_of(e), sent_at=sent_at)
             elif gateway is not None and gateway.retry_kind(e) is RetryKind.THROTTLE:
                 # The shared bucket owns throttling: the whole fleet pauses, not just this consumer.
                 await admitted.throttle(retry_after_of(e))
@@ -3951,6 +3962,8 @@ class VectorStore(Transformer):
                     admitted = await embed_admission.begin_attempt(
                         limiter, [text], dims=batch.dimension, extra_bytes=0, slept_s=0.0, progress=current_progress(), bytes_held=True,
                     )
+                if admitted is None and gateway is not None:
+                    await pause_of(batch.embedder).wait_turn(progress=current_progress())
                 got = await self._embed_once(
                     [text], attempt_timeout=batch.attempt_timeout, gate=gate, gateway=gateway,
                     witness_out=single_witness, embedder=batch.embedder, service_name=batch.service_name, admitted=admitted,
@@ -3962,6 +3975,8 @@ class VectorStore(Transformer):
                 if wire.refused_by_allowance(e):
                     raise  # the job's send allowance is spent: not this text's failure
                 if gateway is not None:
+                    if isinstance(e, EmbeddingRateLimited):
+                        raise  # the key is paused for longer than a call may wait
                     limited = gateway.hand_back_throttle(e)
                     if limited is not None:
                         # The provider's message can echo the chunk: logs keep the class, not the text.
@@ -4025,6 +4040,9 @@ class VectorStore(Transformer):
                 )
                 if admitted is not None:  # the provider's pause this admission waited out is spent from the call's allowance
                     slept_s += admitted.paused_s
+            pause = pause_of(embedder) if admitted is None and gateway is not None else None
+            if pause is not None:
+                slept_s += await pause.wait_turn(slept_s=slept_s, progress=progress)
             attempt_ok = False
             try:
                 vectors = await self._embed_once(
@@ -4058,7 +4076,7 @@ class VectorStore(Transformer):
             decision = gateway.decide(attempt - 1, last_error, slept_s=slept_s) if gateway is not None and last_error is not None else None
             if decision is not None and gateway is not None and last_error is not None and not decision.retry:
                 # The provider's wait goes to the caller even when this was the last attempt (the record is handed back).
-                limited = gateway.rate_limited(last_error, decision)
+                limited = gateway.rate_limited(last_error, decision, pause_s=pause.remaining() if pause is not None else 0.0)
                 if limited is not None:
                     raise limited from last_error
             if attempt >= _EMBEDDING_BATCH_MAX_ATTEMPTS:
@@ -4075,6 +4093,8 @@ class VectorStore(Transformer):
                 # behind other batches is not. When the pause could not be written the local delay stays, so the retry cannot
                 # reach the provider early.
                 delay = 0.0
+            if pause is not None and pause.remaining() > 0:
+                delay = 0.0  # the next attempt's turn waits the pause out, and charges it to the call
             if decision is not None:
                 slept_s += delay
             # The innermost cause, not the text: the OpenAI SDK reports every transport failure as
