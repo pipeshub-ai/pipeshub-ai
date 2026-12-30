@@ -368,6 +368,9 @@ class _ItemNotes:
     holders_asked: dict[str, object | None] = field(default_factory=dict)
     # The groups of restricted drives already noted by `_add_group_mark`, which need no second write.
     groups_marked: set[tuple[str, str, str | None]] = field(default_factory=set)
+    # The saved sync filters a re-index judges its records by: the connector's own may be stale, or empty when it has
+    # not synced. None in a sync, which uses the connector's own.
+    filters: FilterCollection | None = None
 
 
 # The notes of the re-index this runs in; a sync's are on the connector (`_notes`).
@@ -3143,13 +3146,18 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         """Parse datetime object or string to epoch timestamp in milliseconds."""
         return parse_drive_datetime(dt_obj)
 
-    def _pass_date_filters(self, metadata: dict, filters: FilterCollection | None = None) -> bool:
-        """Checks if the Google Drive file passes the configured date filters (this instance's own unless given)."""
-        return passes_date_filters(metadata, self.sync_filters if filters is None else filters)
+    def _filters_to_judge_by(self) -> FilterCollection:
+        """The saved filters in a re-index, once it has read them; else the ones this connector syncs by."""
+        saved = self._notes.filters
+        return self.sync_filters if saved is None else saved
 
-    def _pass_extension_filter(self, metadata: dict, filters: FilterCollection | None = None) -> bool:
-        """Checks if the Google Drive file passes the configured extension filter (this instance's own unless given)."""
-        return passes_extension_filter(metadata, self.sync_filters if filters is None else filters)
+    def _pass_date_filters(self, metadata: dict) -> bool:
+        """Checks if the Google Drive file passes the configured date filters."""
+        return passes_date_filters(metadata, self._filters_to_judge_by())
+
+    def _pass_extension_filter(self, metadata: dict) -> bool:
+        """Checks if the Google Drive file passes the configured extension filter."""
+        return passes_extension_filter(metadata, self._filters_to_judge_by())
 
     async def _apply_folder_scope_to_change(
         self,
@@ -4730,11 +4738,11 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             self._parent_grant_cache[key] = None if walk.incomplete else (grants or None)
         return self._parent_grant_cache[key]
 
-    async def _filtered_out_update(self, file_id: str, *, known_stored: bool) -> RecordUpdate | None:
+    async def _filtered_out_update(self, file_id: str) -> RecordUpdate | None:
         """What an item the date or extension filter leaves out means for its record: one stored from when the filters
         let it in (a rename, say) leaves like a deleted one, as its access is no longer kept up to date. None when
         nothing is stored, or it is already in the trash."""
-        if not known_stored:
+        if _reindex_notes.get() is None:  # a re-index holds the record already
             # A failed read must raise: None would read as "nothing stored", and the feed moves past the item.
             existing = await self.data_entities_processor.get_record_by_external_id(
                 connector_id=self.connector_id, external_record_id=file_id, raise_on_error=True
@@ -4765,8 +4773,6 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         bypass_folder_filter: bool = False,
         force_shared_with_me: bool = False,
         raise_on_failure: bool = False,
-        sync_filters: FilterCollection | None = None,
-        known_stored: bool = False,
     ) -> Optional[RecordUpdate]:
         """
         Process a single Google Drive file and detect changes.
@@ -4788,8 +4794,6 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 `shared` flag. Drive leaves `shared` unpopulated on shared drive items,
                 so the shared-with-me paths would otherwise misclassify every item they
                 fetch.
-            sync_filters: The date and extension filters to judge the item by; this instance's own unless given.
-            known_stored: The caller holds the item's record, so one the filters leave out is not looked up first.
 
         Returns:
             RecordUpdate object or None if entry should be skipped. A stored item the date or extension filter
@@ -4807,14 +4811,14 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 return None  # Skip this item
 
             # Apply Date Filters
-            if not self._pass_date_filters(metadata, sync_filters):
+            if not self._pass_date_filters(metadata):
                 self.logger.debug(f"Skipping item {metadata.get('name', 'unknown')} (ID: {file_id}) due to date filters.")
-                return await self._filtered_out_update(file_id, known_stored=known_stored)
+                return await self._filtered_out_update(file_id)
 
             # Apply Extension Filters
-            if not self._pass_extension_filter(metadata, sync_filters):
+            if not self._pass_extension_filter(metadata):
                 self.logger.debug(f"Skipping item {metadata.get('name', 'unknown')} (ID: {file_id}) due to extension filters.")
-                return await self._filtered_out_update(file_id, known_stored=known_stored)
+                return await self._filtered_out_update(file_id)
 
             org_id = self.data_entities_processor.org_id
 
@@ -4838,7 +4842,6 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     # The list passed the filter; one stored without a folder now would not.
                     bypass_folder_filter=bypass_folder_filter or bool(now.get(NOT_SHOWN)),
                     force_shared_with_me=force_shared_with_me, raise_on_failure=raise_on_failure,
-                    sync_filters=sync_filters, known_stored=known_stored,
                 )
             if in_connector_trash(existing_record) and metadata.get("driveId") in self._stale_drives:
                 # It inherits the drive, whose stored members may be out by now.
@@ -8086,20 +8089,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 updated_records = []
                 non_updated_records = []
                 unreadable: list[Record] = []
-                saved: FilterCollection | None = None
-
-                async def saved_filters() -> FilterCollection:
-                    # This instance's own may be stale, or empty when it has not synced.
-                    nonlocal saved
-                    if saved is None:
-                        saved, _ = await read_saved_filters(self.config_service, self.connector_id, self.logger)
-                    return saved
-
                 for record in records:
                     try:
-                        updated_record_data = await self._check_and_fetch_updated_record(
-                            org_id, record, saved_filters=saved_filters
-                        )
+                        updated_record_data = await self._check_and_fetch_updated_record(org_id, record)
                         if updated_record_data is NOT_REINDEXED:
                             withhold_from_reindex(record.id)
                             continue
@@ -8156,12 +8148,11 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             removals_refused_after_a_sync.reset(refused)
 
     async def _check_and_fetch_updated_record(
-        self, org_id: str, record: Record, *,
-        saved_filters: Callable[[], Awaitable[FilterCollection]] | None = None,
+        self, org_id: str, record: Record
     ) -> Optional[Tuple[Record, List[Permission]]] | tuple[str]:
         """Fetch record from Google Drive and return data for reindexing if changed; NOT_REINDEXED for one the date or
-        extension filter leaves out, which is removed instead. ``saved_filters`` reads the filters to judge it by, else
-        this instance's own; when they cannot be read the reindex stops."""
+        extension filter leaves out, which is removed instead. A re-index judges by the saved filters, and stops when they
+        cannot be read."""
         try:
             file_id = record.external_record_id
             record_group_id = record.external_record_group_id
@@ -8243,6 +8234,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             in_shared_drive = 'driveId' in file_metadata
             is_shared_with_me = in_shared_drive and record_group_id is None
 
+            if (notes := _reindex_notes.get()) is not None and notes.filters is None:
+                notes.filters, _ = await read_saved_filters(self.config_service, self.connector_id, self.logger)
+
             # Use existing logic to detect changes and transform to FileRecord
             record_update = await self._process_drive_item(
                 file_metadata,
@@ -8254,8 +8248,6 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 force_shared_with_me=is_shared_with_me,
                 # An unreadable item is not an unchanged one: it is not re-queued with the grants stored.
                 raise_on_failure=True,
-                sync_filters=await saved_filters() if saved_filters is not None else None,
-                known_stored=True,
             )
 
             if not record_update:
