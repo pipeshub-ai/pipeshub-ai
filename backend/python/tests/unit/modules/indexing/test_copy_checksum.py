@@ -163,7 +163,7 @@ STORES = {"write_blob", "rewrite_semantic_metadata", "save_reconciliation_metada
 STORED_BY = {
     "app/modules/transformers/sink_orchestrator.py:index": "write_blob: holding_for_write",
     "app/modules/transformers/sink_orchestrator.py:_save_reconciliation_metadata": "the block list of the content index has written",
-    "app/modules/transformers/pipeline.py:apply": "an empty block list",
+    "app/modules/transformers/sink_orchestrator.py:clear_vectors_and_metadata": "an empty block list, under holding_for_write",
     "app/events/emptied_record.py:drop_previous_vectors_of_emptied_record": "an empty block list, when nobody else holds the id",
     "app/modules/pipeline/stages/record_io.py:_write_section": "the semantic metadata of the stored content, under the lease of its revision",
     "app/modules/indexing/record_label_repair.py:_write_under_lease": "the labels of the stored content, under the record's lease",

@@ -28,11 +28,12 @@ from app.modules.agents.privacy.ledger import note_shown
 from app.modules.code_graph.synced_commit import LAST_SYNCED_COMMIT
 from app.modules.parsers.code_parser.lang_config import LANGUAGES
 from app.utils.error_class import log_failure
+from app.utils.user_errors import GENERATED_SYMBOLS_ONLY
 
 from .results import saw_commit
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable
+    from collections.abc import Awaitable, Callable, Iterable, Iterator
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
@@ -41,6 +42,7 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "CODE_RELATIONS",
     "CROSS_FILE_RELATIONS",
+    "GENERATED_ROLE",
     "STRUCTURAL_RELATIONS",
     "TEST_ROLE",
     "AmbiguousRepoError",
@@ -52,9 +54,12 @@ __all__ = [
     "nodes_in_org",
     "repo_names",
     "resolve_symbol",
+    "symbols_only_in_scope",
 ]
 
 TEST_ROLE = "test"
+# Machine-written code (gRPC stubs, files a generator marks DO NOT EDIT), indexed symbols-only: ranked last, marked in output.
+GENERATED_ROLE = "generated"
 
 # Written at parse time, both endpoints inside one file. METHOD/CONTAINS are
 # how a method names its class and a class names its members — without them a
@@ -204,6 +209,12 @@ class SymbolRef(dict):
             ref["start_line"] = block.get("startLine")
         if block.get("endLine") is not None:
             ref["end_line"] = block.get("endLine")
+        if block.get("generated"):
+            ref["generated"] = True
+            if block.get("generatedFrom"):
+                ref["generated_from"] = block["generatedFrom"]
+                if block.get("generatedFromInferred"):
+                    ref["generated_from_inferred"] = True
         return ref
 
 
@@ -906,7 +917,8 @@ def _unwrap(row: dict) -> dict:
 async def get_record_roles(
     graph_provider: IGraphDBProvider, org_id: str, record_ids: set[str] | list[str]
 ) -> dict[str, str]:
-    """``fileRole`` per record, read from ``codeFiles``.
+    """``fileRole`` per record, read from ``codeFiles``; ``generated`` also for a file the indexer read symbols-only
+    because its generator marked it (``records.reason``: the connector writes the role from the path on every walk).
 
     A failed lookup raises: ``{}`` would let every test file through
     ``include_tests=False``.
@@ -921,17 +933,24 @@ async def get_record_roles(
         return_fields=["_key", "orgId", "fileRole"],
         raise_on_error=True,
     )
-    out: dict[str, str] = {}
-    for raw in rows or []:
-        row = _unwrap(raw)
+    def in_org(found: list[dict] | None) -> Iterator[tuple[str, dict]]:
         # `get_nodes_by_field_in` takes no filters, so the org scope every other
         # lookup here applies at the query is re-applied on the rows.
-        if row.get("orgId") != org_id:
-            continue
-        key = row.get("_key") or row.get("id")
-        role = row.get("fileRole")
-        if key and role:
-            out[key] = role
+        for raw in found or []:
+            row = _unwrap(raw)
+            key = row.get("_key") or row.get("id")
+            if key and row.get("orgId") == org_id:
+                yield key, row
+
+    out = {key: row["fileRole"] for key, row in in_org(rows) if row.get("fileRole")}
+    # A test file keeps its role: the test filter (``include_tests``) reads it, and a generated test is still a test.
+    rest = [k for k in ids if out.get(k) not in (GENERATED_ROLE, TEST_ROLE)]
+    if rest:
+        reasons = await graph_provider.get_nodes_by_field_in(
+            collection=_RECORDS, field_name="_key", field_values=rest, return_fields=["_key", "orgId", "reason"],
+            raise_on_error=True,
+        )
+        out.update((key, GENERATED_ROLE) for key, row in in_org(reasons) if row.get("reason") == GENERATED_SYMBOLS_ONLY)
     return out
 
 
@@ -992,6 +1011,23 @@ async def _record_in_connector(
 # files, FILE_TYPE_NOT_SUPPORTED, SKIPPED, PASSWORD_PROTECTED, EMPTY) hide nothing any search mode could find.
 NOT_INDEXED = sorted(s.value for s in (ProgressStatus.NOT_STARTED, ProgressStatus.QUEUED, ProgressStatus.IN_PROGRESS,
                                         ProgressStatus.PAUSED, ProgressStatus.FAILED))
+
+
+async def symbols_only_in_scope(
+    graph_provider: IGraphDBProvider, org_id: str, connector_id: str, groups: set[str] | None,
+) -> bool:
+    """Whether a code record in scope is generated code indexed for navigation only: its text is in no unit, so a keyword
+    miss proves nothing. One existence query; any doubt is a yes."""
+    try:
+        return await graph_provider.has_nodes_by_filters(
+            collection=_RECORDS,
+            filters={"orgId": org_id, "connectorId": connector_id, "recordType": RecordTypes.CODE_FILE.value,
+                     "reason": GENERATED_SYMBOLS_ONLY},
+            in_filters={"recordGroupId": sorted(groups)} if groups else {},
+        )
+    except Exception as exc:
+        log_failure(logger, "code_graph.symbols_only_check.failed", exc, connector_id=connector_id, include_error_text=False)
+        return True
 
 
 async def indexing_behind(

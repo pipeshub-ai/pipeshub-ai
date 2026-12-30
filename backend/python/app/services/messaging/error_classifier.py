@@ -294,6 +294,7 @@ def _outage_types() -> tuple[type[BaseException], ...]:
         SessionExpired,
     )
 
+    from app.connectors.core.registry.filters import FilterSettingsUnavailableError
     from app.core.db.errors import CommitOutcomeUnknown, ConnectionLost, PoolTimeout
     from app.modules.transformers.blob_storage import (
         StorageLookupUnavailableError,
@@ -307,6 +308,7 @@ def _outage_types() -> tuple[type[BaseException], ...]:
         GraphUnavailableError, Neo4jUnavailableError, ServiceUnavailable, SessionExpired, ConnectionAcquisitionTimeoutError,
         NotALeader, ForbiddenOnReadOnlyDatabase,  # a leader election: the statement was refused before it ran
         ConnectionLost, PoolTimeout, CommitOutcomeUnknown,
+        FilterSettingsUnavailableError,  # a connector's settings unreadable just now (the generated-code switch, read per file)
     )
 
 
