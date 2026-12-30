@@ -69,12 +69,13 @@ def protects_release_tags(rulesets: object) -> bool:
 
 
 def chart_version_problems(version: str, repo: Path = REPO) -> list[str]:
-    """The chart in the tagged tree names the release: its `version` and `appVersion` are the PipesHub version."""
+    """The chart in the tagged tree names the release: its `version` and `appVersion` are the PipesHub version. A pre-release
+    may find the final version there (`package_chart` writes its own), so one preparation serves every candidate and the release."""
     text = (repo / CHART / "Chart.yaml").read_text(encoding="utf-8")
     wrong = []
     for key in ("version", "appVersion"):
         found = re.search(rf"""^{key}:[ \t]*["']?([^"'\s#]*)""", text, re.M)
-        if not found or found[1] != version:
+        if not found or found[1] not in (version, version.split("-", 1)[0]):
             wrong.append(f"{key} is '{found[1] if found else ''}'")
     if not wrong:
         return []

@@ -1,0 +1,60 @@
+name: Release — copy fixes
+
+# A fix merges to main first. With the label `backport release/2.1` it is also copied to that release branch, as a pull
+# request to review and merge (scripts/copy_to_release.sh; deployment/docker-compose/RELEASE.md, Fixes after the cut).
+# For a label added after the merge, run this from the Actions tab with the pull request's number.
+#
+# It runs on main after the merge, never on a pull request, so no unreviewed code meets its write permission.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      pull_request:
+        description: 'Number of a merged pull request labelled `backport release/…`'
+        required: true
+        type: number
+
+permissions: {}
+
+jobs:
+  copy:
+    name: Copy to the release branches
+    if: github.repository == 'pipeshub-ai/pipeshub-ai' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # main takes squash merges only, so a push is one pull request's commit.
+      - id: pr
+        name: Find the labelled pull request
+        env:
+          ASKED: ${{ inputs.pull_request }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          number="${ASKED:-$(gh api "repos/$GH_REPO/commits/$SHA/pulls" \
+            --jq '[.[] | select(.merged_at and any(.labels[]; .name | startswith("backport release/"))) | .number][0] // empty')}"
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.pr.outputs.number
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: true  # the script pushes the copy
+
+      - name: Copy it
+        if: steps.pr.outputs.number
+        env:
+          NUMBER: ${{ steps.pr.outputs.number }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          bash scripts/copy_to_release.sh "$NUMBER"
