@@ -791,61 +791,88 @@ const LIVE_STATUS: Record<TurnOutcome, LiveAnswerStatus> = {
   unstarted: 'stopped',
 };
 
-/** Telling other readers never fails or holds up the turn. */
-export function tellLiveAnswer(
-  tell: () => void,
-  conversationId: unknown,
-): void {
-  try {
-    tell();
-  } catch (error: unknown) {
-    logger.warn('Failed to pass on the answer as it is written', {
-      conversationId,
-      error: messageOf(error),
+/**
+ * The answer so far, for whoever else follows it: told in the order of the frames, so a copy is taken when it is queued
+ * and holds nothing that came while it waited. What the asker lost by then goes from it when it is told.
+ */
+export class LiveCopies {
+  private isQueued = false;
+  /** More was streamed than the queued copy holds: another one is taken after it, so no more than one waits. */
+  private isBehind = false;
+  private hasEnded = false;
+
+  constructor(
+    private readonly live: LiveAnswer,
+    private readonly content: StreamedTranscript,
+    private readonly checked: CheckedRelay,
+    private readonly conversationId: unknown,
+  ) {}
+
+  /** The answer changed. */
+  tell(): void {
+    if (this.hasEnded) return;
+    this.isBehind = this.isQueued;
+    if (this.isQueued) return;
+    const copy = this.copy();
+    this.isQueued = true;
+    this.checked.after(() => {
+      this.isQueued = false;
+      this.pass(() => {
+        if (copy) this.live.text(this.checked.shown(copy));
+      });
+      if (this.isBehind) this.tell();
     });
+  }
+
+  /** How the run ended, once its last frame's sources are settled. */
+  end(outcome: TurnOutcome): void {
+    if (this.hasEnded) return;
+    this.hasEnded = true;
+    const copy = this.copy();
+    this.checked.after(() => {
+      this.pass(() => {
+        const shown = copy && this.checked.shown(copy);
+        // The end repeats what was last told: a source closed since then is taken back first.
+        if (shown && (shown !== copy || this.isBehind)) this.live.text(shown);
+        this.live.done(LIVE_STATUS[outcome]);
+      });
+    });
+  }
+
+  /** The transcript goes on changing the parts it gave. */
+  private copy(): LiveAnswerSnapshot | undefined {
+    let copy: LiveAnswerSnapshot | undefined;
+    this.pass(() => {
+      const now = this.content.getLiveAnswer();
+      copy = this.checked.isWaiting ? structuredClone(now) : now;
+    });
+    return copy;
+  }
+
+  /** Telling other readers never fails or holds up the turn. */
+  private pass(tell: () => void): void {
+    try {
+      tell();
+    } catch (error: unknown) {
+      logger.warn('Failed to pass on the answer as it is written', {
+        conversationId: this.conversationId,
+        error: messageOf(error),
+      });
+    }
   }
 }
 
-/** How the run ended, for whoever watched its answer, once its last frame's sources are settled. */
-function endLiveAnswer(
-  live: LiveAnswer,
-  outcome: TurnOutcome,
-  content: StreamedTranscript,
-  checked: CheckedRelay,
-  conversationId: unknown,
-): void {
-  checked.after(() => {
-    tellLiveAnswer(() => {
-      const told = content.getLiveAnswer();
-      const shown = checked.shown(told);
-      // The end repeats the sources last told: one closed since then is taken back first.
-      if (shown !== told) live.text(shown);
-      live.done(LIVE_STATUS[outcome]);
-    }, conversationId);
-  });
-}
-
 /**
- * `gate`, telling `live` how the run ended just before the lease goes. For a turn not relayed by
+ * `gate`, telling `copies` how the run ended just before the lease goes. For a turn not relayed by
  * `TurnStreamPump` (a regeneration): every way it ends settles its gate, and only the first settle acts.
  */
-export function gateTellingLive(
-  gate: TurnGate,
-  live: LiveAnswer,
-  content: StreamedTranscript,
-  checked: CheckedRelay,
-  conversationId: unknown,
-): TurnGate {
-  let told = false;
+export function gateTellingLive(gate: TurnGate, copies: LiveCopies): TurnGate {
   return {
     get lease() {
       return gate.lease;
     },
     settle: (outcome) => {
-      if (!told) {
-        told = true;
-        endLiveAnswer(live, outcome, content, checked, conversationId);
-      }
+      copies.end(outcome);
       return gate.settle(outcome);
     },
   };
@@ -871,23 +898,37 @@ export class TurnStreamPump {
   private readonly cards: TurnRow[] = [];
   /** Set once the answer's write committed: from then on the turn is never marked failed. */
   private saved?: { answer: Frame; citations: CitationDto[] };
-  private live?: LiveAnswer;
+  private copies?: LiveCopies;
   /** Decides what of each AI-backend frame the browser gets. */
   private readonly relay = new StreamRelay(extensionRelays);
   private readonly checked: CheckedRelay;
-  /** The frames being read changed the answer `live` was last told. */
+  /** The frames being read changed the answer `copies` last told. */
   private liveChanged = false;
 
   constructor(private readonly o: TurnStreamOptions) {
-    this.checked = new CheckedRelay((text) => {
-      o.res.write(text);
-      flushResponse(o.res);
-    }, o.liveSources);
-    this.live = o.extension?.liveAnswer?.(o.run, o.conversation);
-    if (this.live) this.content.followNumberedCopies();
+    this.checked = new CheckedRelay(
+      (text) => {
+        o.res.write(text);
+        flushResponse(o.res);
+      },
+      o.liveSources,
+      () => {
+        if (!this.finished) this.copies?.tell();
+      },
+    );
+    const live = o.extension?.liveAnswer?.(o.run, o.conversation);
+    if (live === undefined) return;
+    this.content.followNumberedCopies();
+    this.copies = new LiveCopies(
+      live,
+      this.content,
+      this.checked,
+      o.conversation._id,
+    );
   }
 
   attach(stream: Readable): void {
+    this.checked.given(this.o.run.sourcesGiven);
     this.untrack = trackRun(
       (reason) =>
         reason === 'stop'
@@ -1024,20 +1065,12 @@ export class TurnStreamPump {
   private stopWatching(): void {
     this.untrack?.();
     this.watchdog?.stop();
+    this.checked.close();
   }
 
   /** The turn's single exit: whoever watched the answer is told how it ended, then the lease goes. */
   private settle(outcome: TurnOutcome): Promise<void> {
-    const live = this.live;
-    this.live = undefined;
-    if (live)
-      endLiveAnswer(
-        live,
-        outcome,
-        this.content,
-        this.checked,
-        this.o.conversation._id,
-      );
+    this.copies?.end(outcome);
     return this.o.gate.settle(outcome);
   }
 
@@ -1109,14 +1142,9 @@ export class TurnStreamPump {
       if (event.trim() !== '') forward += this.handleEvent(event);
     }
     this.checked.send(forward, this.relay);
-    const { live } = this;
-    if (live === undefined || !this.liveChanged) return;
+    if (!this.liveChanged) return;
     this.liveChanged = false;
-    this.checked.after(() => {
-      tellLiveAnswer(() => {
-        live.text(this.checked.shown(this.content.getLiveAnswer()));
-      }, this.o.conversation._id);
-    });
+    this.copies?.tell();
   }
 
   /** What of the frame goes on to the browser: only events, names and fields the relay knows; '' for nothing. */
@@ -1155,7 +1183,7 @@ export class TurnStreamPump {
     // Feeds what a stopped run saves, and what the chat's other readers see of the run as it goes.
     this.content.feed(eventType, data);
     if (
-      this.live &&
+      this.copies &&
       eventType !== undefined &&
       TRANSCRIPT_FRAMES.has(eventType)
     ) {
