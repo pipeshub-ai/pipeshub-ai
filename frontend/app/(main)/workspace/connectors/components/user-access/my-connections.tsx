@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useId, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Button, Card, Flex, Heading, Text } from '@radix-ui/themes';
 import { ConnectorsApi } from '../../api';
@@ -17,12 +17,18 @@ export function MyConnections() {
   const [connectors, setConnectors] = useState<UserAccessConnector[]>([]);
   const [failed, setFailed] = useState(false);
 
+  // Two changes close together read twice; only the newest answer counts.
+  const latestRead = useRef(0);
+
   const load = useCallback(async () => {
+    const read = ++latestRead.current;
     try {
-      setConnectors(await ConnectorsApi.getMyUserAccessConnectors({ silent: true }));
+      const list = await ConnectorsApi.getMyUserAccessConnectors({ silent: true });
+      if (read !== latestRead.current) return;
+      setConnectors(list);
       setFailed(false);
     } catch {
-      setFailed(true);
+      if (read === latestRead.current) setFailed(true);
     }
   }, []);
 

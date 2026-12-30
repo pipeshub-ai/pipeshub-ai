@@ -36,7 +36,7 @@ vi.mock('@/app/components/ui/ConnectorIcon', () => ({ ConnectorIcon: () => null 
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 vi.mock('@/app/components/ui/lottie-loader', () => ({ LottieLoader: () => null }));
 
-import { ConnectAccountAction } from '../connect-account';
+import { CONNECTED_EVENT, ConnectAccountAction } from '../connect-account';
 import { ConnectedUsers } from '../connected-users';
 import { MyConnections } from '../my-connections';
 import { ConnectAccountClient } from '@/app/(public)/connect-account/connect-account-client';
@@ -441,6 +441,25 @@ describe('MyConnections (Your connectors)', () => {
     expect(api.getMyUserAccessConnectors).toHaveBeenCalledTimes(2);
   });
 
+  it('ignores an older read that answers after a newer one', async () => {
+    const stale = [{ ...notion, connected: true, connection: connection() }];
+    let answerOld: () => void = () => {};
+    api.getMyUserAccessConnectors
+      .mockResolvedValueOnce(stale)
+      .mockImplementationOnce(() => new Promise((resolve) => (answerOld = () => resolve(stale))))
+      .mockResolvedValue([notion]);
+    renderInTheme(<MyConnections />);
+    await screen.findByText('Connected as dana@example.com');
+    const changed = () => window.dispatchEvent(new CustomEvent(CONNECTED_EVENT, { detail: 'c-1' }));
+
+    await act(async () => void changed());
+    await act(async () => void changed());
+    await act(async () => answerOld());
+
+    expect(screen.getByRole('button', { name: 'Connect' })).toBeTruthy();
+    expect(screen.queryByText(/^Connected as/)).toBeNull();
+  });
+
   it('can retry a failed read, and renders nothing when there is no such connector', async () => {
     api.getMyUserAccessConnectors.mockRejectedValueOnce(new Error('down')).mockResolvedValue([]);
     const { container } = renderInTheme(<MyConnections />);
@@ -529,6 +548,20 @@ describe('ConnectedUsers (admin)', () => {
     await openPeople();
     await act(async () => {});
     expect(api.getUserAccessRoster).toHaveBeenCalledExactlyOnceWith('c-1', { q: undefined, offset: 0, limit: 20 });
+  });
+
+  it('reads the roster again after you connect your own account', async () => {
+    api.getMyUserAccessConnectors.mockResolvedValue([{ ...notion, signInAvailable: false }]);
+    api.connectUserAccess.mockResolvedValue(connection());
+    api.getUserAccessRoster.mockResolvedValue(roster());
+    await openPeople();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('Personal access token'), { target: { value: 'secret' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Connect' }));
+
+    await waitFor(() => expect(api.getUserAccessRoster).toHaveBeenCalledTimes(2));
   });
 
   it('brings Invite all back when the search is cleared', async () => {

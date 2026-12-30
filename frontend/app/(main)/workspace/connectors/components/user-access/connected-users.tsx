@@ -242,7 +242,8 @@ function Roster({ connectorId, container }: React.ComponentProps<typeof Connecte
             <Text size="2" weight="medium">
               {t('workspace.connectors.userAccess.admin.yourAccount')}
             </Text>
-            <ConnectAccountAction connectorId={connectorId} />
+            {/* Connecting takes that source account off the list below. */}
+            <ConnectAccountAction connectorId={connectorId} onConnected={reload} />
           </Flex>
 
           <Flex align="center" justify="between" gap="3" wrap="wrap">
