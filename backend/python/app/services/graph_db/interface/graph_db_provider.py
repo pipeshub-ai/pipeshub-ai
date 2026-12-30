@@ -8248,8 +8248,8 @@ class IGraphDBProvider(ABC):
         record with its ``recordId`` exists (trashed included), checked on every
         batch. For a delete after the record's own delete committed: a record
         re-created under the same id meanwhile (a KB push key is a uuid5) keeps
-        its new blocks. ``raise_edge_errors``: an edge that cannot be removed
-        raises instead of being skipped while its block goes (ArangoDB outside a
+        its new blocks. ``raise_edge_errors``: an edge or block that cannot be removed
+        raises instead of being skipped while the rest goes (ArangoDB outside a
         transaction; the other stores remove both in one statement).
 
         Returns the number of block nodes removed.

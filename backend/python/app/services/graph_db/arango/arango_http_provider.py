@@ -21315,7 +21315,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         IMPORTS edge pointing at a key that no longer resolves.
 
         One statement per batch: the blocks are chosen by ``condition`` in the statement that removes them and their
-        edges, so a guard in the condition (no record has the id) holds at removal time, and an edge REMOVE that fails
+        edges, so a guard in the condition (no record has the id) holds at removal time, and an edge or block REMOVE that fails
         (``raise_edge_errors``) rolls the batch back whole.
 
         Pages in batches of ``BLOCK_DELETE_BATCH_SIZE``. A code connector's
@@ -21326,6 +21326,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         """
         blocks = CollectionNames.BLOCKS.value
         edges = CollectionNames.RECORD_LINKS.value
+        # Strict blocks too: a skipped block would outlive its edges, and an unnamed one no janitor page reaches.
+        opts = "" if raise_edge_errors else _remove_opts(transaction)
         # One equality lookup per direction: `_from IN ids OR _to IN ids` does
         # not reliably use the edge index and scans the collection.
         query = f"""
@@ -21335,9 +21337,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             (FOR bid IN block_ids FOR e IN {edges} FILTER e._from == bid RETURN e._key),
             (FOR bid IN block_ids FOR e IN {edges} FILTER e._to == bid RETURN e._key)
         )
-        LET edges_removed = (FOR key IN edge_keys
-            REMOVE key IN {edges} {"" if raise_edge_errors else _remove_opts(transaction)} RETURN 1)
-        LET removed = (FOR key IN keys REMOVE key IN {blocks} {_remove_opts(transaction)} RETURN OLD._key)
+        LET edges_removed = (FOR key IN edge_keys REMOVE key IN {edges} {opts} RETURN 1)
+        LET removed = (FOR key IN keys REMOVE key IN {blocks} {opts} RETURN OLD._key)
         RETURN {{selected: LENGTH(keys), removed: LENGTH(removed)}}
         """
         total = 0
@@ -21454,9 +21455,9 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         ``delete_blocks_for_records``, which would otherwise have to carry a
         repo's worth of record ids in a bind parameter.
 
-        ``raise_edge_errors``: outside a transaction an edge REMOVE otherwise skips
-        what it cannot remove (a write conflict), and its block still goes, leaving
-        the edge pointing at nothing where no later pass looks."""
+        ``raise_edge_errors``: outside a transaction an edge or block REMOVE otherwise
+        skips what it cannot remove (a write conflict): an edge left pointing at a
+        removed block, or a block left without its edges, where no later pass looks."""
         if not connector_id:
             return 0
         return await self._delete_blocks_where(

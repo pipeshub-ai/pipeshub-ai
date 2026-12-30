@@ -204,6 +204,36 @@ async def a_conflicting_edge_write_keeps_the_blocks_whole(g: Any, *, janitor: bo
     assert await blocks_of(g, "arango", org, rid) == 0 and await dangling(g, "arango", org) == 0
 
 
+async def a_conflicting_block_write_keeps_the_blocks_whole(g: Any, *, janitor: bool = False) -> None:  # noqa: ANN401
+    """ArangoDB: with ``raise_edge_errors`` (the purge and the janitor) a block REMOVE that hits a conflict raises and rolls the
+    batch back, instead of skipping the block after its edges went (an unnamed one no janitor page would reach again)."""
+    org = _org()
+    await _mk_org(g, org)
+    t = uuid.uuid4().hex[:8]
+    rid, live = f"cb-{t}", f"cblive-{t}"
+    with for_org(org, job=JOB):
+        await g.batch_upsert_nodes([rec(live, org)], RECORDS)
+        await g.batch_upsert_nodes([blk(rid, org, i) for i in range(2)] + [blk(live, org, 0)], BLOCKS)
+        await g.batch_upsert_node_relations([link(f"{live}-0", f"{rid}-0", org)])
+        tx = await g.begin_transaction(read=[], write=[CollectionNames.BLOCKS.value])
+        try:
+            await g.http_client.execute_aql("UPDATE @k WITH {touched: true} IN blocks", bind_vars={"k": f"{rid}-0"}, txn_id=tx)
+            raised = None
+            try:
+                await asyncio.wait_for(
+                    g.delete_orphan_blocks(org, after=None, limit=1000, older_than_ms=FLOOR, dry_run=False) if janitor
+                    else g.delete_blocks_for_records([rid], only_if_record_gone=True, raise_edge_errors=True), 60)
+            except Exception as exc:
+                raised = exc
+        finally:
+            await g.commit_transaction(tx)
+    assert raised is not None
+    assert await blocks_of(g, "arango", org, rid) == 2 and await edges_on(g, "arango", org, f"{rid}-0") == 1
+    with for_org(org, job=JOB):
+        await g._purge_blocks_of([rid], None)
+    assert await blocks_of(g, "arango", org, rid) == 0 and await dangling(g, "arango", org) == 0
+
+
 async def a_skipped_block_removal_is_not_counted(g: Any) -> None:  # noqa: ANN401
     """ArangoDB: outside a transaction a block REMOVE skips a block another transaction holds (``ignoreErrors``); the count
     the purge and the janitor report leaves it out, and it stays for the next pass."""
