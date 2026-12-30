@@ -45,7 +45,7 @@ from app.sources.client.notion.notion import NotionRESTClientViaOAuth
 from app.utils.logger import log_record_fields
 from app.utils.public_http import PublicFetchResponse
 from tests.support.data_store import runs_in_its_transaction
-from tests.support.log_capture import logged_line, warnings_of
+from tests.support.log_capture import assert_not_logged_mock, logged_line, warnings_of
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -1064,6 +1064,36 @@ class TestNotionSyncUsersWorkspace:
         connector._add_users_to_workspace_permissions.assert_awaited_once_with(
             ["alice@example.com"]
         )
+
+    @pytest.mark.asyncio
+    async def test_sync_users_logs_ids_and_no_workspace_or_member_name(self) -> None:
+        connector = _make_connector()
+        tx_store = connector.data_store_provider.transaction.return_value.__aenter__.return_value
+        tx_store.get_record_group_by_external_id = AsyncMock(return_value=None)
+        connector._add_users_to_workspace_permissions = AsyncMock()
+        no_email = {"id": "person-2", "type": "person", "name": "Omar Haddad", "person": {}}
+        mock_ds = MagicMock()
+        mock_ds.list_users = AsyncMock(return_value=_make_api_response(success=True, data={
+            "results": [
+                {"id": "person-1", "type": "person", "name": "Alice", "person": {"email": "alice@example.com"}},
+                no_email,
+                {"id": "partial-1", "name": "Priya Nair"},
+                {"id": "bot-1", "type": "bot",
+                 "bot": {"workspace_id": "ws-1", "workspace_name": "Dana Reyes's Notion"}},
+            ],
+            "has_more": False,
+            "next_cursor": None,
+        }))
+        mock_ds.retrieve_user = AsyncMock(return_value=_make_api_response(success=True, data=no_email))
+        connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
+
+        await connector._sync_users()
+
+        assert_not_logged_mock(connector.logger, "Dana", "Reyes", "Omar", "Haddad", "Priya", "Nair")
+        logged = str(connector.logger.mock_calls)
+        assert all(value in logged for value in ("ws-1", "person-2", "partial-1"))
+        group = connector.data_entities_processor.on_new_record_groups.await_args.args[0][0][0]
+        assert group.name == "Dana Reyes's Notion"
 
     @pytest.mark.asyncio
     async def test_sync_users_grants_workspace_perms_after_bot_page(self):

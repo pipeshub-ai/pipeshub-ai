@@ -3405,8 +3405,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                         self.logger.debug(f"Found bot user with workspace: {user.get('id')}")
                 else:
                     self.logger.debug(
-                        f"Skipping user: {user.get('name', 'Unknown')} "
-                        f"(type: {user_type}, id: {user.get('id', 'N/A')})"
+                        "Skipping user (type: %s, id: %s)", user_type, user.get("id", "N/A")
                     )
                     total_skipped += 1
                     # A partial user object, or a person without an id, may be anyone.
@@ -3422,7 +3421,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     self.workspace_id = workspace_id
                     self.workspace_name = workspace_name or self._DEFAULT_WORKSPACE_NAME
 
-                    self.logger.info(f"Extracted workspace info - ID: {self.workspace_id}, Name: {self.workspace_name}")
+                    # Id only: a workspace can be named after a person.
+                    self.logger.info("Extracted workspace info - ID: %s", self.workspace_id)
 
                     await self._create_workspace_record_group()
                 else:
@@ -6077,7 +6077,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             await self.data_entities_processor.on_new_record_groups([(record_group, [])])
 
             self.logger.info(
-                f"✅ Created workspace record group: {self.workspace_name} (ID: {self.workspace_id})"
+                "✅ Created workspace record group (ID: %s)", self.workspace_id
             )
 
         except Exception as e:
@@ -6126,7 +6126,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 return None
 
             if not email:
-                self.logger.warning(f"User {user_id} ({name}) has no email address")
+                self.logger.warning("User %s has no email address", user_id)
                 return None
 
             return AppUser(
