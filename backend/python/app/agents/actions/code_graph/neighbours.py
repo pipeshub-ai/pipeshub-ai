@@ -305,9 +305,10 @@ async def _resolve_anchors_by_name(
     qualified_name: str,
     connector_id: str,
     access: RecordAccess,
-) -> tuple[list[dict[str, Any]], bool]:
-    """Readable blocks whose own name matches ``qualified_name``, anywhere in one repo, and whether the
-    lookup stopped before reading every block of that name.
+) -> tuple[list[dict[str, Any]], bool, bool]:
+    """Readable blocks whose own name matches ``qualified_name``, anywhere in one repo: ``(rows, over,
+    incomplete)``, over when more readable blocks of that name exist than the cap keeps, incomplete
+    when the lookup stopped before reading every block of that name.
 
     The address rule everywhere else is "copy, do not compose", which leaves a
     caller holding a name but no file with nothing to call: every supplier of
@@ -322,7 +323,7 @@ async def _resolve_anchors_by_name(
     """
     name = _bare_name(qualified_name)
     if not name:
-        return [], False
+        return [], False, False
     folded = name.lower()
     # Exact and indexed first: the text search below caps an unordered scan of
     # partial matches, so a common name lost its exact hits past the cap (SC-6).
@@ -337,7 +338,7 @@ async def _resolve_anchors_by_name(
         ) or []
 
     # Filtered before the cap, so symbols the caller cannot read take no candidate slot.
-    rows, _, incomplete = await _readable_pages(read, access, _NAME_CANDIDATE_LIMIT)
+    rows, over, incomplete = await _readable_pages(read, access, _NAME_CANDIDATE_LIMIT)
     if not rows:
         # Blocks projected before nameFolded existed, until the backfill has run.
         # shortcut: this scan has no keyset, so unreadable rows can still take slots under its cap; it only runs until the backfill has.
@@ -361,7 +362,7 @@ async def _resolve_anchors_by_name(
     exact = [row for row in matches if row.get("qualifiedName") == qualified_name]
     resolved = exact or matches
     await attach_file_paths(graph_provider, org_id, resolved)
-    return resolved, incomplete
+    return resolved, over, incomplete
 
 
 # Neighbours worth walking next (class of a method, heritage). CALLS rows are
@@ -689,9 +690,9 @@ async def get_neighbour_impl(
     }
     by_name = not file_path
     access = RecordAccess(graph_provider, org_id, user_id)
-    name_incomplete = False
+    name_over = name_incomplete = False
     if by_name:
-        anchors, name_incomplete = await _resolve_anchors_by_name(graph_provider, org_id, qualified_name, connector_id,
+        anchors, name_over, name_incomplete = await _resolve_anchors_by_name(graph_provider, org_id, qualified_name, connector_id,
                                                                   access)
     else:
         anchors, file_path = await _resolve_anchors(
@@ -707,12 +708,18 @@ async def get_neighbour_impl(
         anchors = [a for a in anchors if _repo_matches(repo, a.get("recordGroupId"), names)]
     if not anchors:
         return empty
-    if by_name and (len(anchors) > 1 or name_incomplete):
+    if by_name and (len(anchors) > 1 or name_over or name_incomplete):
         out = await _name_candidates(
             graph_provider, anchors, relations, qualified_name, direction,
             connector_id, org_id, include_tests=include_tests, access=access,
         )
-        if name_incomplete:
+        if name_over:
+            # The cap kept only some readable symbols of that name; the one exact match kept may not be the only one.
+            out["truncated"] = True
+            out["note"] = (f"There are more symbols of that name than one answer lists, so others may match "
+                           f"'{qualified_name}' and nothing was walked. Call get_neighbour again with the "
+                           "`file_path` and `qualified_name` of the one you mean.")
+        elif name_incomplete:
             # A lone match from a lookup that stopped early may not be the only one: walking it would answer for a guess.
             out["truncated"] = True
             out["note"] = (f"The lookup of '{qualified_name}' stopped before reading every symbol of that name, so "

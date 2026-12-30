@@ -448,6 +448,18 @@ async def test_a_name_lookup_that_stopped_early_lists_its_lone_match_instead_of_
     assert not any(ch.isdigit() for ch in out["note"])
 
 
+async def test_a_name_lookup_over_its_cap_lists_its_exact_match_instead_of_walking_it(monkeypatch) -> None:
+    monkeypatch.setattr(neighbours, "_NAME_CANDIDATE_LIMIT", 1)
+    g = two_repos()
+    g.blocks["k_panel"].update(name="render", nameFolded="render", qualifiedName="function:render")
+    _named(g, "zz", "render", g.blocks["k_panel"]["recordId"])           # readable, same address, past the cap
+    out = await get_neighbour_impl(graph_provider=g, connector_id=CONN, org_id=ORG, user_id=USER,
+                                   qualified_name="function:render")
+    assert out["symbol"] is None and out["truncated"] is True and "more symbols of that name" in out["note"]
+    assert [c["qualified_name"] for c in out["candidates"]] == ["function:render"]
+    assert not any(ch.isdigit() for ch in out["note"])
+
+
 async def test_history_with_no_readable_link_before_the_budget_ran_out_says_one_may_be_missing(monkeypatch) -> None:
     monkeypatch.setattr(history, "_ROW_LIMIT", 1)   # budget: 4 links
     g = _PRs(deny_records=[f"pr-{i}" for i in range(4)])
