@@ -6254,6 +6254,9 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   # holding its model in memory.
   check "moving off the bundled server removes it before the start" "$(cat "$work/rm.log" 2>/dev/null)" \
     "--profile local-ai rm -f -s local-llm"
+  # --profile replaces COMPOSE_PROFILES: without the saved ones the app's stores are missing and Compose refuses the file.
+  check "with the saved profiles, which Compose needs to read the project" "$(cat "$work/rm.log" 2>/dev/null)" \
+    "--profile graph-neo4j "
   # A re-run of a bundled install whose .env names the other pinned model (no memory limit: its floor is more than the
   # default): that file reaches the download and Compose.
   : >"$work/up.log"; : >"$work/rm.log"
@@ -6304,6 +6307,23 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   (cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --yes </dev/null >/dev/null 2>&1)
   [[ ! -s "$work/rm.log" ]] && pass "a cloud install that never ran the bundled server removes nothing" \
     || fail "a cloud install that never ran the bundled server removes nothing"
+)
+
+# Free disk: a path this machine cannot see is unknown, never 0 GB.
+(
+  for fn in free_disk_kb docker_is_local; do eval "$(extract_fn "$fn" "$INNER_INSTALLER")"; done
+  docker() { echo "$D_ENDPOINT"; }
+  for D_ENDPOINT in unix:///var/run/docker.sock ""; do
+    docker_is_local && pass "Docker at '$D_ENDPOINT' is here" || fail "Docker at '$D_ENDPOINT' is here"
+  done
+  for D_ENDPOINT in ssh://server tcp://10.0.0.5:2376; do
+    docker_is_local && fail "Docker at $D_ENDPOINT is elsewhere" || pass "Docker at $D_ENDPOINT is elsewhere"
+  done
+  check_exact "a path df cannot read has no figure" "$(free_disk_kb /nonexistent/docker)" ""
+  kb="$(free_disk_kb "$TMP_ROOT")"
+  [[ "$kb" =~ ^[0-9]+$ ]] && pass "a path on this machine has one" || fail "a path on this machine has one (got: $kb)"
+  df() { printf 'Filesystem 1024-blocks Used Available Capacity Mounted\n/dev/x 100 100 0 100%% /\n'; }
+  check_exact "a full disk is 0, not unknown" "$(free_disk_kb /)" "0"
 )
 
 # The model directory and key file a launch used are saved, so a later run without them in the shell uses the same

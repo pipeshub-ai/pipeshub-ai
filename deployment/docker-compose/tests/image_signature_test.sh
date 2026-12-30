@@ -121,6 +121,50 @@ out="$(pin_release_image sandbox pipeshubai/pipeshub-sandbox:1.2.3 require false
 check "a run that did not pull pins what is cached" "$out" "@$D2"
 check "and is not refused for a check it could not make" "$rc" "0"
 
+echo "== a host cosign 3 finds the signatures releases carry =="
+# cosign 3 reads only its own bundle format unless told otherwise; cosign 2.4 does not know that flag.
+COSIGN2="$(cat "$STUB/cosign")"
+cat >"$STUB/cosign" <<'STUBEOF'
+#!/usr/bin/env bash
+echo "cosign $*" >>"$STUB_LOG"
+[[ " $* " == *" --new-bundle-format=false "* ]] || { echo "Error: no matching signatures exist" >&2; exit 1; }
+grep -qxF "${@: -1}" "$STUB_SIGNED" && exit 0
+echo "Error: legacy lookup failed" >&2
+exit 1
+STUBEOF
+: >"$STUB_LOG"
+out="$(pin_release_image app pipeshubai/pipeshub-ai:1.2.3 require true 2>&1)"; rc=$?
+check "the signed image passes" "$rc" "0"
+check "and is reported as verified" "$out" "Signature verified: app image $D1"
+check "the second look keeps the release identity and the digest" "$(tail -n 1 "$STUB_LOG")" \
+  "verify --certificate-identity-regexp $PIPESHUB_SIGNER_IDENTITY --certificate-oidc-issuer $PIPESHUB_SIGNER_ISSUER --new-bundle-format=false pipeshubai/pipeshub-ai:1.2.3@$D1"
+lacks "and never skips the transparency log" "$(cat "$STUB_LOG")" "insecure-ignore-tlog"
+out="$(pin_release_image sandbox pipeshubai/pipeshub-sandbox:1.2.3 require true 2>&1)"; rc=$?
+check "an unsigned image is still refused" "$rc" "1"
+check "with the first look's reason" "$out" "no matching signatures exist"
+check "and the second's, which names another signer" "$out" "legacy lookup failed"
+printf '#!/bin/sh\ncase "$*" in *--new-bundle-format*) echo "Error: unknown flag: --new-bundle-format" ;; *) echo "Error: no matching signatures" ;; esac >&2\nexit 1\n' >"$STUB/cosign"
+out="$(pin_release_image app pipeshubai/pipeshub-ai:1.2.3 require true 2>&1)"
+lacks "a cosign without the flag does not report it" "$out" "unknown flag"
+check "but its own reason" "$out" "no matching signatures"
+printf '%s\n' "$COSIGN2" >"$STUB/cosign"
+: >"$STUB_LOG"
+verify_image_signature "pipeshubai/pipeshub-ai:1.2.3@$D1"
+check "a cosign that verifies at once is asked once" "[$(grep -c '^cosign' "$STUB_LOG")]" "[1]"
+
+echo "== no host cosign: the pinned cosign image =="
+# On macOS /bin/bash is 3.2, where an empty array under set -u ends the run: run it with that bash where there is one.
+NOCOSIGN="$TMP_ROOT/nocosign"; mkdir -p "$NOCOSIGN"; cp "$STUB/docker" "$NOCOSIGN/docker"
+: >"$STUB_LOG"
+{ echo 'set -euo pipefail'
+  declare -p PIPESHUB_COSIGN_IMAGE PIPESHUB_SIGNER_IDENTITY PIPESHUB_SIGNER_ISSUER
+  for fn in cosign_run signer_identity verify_image_signature; do extract_fn "$fn" "$INSTALLER"; done
+  printf 'verify_image_signature "pipeshubai/pipeshub-ai:1.2.3@%s"\necho finished\n' "$D1"
+} >"$TMP_ROOT/nocosign.sh"
+out="$(PATH="$NOCOSIGN:/usr/bin:/bin" /bin/bash "$TMP_ROOT/nocosign.sh" 2>&1)"
+check "the check runs to the end" "$out" "finished"
+check "in the pinned image" "$(cat "$STUB_LOG")" "docker run --rm $PIPESHUB_COSIGN_IMAGE verify --certificate-identity-regexp"
+
 echo "== a key-signed mirror =="
 : >"$STUB_LOG"
 PIPESHUB_IMAGE_PUBKEY="$TMP_ROOT/k.pub" PIPESHUB_IMAGE_VERIFY_NO_TLOG=1 verify_image_signature "pipeshubai/pipeshub-ai:1.2.3@$D1"

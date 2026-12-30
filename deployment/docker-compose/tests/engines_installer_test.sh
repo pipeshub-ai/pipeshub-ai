@@ -63,6 +63,8 @@
 #   EN-44 the doctor at the end of --enable-engines never fails it
 #   EN-45 --doctor with the harness off, --doctor with another action or a failure before parsing (exit 2), --help
 #   EN-46 the doctor at the end of --upgrade while engines are on
+#   EN-47 Docker on arm64: refused before a build, with engines off; loaded images and an amd64 platform still work
+#   EN-48 the wizard does not offer engines where they cannot run, and says why
 #
 # Run: bash deployment/docker-compose/tests/engines_installer_test.sh
 # ==============================================================================
@@ -346,6 +348,8 @@ case "$1" in
   info)
     case "$*" in
       *Runtimes*) printf '%s' "${RUNTIMES_JSON:-{\}}" ;;
+      *Architecture*) printf '%s' "${DOCKER_ARCH:-x86_64}" ;;
+      *DockerRootDir*) printf '%s' "${DOCKER_ROOT:-}" ;;
       *OperatingSystem*) printf '%s' "${DOCKER_OS:-Ubuntu 24.04}" ;;
       *SecurityOptions*) printf '[]' ;;
       *MemTotal*) printf '0' ;;
@@ -544,7 +548,7 @@ upgrade_ready() {
   sed -i.bak 's/^APP_PORT=3000$/APP_PORT=39117/' "$WORK/.env" && rm -f "$WORK/.env.bak"
 }
 
-run_install() { # args: installer args... ; extra environment in RUN_ENV (array). Sets OUT and RC.
+run_install() { # args: installer args... ; extra environment in RUN_ENV (array), answers in RUN_STDIN. Sets OUT and RC.
   local caps=()
   # CAPS=__label__ reads the capabilities from the image's label, as an install without the override does.
   [[ "${CAPS-}" == __label__ ]] || caps=(PIPESHUB_IMAGE_CAPABILITIES="${CAPS-sandbox-broker,secret-key-file,agent-harness,engine-build-files}")
@@ -554,9 +558,10 @@ run_install() { # args: installer args... ; extra environment in RUN_ENV (array)
     ALLOW_HOST_PYTHON=1 ${caps[@]+"${caps[@]}"} \
     RUNTIMES_JSON="{\"runc\":{\"path\":\"runc\"},\"runsc\":{\"path\":\"$BIN/runsc\",\"runtimeArgs\":[\"--oci-seccomp\"]}}" \
     PIPESHUB_GVISOR_BIN_DIR="$BIN" HEALTH_WAIT_SECS=6 SANDBOX_BROKER_WAIT_SECS=6 ENGINES_DOCTOR_WAIT_SECS=0 \
-    ${RUN_ENV[@]+"${RUN_ENV[@]}"} bash ./install.sh "$@" </dev/null 2>&1)" || RC=$?
+    ${RUN_ENV[@]+"${RUN_ENV[@]}"} bash ./install.sh "$@" <"${RUN_STDIN:-/dev/null}" 2>&1)" || RC=$?
 }
 RUN_ENV=()
+RUN_STDIN=""
 
 compose_calls() { grep '^docker compose' "$DOCKER_LOG" | grep -v ' version' || true; }
 ups() { grep '^docker compose' "$DOCKER_LOG" | grep ' up ' | sed -E 's/.* up //' || true; }
@@ -1983,6 +1988,105 @@ upgrade_ready
 run_install --upgrade --no-pull
 eq "engines off: an upgrade runs no check" "$(doctor_execs)" "0"
 lacks "and names no doctor" "$OUT" "Coding engines check"
+
+echo "== EN-47 Docker on arm64: the engine images are x86_64 only =="
+new_install arm repo
+cp "$WORK/.env" "$TMP_ROOT/env.before"
+RUN_ENV=(DOCKER_ARCH=aarch64)
+run_install --enable-engines
+lacks "no engine images on arm64: refused" "$RC" "0"
+contains "saying why" "$OUT" "the engine images are built for x86_64 only, and Docker here runs aarch64"
+eq "nothing is built" "$(cat "$BUILD_LOG")" ""
+eq "no network is probed" "$(wc -l <"$CURL_LOG" | tr -d ' ')" "0"
+eq ".env is unchanged" "$(same_env)" "same"
+eq "nothing is started" "$(ups)" ""
+RUN_ENV=(DOCKER_ARCH=aarch64 DOCKER_DEFAULT_PLATFORM=linux/amd64)
+run_install --enable-engines
+eq "an explicit amd64 platform (emulation): exits 0" "$RC" "0"
+eq "and builds both engines" "$(sed -E 's/ from .*//' "$BUILD_LOG" | tr '\n' ' ')" "engine-build opencode engine-build codex "
+new_install arm-platform repo
+RUN_ENV=(DOCKER_DEFAULT_PLATFORM=linux/arm64/v8)
+run_install --enable-engines
+contains "an arm64 platform on an x86_64 daemon is refused too" "$OUT" "Docker here runs arm64;"
+new_install arm-loaded repo
+printf '%s\n' "$OPENCODE_IMAGE" "$CODEX_IMAGE" >"$STATE/images"
+RUN_ENV=(DOCKER_ARCH=aarch64)
+run_install --enable-engines
+eq "images already loaded are used, whatever the architecture" "$RC" "0"
+new_install arm-gvisor repo
+RUN_ENV=(DOCKER_ARCH=aarch64 'RUNTIMES_JSON={"runc":{"path":"runc"}}')
+run_install --enable-engines
+contains "without gVisor: refused too" "$OUT" "Docker here runs aarch64; run coding engines on an x86_64 server. Nothing was changed."
+lacks "before gVisor is installed for engines that cannot run" "$OUT" "Installing gVisor"
+new_install arm-registry repo
+echo HARNESS_ENGINE_IMAGE_REGISTRY=registry.example/eng >>"$WORK/.env"
+RUN_ENV=(DOCKER_ARCH=aarch64)
+run_install --enable-engines
+contains "a registry without them names the architecture" "$OUT" "PipesHub builds them for x86_64 only, and Docker here runs aarch64"
+new_install arm-launch repo
+upgrade_ready
+run_install --upgrade --enable-engines --no-pull
+eq "an upgrade on arm64 goes on" "$RC" "0"
+contains "with engines off" "$(app_env)" "HARNESS_ENGINE_RUNS=false"
+contains "and says why" "$OUT" "the engine images are built for x86_64 only"
+lacks "and does not send the user to a command that cannot work" "$OUT" "finish with ./install.sh --enable-engines"
+new_install arm-claude repo
+cc_versions "$CC_NEW"
+run_install --add-claude-code
+RUN_ENV=()
+lacks "Claude Code's image on arm64: refused" "$RC" "0"
+contains "saying why" "$OUT" "Claude Code's image is built for x86_64 only, and Docker here runs aarch64"
+eq "nothing is built" "$(cat "$BUILD_LOG")" ""
+
+echo "== EN-48 the wizard offers engines only where they can run =="
+(
+  for fn in engines_build_arch_gap engines_host_reason; do eval "$(extract_fn "$fn" "$INSTALLER")"; done
+  env_unquoted() { printf '%s' "${SAVED_WITHOUT_GVISOR:-}"; }
+  docker() {
+    case "$*" in *Architecture*) echo "$D_ARCH" ;; *OperatingSystem*) echo "$D_OS" ;; *Runtimes*) echo "$D_RUNTIMES" ;; *SecurityOptions*) echo "$D_SECURITY" ;; esac
+  }
+  unset DOCKER_DEFAULT_PLATFORM PIPESHUB_ENGINES_WITHOUT_GVISOR
+  host() { IS_MACOS=false; IS_WINDOWS=false; IS_WSL=false; D_ARCH=x86_64; D_OS="Ubuntu 24.04"; D_RUNTIMES='{"runc":{}}'; D_SECURITY='["name=seccomp"]'; }
+  gvisor="they run under gVisor, which needs a Linux server with Docker Engine, not rootless"
+  host; eq "an x86_64 Docker Engine without gVisor (the installer offers it)" "$(engines_host_reason)" ""
+  D_ARCH=aarch64; eq "an arm64 server" "$(engines_host_reason)" "their images are built for x86_64 only, and Docker here runs aarch64"
+  eq "an arm64 server building for amd64" "$(DOCKER_DEFAULT_PLATFORM=linux/amd64 engines_host_reason)" ""
+  host; D_ARCH=""; eq "an architecture Docker does not say" "$(engines_host_reason)" ""
+  host; D_OS="Docker Desktop"; eq "Docker Desktop" "$(engines_host_reason)" "$gvisor"
+  eq "Docker Desktop with the dev setting" "$(PIPESHUB_ENGINES_WITHOUT_GVISOR=true engines_host_reason)" ""
+  eq "or with it saved in .env" "$(SAVED_WITHOUT_GVISOR=true engines_host_reason)" ""
+  host; D_SECURITY='["name=rootless"]'; eq "rootless Docker" "$(engines_host_reason)" "$gvisor"
+  host; IS_WSL=true; eq "WSL" "$(engines_host_reason)" "$gvisor"
+  host; IS_MACOS=true; eq "macOS" "$(engines_host_reason)" "$gvisor"
+  D_RUNTIMES='{"runc":{},"runsc":{}}'; eq "macOS with a Docker that has gVisor" "$(engines_host_reason)" ""
+)
+OFFER="Enable coding engines (Codex, OpenCode)?"
+RUN_STDIN="$TMP_ROOT/enter"
+for _ in $(seq 1 80); do echo; done >"$RUN_STDIN"
+NO_RUNSC='RUNTIMES_JSON={"runc":{"path":"runc"}}'
+# A fresh interactive wizard on a Mac with memory and cores to spare, Enter at every prompt.
+wizard() { # args: extra environment...
+  rm -f "$WORK/.env"*
+  RUN_ENV=("$NO_RUNSC" DOCKER_ROOT=/nonexistent/docker "$@")
+  run_install --print-env-only
+  RUN_ENV=()
+}
+new_install offer repo
+printf '#!/bin/sh\ncase "$1" in -m) echo arm64 ;; *) echo Darwin ;; esac\n' >"$BIN/uname"
+printf '#!/bin/sh\ncase "$*" in *memsize*) echo 34359738368 ;; *) echo 8 ;; esac\n' >"$BIN/sysctl"
+chmod +x "$BIN/uname" "$BIN/sysctl"
+wizard DOCKER_ARCH=aarch64
+eq "an Apple silicon Mac: the wizard runs to the end" "$RC" "0"
+lacks "engines are not offered" "$OUT" "$OFFER"
+contains "and it says why" "$OUT" "are not offered on this machine: their images are built for x86_64 only, and Docker here runs aarch64"
+eq "no engine key is written" "$(grep -cE '^(PIPESHUB_ENGINES|HARNESS_ENGINE_RUNS)=' "$WORK/.env")" "0"
+lacks "nor is the command that turns them on" "$OUT" "--enable-engines"
+lacks "Docker's folder, inside its VM, is not read as a full disk" "$OUT" "/nonexistent/docker"
+wizard PIPESHUB_ENGINES_WITHOUT_GVISOR=true
+contains "an Intel Mac with the dev setting: offered" "$OUT" "$OFFER"
+wizard DOCKER_ARCH=aarch64 PIPESHUB_ENGINES=on
+contains "engines asked for in the environment are still asked about" "$OUT" "$OFFER"
+RUN_STDIN=""
 
 echo "== static =="
 if bash -n "$INSTALLER"; then pass "install.sh parses"; else fail "install.sh parses"; fi
