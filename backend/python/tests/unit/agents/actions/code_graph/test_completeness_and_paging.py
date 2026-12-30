@@ -609,6 +609,31 @@ async def test_a_non_ready_graph_keeps_its_status_when_repo_names_fail(monkeypat
     assert out["graph_status"] == {"g1": "partial"} and out["complete"] is False
 
 
+async def test_a_ready_graph_still_indexing_is_not_complete(monkeypatch) -> None:
+    from app.agents.actions.code_graph import results
+    from app.modules.code_graph import edge_build_trigger
+
+    from .test_graph_status_outcomes import _state
+
+    class Store:
+        def __init__(self, *_a) -> None:
+            pass
+
+        async def read(self, org, group) -> object:
+            return _state("ready")
+
+    async def unfinished(*_a) -> bool:
+        return True
+
+    async def names(groups) -> dict:
+        return {"g1": "repo"}
+    monkeypatch.setattr(results, "BuildStateStore", Store)
+    monkeypatch.setattr(edge_build_trigger, "group_has_unfinished_records", unfinished)
+    out = with_completeness(await results.attach_graph_status({results._GROUPS_KEY: ["g1"]}, None, ORG, names))
+    assert out["graph_status"] == {"repo": "waiting_on_indexing"}
+    assert out["complete"] is False and "graph_status" in out["incomplete_because"]
+
+
 async def test_impact_of_diff_call_sites_are_read_before_the_commit_is_set(monkeypatch, ready) -> None:
     _unlinked_search(monkeypatch)
     seen: dict = {}
