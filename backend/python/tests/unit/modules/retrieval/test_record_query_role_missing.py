@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from app.agents.actions.knowledge_graph.ops.record_query import render
-from app.modules.retrieval.record_query import policy
+from app.modules.retrieval.record_query import engine, policy
 from app.modules.retrieval.record_query.engine import run_record_query
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import pushdown
@@ -22,6 +22,13 @@ from tests.unit.modules.retrieval.record_query_conformance.graph import (
 )
 
 ASSIGNED, REPORTED = "ASSIGNED_TO", "REPORTED_BY"
+
+
+@pytest.fixture(autouse=True)
+def _no_wait_for_a_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(engine, "ROLE_CHECK_WAIT_SECONDS", 0.0)
+
+
 UNASSIGNED = {"person": {"role": "assignee", "missing": True}}
 
 
@@ -58,10 +65,43 @@ async def test_a_record_type_the_connector_writes_no_assignee_for_is_unknown_nev
     assert policy.ROLE_NOT_WRITTEN.format(n=1, role="assignee") in render(q, result)
 
 
+async def test_the_first_question_waits_for_the_check_it_starts(monkeypatch: pytest.MonkeyPatch) -> None:
+    g = tracker(known=False)
+
+    async def backfill(org_id: str, app_id: str, *, limit: int = 500) -> bool:
+        g.carriers[app_id] = frozenset({f"TICKET:{ASSIGNED}"})
+        return True
+
+    monkeypatch.setattr(engine, "ROLE_CHECK_WAIT_SECONDS", 5.0)
+    monkeypatch.setattr(g, "backfill_role_carriers", backfill)
+    q, result = await ask(g, [UNASSIGNED])
+    assert ids(result) == {"T2", "T3"} and not result.roles_unchecked
+    assert "Total: 2 matching records you can open (exact)" in render(q, result)
+
+
 async def test_a_connector_whose_roles_are_not_known_yet_decides_nothing() -> None:
-    _, result = await ask(tracker(known=False), [UNASSIGNED])
+    q, result = await ask(tracker(known=False), [UNASSIGNED])
     # The assigned ticket is a known miss either way; the rest are undecided.
-    assert result.total == 0 and result.unknown == {"assignee": 3}
+    assert result.total == 0 and result.unknown == {"assignee": 3} == result.roles_unchecked
+    text = render(q, result)
+    assert policy.ROLE_NOT_CHECKED.format(n=3, role="assignee") in text and "Not counted" not in text
+
+
+async def test_two_roles_are_said_in_the_same_order_every_time() -> None:
+    q, result = await ask(tracker(known=False), [UNASSIGNED, {"person": {"role": "reporter", "missing": True}}])
+    assert result.roles_unchecked == {"assignee": 2, "reporter": 2}  # the ticket nobody is named on, and the file
+    said = [policy.ROLE_NOT_CHECKED.format(n=2, role=role) for role in ("assignee", "reporter")]
+    for order in (("assignee", "reporter"), ("reporter", "assignee")):  # as a set of names may give them
+        again = result.model_copy(update={"unknown": {role: result.unknown[role] for role in order}})
+        assert [line for line in render(q, again).splitlines() if line.startswith("Not checked yet")] == said
+
+
+async def test_a_zero_beside_records_nobody_could_judge_is_not_called_exact() -> None:
+    q, result = await ask(tracker(), [UNASSIGNED, {"field": "record_type", "in": ["FILE"]}])
+    assert result.total == 0 and result.unknown == {"assignee": 1} and not result.roles_unchecked
+    text = render(q, result)
+    assert f"Total: 0 matching records you can open ({policy.ROLES_NOT_JUDGED})" in text
+    assert policy.ROLE_NOT_WRITTEN.format(n=1, role="assignee") in text and "(exact)" not in text
 
 
 async def test_someone_holds_it_is_the_complement_over_records_that_carry_the_role() -> None:

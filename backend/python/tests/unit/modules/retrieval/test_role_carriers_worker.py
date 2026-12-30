@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
@@ -60,6 +61,44 @@ class _Graph:
             return outcome
         self.pages -= 1
         return self.pages <= 0
+
+
+class _Ending(_Graph):
+    """Done after ``pages`` pages, and says so to the next read of the roles."""
+
+    async def get_role_carriers(self, org_id: str, app_ids: list[str]) -> dict[str, frozenset[str] | None]:
+        self.reads = getattr(self, "reads", 0) + 1
+        return {a: None if self.pages > 0 else frozenset({"TICKET:ASSIGNED_TO"}) for a in app_ids}
+
+
+async def test_a_question_waits_for_a_backfill_that_ends_in_time_and_no_longer(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(role_carriers, "WAIT_STEP_SECONDS", 0.01)
+    known = asyncio.wait_for(known_role_carriers(_Ending(pages=3), "org", ["gm"], wait_seconds=60), 5)
+    assert await known == {"gm": frozenset({"TICKET:ASSIGNED_TO"})}
+
+
+async def test_a_backfill_another_process_ends_is_waited_for_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(role_carriers, "WAIT_STEP_SECONDS", 0.01)
+    graph = _Ending(pages=1, outcomes=[None])  # held elsewhere
+    asyncio.get_running_loop().call_later(0.05, setattr, graph, "pages", 0)
+    assert await asyncio.wait_for(known_role_carriers(graph, "org", ["gm"], wait_seconds=60), 5)
+
+
+async def test_a_question_gives_up_after_its_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(role_carriers, "WAIT_STEP_SECONDS", 0.01)
+    graph = _Ending(pages=1_000_000)
+    began = time.monotonic()
+    assert await known_role_carriers(graph, "org", ["gm"], wait_seconds=0.1) == {}
+    assert 0.1 <= time.monotonic() - began < 2 and graph.reads > 1
+
+
+async def test_a_backfill_that_just_failed_is_not_waited_for(_fresh_worker: _Work, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(role_carriers, "WAIT_STEP_SECONDS", 0.01)
+    graph = _Ending(pages=1, outcomes=[RuntimeError("store down")])
+    assert await asyncio.wait_for(known_role_carriers(graph, "org", ["gm"], wait_seconds=60), 5) == {}
+    reads = graph.reads
+    assert await asyncio.wait_for(known_role_carriers(graph, "org", ["gm"], wait_seconds=60), 5) == {}
+    assert graph.reads == reads + 1 and graph.calls == 1
 
 
 async def _drained(work: _Work) -> None:

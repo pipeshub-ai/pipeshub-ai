@@ -43,6 +43,8 @@ RETRY_AFTER_SECONDS = 300.0
 # A connector another process is paging is not asked about again before this.
 HELD_ELSEWHERE_RETRY_SECONDS = 30.0
 _MAX_LOOP_PAUSE_SECONDS = 5.0
+# Between two looks at a backfill that is waited for.
+WAIT_STEP_SECONDS = 0.1
 
 
 class _Backfills:
@@ -59,10 +61,13 @@ _backfills = _Backfills()
 
 
 async def known_role_carriers(
-    graph: IGraphDBProvider, org_id: str, app_ids: Iterable[str],
+    graph: IGraphDBProvider, org_id: str, app_ids: Iterable[str], *, wait_seconds: float = 0.0,
 ) -> dict[str, frozenset[str]]:
     """The exact pairs of each connector in ``app_ids`` that has them; one
-    left out decides nothing. Never raises: a failed read decides nothing."""
+    left out decides nothing. Never raises: a failed read decides nothing.
+
+    ``wait_seconds``: how long to wait for the backfill of one that has none, here or in another process: most take a
+    second. One whose backfill failed a short while ago is not waited for."""
     wanted = sorted({a for a in app_ids if a})
     if not wanted:
         return {}
@@ -71,9 +76,17 @@ async def known_role_carriers(
     except Exception as exc:  # every hit stays possible
         logger.info("role carriers: not read (%s) apps=%d", type(exc).__name__, len(wanted))
         return {}
-    for app_id, pairs in stored.items():
-        if pairs is None:
+    until = time.monotonic() + wait_seconds
+    while pending := [app_id for app_id, pairs in stored.items() if pairs is None]:
+        for app_id in pending:
             _queue_backfill(graph, org_id, app_id)
+        now = time.monotonic()
+        coming = [a for a in pending if _backfills.retry_at.get((org_id, a), 0.0) - now <= HELD_ELSEWHERE_RETRY_SECONDS]
+        if now >= until or not coming:
+            break
+        await asyncio.sleep(min(WAIT_STEP_SECONDS, until - now))
+        with contextlib.suppress(Exception):  # as unknown as before
+            stored |= await graph.get_role_carriers(org_id, coming)
     return {app_id: pairs for app_id, pairs in stored.items() if pairs is not None}
 
 

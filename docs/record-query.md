@@ -1397,7 +1397,13 @@ It is a bounded hybrid search beside the engine
   keeps more hits for the judge, it never drops one. Once complete, a mail
   found for "assigned to Mira" is a miss, not a candidate for the judge:
   live, all 20 possible matches the judge marked unclear for that question
-  were mail, files, pages or deals. On ArangoDB an edge that names a record
+  were mail, files, pages or deals. A question whether anyone holds a role
+  waits up to two seconds for a backfill that is on its way, here or in
+  another process, and is not decided before it is complete: its total then
+  says "not complete yet", not "exact", and one line says how many of the
+  records the user can open are not checked yet, apart from those whose
+  source writes no such role. A zero beside records of the second kind is
+  not called exact either. On ArangoDB an edge that names a record
   the write cannot read fails the batch, since its pair could not be noted.
   When an edge type joins the set (`ROLE_CARRIERS_ADDED_EDGE_TYPES`), a
   connector completed under the set before it
