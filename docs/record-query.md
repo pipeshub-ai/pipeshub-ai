@@ -1182,7 +1182,8 @@ It is a bounded hybrid search beside the engine
   another value of an attribute, outside the window or container) drops it, as
   does a type that never carries a field a condition asks about (a file, for a
   label) and, for an assignee, a ticket nobody is assigned to whose connector
-  is known to write assignees (as "nobody holds the role" is decided); what the graph cannot tell (no
+  is known to write assignees, unless the ticket itself names an assignee the
+  sync could not link (`assigneeStated`); what the graph cannot tell (no
   person or organisation edge, no field, not classified, no extracted
   mention) makes it a possible match.
 - **Role carriers**: a missing person edge is unknown only for a record type

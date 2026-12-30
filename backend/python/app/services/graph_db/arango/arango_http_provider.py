@@ -28382,6 +28382,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         "hasIndexedCopy": r.hasIndexedCopy,
                         "virtualRecordId": r.virtualRecordId, "contentRev": r.contentRev, "mimeType": r.mimeType,
                         "commenterCount": r.commenterCount, "commenterEdges": commenterEdges,
+                        "assigneeStated": t != null AND ((t.assignee || "") != "" OR (t.assigneeEmail || "") != ""
+                                                         OR LENGTH(t.assignee_source_id || []) > 0),
                         "entities": entities,{parent_ids}
                     }}"""
 

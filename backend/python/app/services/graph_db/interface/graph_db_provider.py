@@ -11647,6 +11647,8 @@ class IGraphDBProvider(ABC):
           ``commenterEdges``, the number of the record's ``COMMENTED_BY``
           edges to a person of the org, counted in the store (``people`` is
           capped, so it is never counted from there);
+          ``assigneeStated``, whether the Ticket node names an assignee (a name,
+          an email or a source id), linked by an edge or not; False without one;
           ``entities``: ``[{type, id}]``, the entities of ``pushdown`` of a
           ``CLASSIFIED_ENTITY_TYPES`` type the record links to, since the
           scan also passes records not classified yet.

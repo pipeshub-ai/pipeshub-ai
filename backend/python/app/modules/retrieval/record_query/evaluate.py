@@ -442,8 +442,10 @@ def _commenters_all_linked(row: Row) -> bool:
     return isinstance(count, int) and not isinstance(count, bool) and isinstance(edges, int) and count == edges
 
 
-# Sync writes whoever a source names in this role, member or not, so nobody on record is nobody assigned.
+# Sync links whoever a source names in this role, member or not, so nobody linked is nobody assigned, unless the ticket
+# itself names an assignee: a person that could not be written is skipped and the record saved without the edge.
 ASSIGNEE = "assignee"
+ASSIGNEE_STATED_ROW_KEY = "assigneeStated"
 
 
 def _person(
@@ -461,8 +463,8 @@ def _person(
     if carried is not None and not any(f"{row.get('recordType')}:{edge}" in carried for edge in edges):
         # No record of this type from this connector ever has the role: a missed edge is impossible.
         return Verdict(False)
-    if nobody_is_known and carried is not None and not in_role:
-        # Its connector writes the role for this type and wrote nobody: "nobody assigned" holds for it (``_role_held``).
+    if nobody_is_known and carried is not None and not in_role and not row.get(ASSIGNEE_STATED_ROW_KEY):
+        # Its connector writes the role for this type, and neither an edge nor the ticket names anyone.
         return Verdict(False)
     return Verdict(None, frozenset({"person"}))
 
