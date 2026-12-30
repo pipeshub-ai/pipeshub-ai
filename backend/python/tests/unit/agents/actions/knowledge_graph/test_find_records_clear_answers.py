@@ -25,7 +25,6 @@ from app.agents.agent_loop.knowledge_graph_policy import (
     KnowledgeGraphPolicy,
 )
 from app.connectors.utils.value_mapper import ValueMapper
-from app.modules.retrieval.entity_permissions import EntityAccessError
 from app.modules.retrieval.record_fields import VALUE_ALIASES
 from app.modules.retrieval.record_query import policy
 from app.modules.retrieval.record_query.model import day_start_ms
@@ -281,7 +280,7 @@ class TestAContainersIdWhereARecordIsNeeded:
 class TestARoleStillBeingChecked:
     """The first "nobody assigned" question to a source starts the check that tells who may hold the role at all."""
 
-    NOBODY = {"person": {"role": "assignee", "missing": True}}  # noqa: RUF012
+    NOBODY = {"person": {"role": "assignee", "missing": True}}
 
     @staticmethod
     def tracker(*known: str) -> Graph:
