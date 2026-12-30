@@ -107,3 +107,25 @@ async def test_callers_reached_through_a_binding_are_named_as_a_binding_not_an_o
     assert out["through_bindings"]["by_declaration"] == {
         "src/Calc.java::method:Calc.add": [{"file_path": "src/Use.java", "qualified_name": "method:Use.twice", "line": 4}]}
     assert "binding" in out["through_bindings"]["note"]
+
+
+async def test_a_base_reached_past_a_binding_is_named_as_a_binding(monkeypatch) -> None:
+    """impl -BINDS-> Calc.add -OVERRIDES-> Api.add: Api.add's callers reach the C function through the binding."""
+    async def neighbours(**kwargs) -> dict:
+        if kwargs["edge_types"] == ["OVERRIDES", "BINDS"]:
+            return {"neighbors": [
+                {"file_path": "src/Api.java", "qualified_name": "method:Api.add", "relation": "OVERRIDES", "hop": 2,
+                 "via": "src/Calc.java#method:Calc.add"},
+                {"file_path": "src/Calc.java", "qualified_name": "method:Calc.add", "relation": "BINDS", "hop": 1}]}
+        if kwargs["qualified_name"] == "method:Api.add":
+            return {"neighbors": [{"file_path": "src/Client.java", "qualified_name": "method:Client.run", "line": 7}]}
+        return {"neighbors": []}
+
+    monkeypatch.setattr(cg, "get_neighbour_impl", neighbours)
+    tool = cg.CodeGraph({"org_id": ORG, "user_id": USER, "graph_provider": FakeGraphProvider(), "blob_store": object()})
+    out = await tool._with_dispatch({"neighbors": []}, CONN, "jni/calc.c", None, "function:Java_com_example_Calc_add",
+                                    include_tests=False)
+    assert "through_overridden_methods" not in out
+    assert out["through_bindings"]["by_declaration"] == {
+        "src/Api.java::method:Api.add": [{"file_path": "src/Client.java", "qualified_name": "method:Client.run",
+                                          "line": 7}]}

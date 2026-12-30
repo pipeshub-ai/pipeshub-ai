@@ -1074,5 +1074,8 @@ def _by_file(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 # Reached through the declared method it calls (an interface's, or a binding's declaration in another
                 # language): says why that caller is listed.
                 entry.setdefault(via, {}).setdefault(row.get("qualified_name"), row[via])
+        if row.get("binding"):
+            # A call linked across languages by convention (jni, py): inferred, not a parser-proven caller.
+            entry.setdefault("binding", {}).setdefault(row.get("qualified_name"), row["binding"])
         entry["nearest_hop"] = min(entry["nearest_hop"], row.get("hop") or 1)
     return sorted(by_file.values(), key=lambda f: (f["nearest_hop"], f["file_path"]))

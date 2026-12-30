@@ -224,3 +224,21 @@ async def test_a_caller_of_the_interface_a_native_method_implements_is_reached_v
     files = _files(await _impact(g))
     assert files["src/Client.java"]["via_binding"] == {"method:Client.run": "src/Api.java#method:Api.add"}
     assert "via_override" not in files["src/Client.java"]
+
+
+async def test_a_direct_call_linked_across_languages_keeps_its_binding_in_impact(monkeypatch) -> None:
+    """run.py's call linked straight to the C++ implementation by a pybind11 binding: inferred, and the file says so."""
+    monkeypatch.setattr(tb, "SYMBOLS", {"k_impl": ("rec-i", "src/impl.cpp", "function", "add", None),
+                                        "k_run": ("rec-r", "pkg/run.py", "function", "run", None)})
+    files = _files(await _impact(_graph(("k_run", "k_impl", "CALLS", {"binding": "py"})), path="src/impl.cpp",
+                                 name="function:add"))
+    assert files["pkg/run.py"]["binding"] == {"function:run": "py"}
+
+
+def test_a_file_reached_from_two_changes_keeps_every_binding_reason() -> None:
+    from app.agents.actions.code_graph.diff_impact import _merge
+    merged = _merge([[{"file_path": "a.py", "symbols": ["function:x"], "nearest_hop": 1}],
+                     [{"file_path": "a.py", "symbols": ["function:y"], "nearest_hop": 2, "binding": {"function:y": "py"},
+                       "via_binding": {"function:y": "m.pyi#function:y"}}]])
+    assert merged[0]["binding"] == {"function:y": "py"}
+    assert merged[0]["via_binding"] == {"function:y": "m.pyi#function:y"}

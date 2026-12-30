@@ -1437,8 +1437,15 @@ class CodeGraph:
                 self._log.warning("codegraph: overridden methods of %s unavailable: %s",
                                   qualified_name, up["error"])
             partial = bool(up.get("error") or up.get("truncated"))
-            bases = [(n["file_path"], n["qualified_name"], n["relation"]) for n in up.get("neighbors") or []
-                     if n.get("relation") in ("OVERRIDES", "BINDS") and n.get("file_path") and n.get("qualified_name")]
+            ups = [n for n in up.get("neighbors") or []
+                   if n.get("relation") in ("OVERRIDES", "BINDS") and n.get("file_path") and n.get("qualified_name")]
+            # A base past a binding (impl -BINDS-> native -OVERRIDES-> interface) is reached through the binding too.
+            crossed: set[str] = set()
+            for n in sorted(ups, key=lambda n: n.get("hop") or 1):
+                if n["relation"] == "BINDS" or n.get("via") in crossed:
+                    crossed.add(f"{n['file_path']}#{n['qualified_name']}")
+            bases = [(n["file_path"], n["qualified_name"],
+                      "BINDS" if f"{n['file_path']}#{n['qualified_name']}" in crossed else n["relation"]) for n in ups]
             for base_path, base_name, relation in bases:
                 walk = await get_neighbour_impl(**common, file_path=base_path, qualified_name=base_name,
                                                 direction="inbound", edge_types=["CALLS"], depth=1)
