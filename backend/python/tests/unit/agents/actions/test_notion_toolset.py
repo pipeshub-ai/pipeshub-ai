@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import threading
 from collections.abc import Iterator
 from typing import Any
@@ -11,6 +12,7 @@ import pytest
 
 from app.sources.client.notion.notion import NotionResponse
 from app.utils.error_class import failure_reason
+from tests.support.log_capture import assert_not_logged, failure_line
 
 
 def _ok(body: object) -> MagicMock:
@@ -141,7 +143,9 @@ def test_get_page_content_follows_the_cursor(tool: tuple[Any, MagicMock]) -> Non
     assert ds.retrieve_block_children.await_args_list[1].kwargs["start_cursor"] == "b2"
 
 
-_RAISED = "token secret_abc123 filter value Alice <alice@example.test>"
+_TOKEN, _FIRST, _LAST, _EMAIL = "secret_abc123", "Alice", "Moreau", "alice.moreau@example.test"
+_SENTINELS = (_TOKEN, _FIRST, _LAST, _EMAIL)
+_RAISED = f"token {_TOKEN} filter value {_FIRST} {_LAST} <{_EMAIL}>"
 
 _CALLS: list[tuple[str, str, tuple[Any, ...]]] = [
     ("create_page", "create_page", ("parent", "Title")),
@@ -167,9 +171,10 @@ def test_a_tool_call_that_raises_answers_and_logs_no_exception_text(
     with caplog.at_level("DEBUG"):
         ok, raw = asyncio.run(getattr(t, method)(*args))
     assert not ok
-    body = json.loads(raw)
-    assert body == {"error": failure_reason(RuntimeError(_RAISED))} and "secret_abc123" not in raw and "Alice" not in raw
-    assert "secret_abc123" not in caplog.text and "Alice" not in caplog.text
+    assert json.loads(raw) == {"error": failure_reason(RuntimeError(_RAISED))}
+    assert not any(v.lower() in raw.lower() for v in _SENTINELS)
+    failure_line(caplog.records, "notion.tool.failed", "internal", logging.ERROR, *_SENTINELS, handler="_failed")
+    assert_not_logged(caplog.records, *_SENTINELS)
 
 
 class _Unreadable:
@@ -183,8 +188,14 @@ class _Unreadable:
         raise RuntimeError(_RAISED)
 
 
-def test_a_response_that_cannot_be_read_answers_no_exception_text(tool: tuple[Any, MagicMock]) -> None:
+def test_a_response_that_cannot_be_read_answers_no_exception_text(
+    tool: tuple[Any, MagicMock], caplog: pytest.LogCaptureFixture,
+) -> None:
     t, ds = tool
     ds.retrieve_user = AsyncMock(return_value=_Unreadable())
-    ok, raw = asyncio.run(t.retrieve_user("u1"))
+    with caplog.at_level("DEBUG"):
+        ok, raw = asyncio.run(t.retrieve_user("u1"))
     assert not ok and json.loads(raw) == {"error": failure_reason(RuntimeError(_RAISED))}
+    fields = failure_line(caplog.records, "notion.tool.failed", "internal", logging.ERROR, *_SENTINELS, handler="_failed")
+    assert fields["operation"] == "handling_response"
+    assert_not_logged(caplog.records, *_SENTINELS)
