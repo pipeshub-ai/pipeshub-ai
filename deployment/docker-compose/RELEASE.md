@@ -145,9 +145,10 @@ A release waits for two approvals, both after every check has passed: `sign`
 (environment `release-signing`), then `promote` (`dockerhub-publish`). Creating
 the tag is the go-ahead for its builds, and the chart, the GHCR copies and the
 offline bundles follow the promotion on their own (`release-build`, which has no
-reviewer and accepts only `v*` tags). A run started by hand waits for an approval
-before it builds. A fork that signs with a key (kept in `release-signing`)
-approves its offline bundles too. Tag only commits on `main` or `release/*`: a
+reviewer and accepts only `v*` tags). A run started with "Run workflow"
+waits for an approval before it builds; re-running a pushed tag's run does not. A
+fork that signs with a key (kept in `release-signing`) approves its offline
+bundles too. Tag only commits on `main` or `release/*`: a
 tagged commit runs its own copy of the workflow, with the Docker Hub token.
 
 A stable release is refused before anything is built unless it runs from its
