@@ -145,6 +145,8 @@ class _Folders:
                 return folder_id
             # Another upload of this session saved first: another folder's id, or this one's.
             await self.load()
+            if isinstance(self.saved, dict) and self.saved.get("kbId") != self.kb_id:
+                break  # the collection was deleted and made again meanwhile: the retry goes to the new one
             saved = self._entry(slot)
             if saved:
                 # It may have found the folder made here by its name, and saved that.

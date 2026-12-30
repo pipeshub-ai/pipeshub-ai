@@ -314,6 +314,18 @@ def test_a_lost_race_for_the_folder_keeps_the_one_that_was_saved(client, server,
     assert ("agent:other" in saved) == (winner == "another slot")
 
 
+def test_an_upload_to_a_replaced_collection_leaves_the_new_ones_folders_alone(client, server) -> None:
+    key = f"{R.service.collection_key('org1', 'ana')}/{SID}"
+    theirs = {"kbId": "new", "folders": {"session": {"id": "f", "name": "n", "wanted": "n", "at": 1}}}
+
+    def replaced_meanwhile(kb_id: str, name: str, *_a) -> dict:
+        server.config.data[key] = theirs
+        return server._folder(kb_id, None, name)
+
+    server.kb_service.create_folder_in_kb.side_effect = replaced_meanwhile
+    assert send(client).status_code == 503 and server.config.data[key] == theirs
+
+
 def test_a_race_that_does_not_end_is_a_503_and_keeps_the_folder(client, server) -> None:
     server.config.data[R.service.collection_key("org1", "ana")] = {"kbId": "kb0"}
     server.kbs["kb0"] = {"id": "kb0", "orgId": "org1"}
