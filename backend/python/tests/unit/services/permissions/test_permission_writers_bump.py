@@ -371,6 +371,9 @@ def test_a_handler_bumps_before_the_cleanup_that_follows_its_write() -> None:
                        for n in ast.walk(_function(tree, name)) if isinstance(n, ast.Call))
         order = [c for _, c in calls]
         assert order.index("notify_principals_changed") < order.index(cleanup), name
+        if name == "_handle_app_disabled":
+            # Moves no person's epoch (the event names none), so the connector's epoch must move for the epoch-keyed caches.
+            assert order.index("notify_connector_permissions_changed") < order.index(cleanup), name
 
 
 def test_the_webhook_group_member_writer_moves_the_version() -> None:

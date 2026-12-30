@@ -39,8 +39,8 @@ from app.modules.retrieval.allowed_scope import Scope
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.person_roles import (
     AUTHOR_FACET_ROLES,
-    PERSON_ROLES,
-    ROLE_NAMES,
+    OFFERED_ROLE_NAMES,
+    OFFERED_ROLES,
 )
 
 _TOOLS = ("search", "search_timeline", "summarize", "navigate")
@@ -107,9 +107,9 @@ def test_schema_enum_from_registry(tool: str) -> None:
     meta = getattr(getattr(KnowledgeGraph, tool), TOOL_META_ATTR)
     param = next(p for p in meta.parameters if p.name == "people")
     assert param.required is False and param.max_items == MAX_PEOPLE_ARGS == 3
-    assert param.items["properties"]["roles"]["items"]["enum"] == list(ROLE_NAMES)
+    assert param.items["properties"]["roles"]["items"]["enum"] == list(OFFERED_ROLE_NAMES)
     assert param.items["required"] == ["person", "roles"]
-    for role in PERSON_ROLES:
+    for role in OFFERED_ROLES:
         assert f"{role.name}: {role.description}" in param.description
     prop = _schema(tool)["properties"]["people"]
     # The cap is in the description and enforced by the server, never sent as `maxItems`: models read that keyword

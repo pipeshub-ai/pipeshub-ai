@@ -17,14 +17,17 @@ from app.modules.reconciliation.service import (
     ReconciliationMetadata,
     ReconciliationService,
 )
-from app.modules.transformers.blob_storage import StorageLookupUnavailableError
 from app.modules.transformers.block_container_validator import BlockContainerValidator
 from app.modules.transformers.document_extraction import DocumentExtraction
-from app.modules.transformers.sink_orchestrator import SinkOrchestrator
+from app.modules.transformers.sink_orchestrator import (
+    SinkOrchestrator,
+    clear_vectors_and_metadata,
+)
 from app.modules.transformers.transformer import (
     ENRICHMENT_DEFERRED,
     ENRICHMENT_FOLLOWS,
     STORE_ONLY,
+    SYMBOLS_ONLY,
     ReconciliationContext,
     TransformContext,
 )
@@ -222,57 +225,8 @@ class IndexingPipeline:
                 record_id = record.id
 
                 # For reconciliation-enabled 1:1 updates, clean up old vectors and metadata
-                if (
-                    not store_only
-                    and ctx.event_type in (EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value)
-                    and ctx.prev_virtual_record_id
-                    and ctx.prev_virtual_record_id == record.virtual_record_id
-                ):
-                    # Another file may have taken this copy since the run chose to write in place: its points and its block list stay then.
-                    async with holding_for_write(
-                        self.sink_orchestrator.graph_provider, record.org_id, record.virtual_record_id, record.id
-                    ):
-                        try:
-                            await self.sink_orchestrator.vector_store.purge_record_vectors(
-                                record.org_id, record.virtual_record_id, record
-                            )
-                            self.logger.debug(
-                                f"Deleted old embeddings for empty document update (1:1): "
-                                f"{record.virtual_record_id}"
-                            )
-                            # Save empty reconciliation metadata so future diffs
-                            # start clean. document_path is derived from
-                            # content's actual current location (not guessed) so
-                            # metadata stays selectable by future move-tree
-                            # operations -- see blob_storage.py's apply()'s
-                            # actual_storage_path tracking and
-                            # get_actual_content_path().
-                            empty_metadata = ReconciliationMetadata().to_dict()
-                            # The metadata must still be emptied, or the next update
-                            # diffs against stale block hashes and skips re-embedding.
-                            # With the content's path unknown, only an existing
-                            # metadata document is updated: none is created at a
-                            # guessed path, away from the content it describes.
-                            try:
-                                actual_content_path = await self.sink_orchestrator.blob_storage.get_actual_content_path(
-                                    record.org_id, record.virtual_record_id
-                                )
-                                path_known = True
-                            except StorageLookupUnavailableError:
-                                actual_content_path, path_known = None, False
-                            await self.sink_orchestrator.blob_storage.save_reconciliation_metadata(
-                                record.org_id, record_id, record.virtual_record_id, empty_metadata,
-                                document_path=actual_content_path,
-                                connector_id=getattr(record, "connector_id", None),
-                                record_group_id=getattr(record, "record_group_id", None),
-                                create_if_missing=path_known,
-                            )
-                        except (StorageLookupUnavailableError, VirtualRecordBusy):
-                            raise  # the event is retried; stale metadata must not stay, and the old points must not stay searchable
-                        except Exception as e:
-                            self.logger.warning(
-                                f"Failed to clean up old vectors for empty document: {error_text(e)}"
-                            )
+                if not store_only:
+                    await clear_vectors_and_metadata(self.sink_orchestrator, ctx, self.logger)
 
                 status_fields = {
                     **(cleared_fields() if current_attempt() is not None else {}),
@@ -310,7 +264,8 @@ class IndexingPipeline:
                     )
                 return
 
-            if ctx.reconciliation_context is None and not store_only:
+            symbols_only = bool(ctx.settings.get(SYMBOLS_ONLY))
+            if ctx.reconciliation_context is None and not (store_only or symbols_only):
                 with stage("reconcile"):
                     ctx.reconciliation_context = await IndexingPipeline.build_reconciliation_context(
                         ctx, self.logger, self.sink_orchestrator
@@ -319,7 +274,8 @@ class IndexingPipeline:
             # Phase 1: Index (VectorStore + BlobStorage)
             # Document becomes searchable after this call; enrichment follows as
             # the classify stage.
-            if store_only:
+            if store_only or symbols_only:
+                # Symbols-only (generated code): indexed, never embedded or handed to the stages (no classification).
                 await self._index(ctx)
                 return
             ctx.settings = {**ctx.settings, ENRICHMENT_FOLLOWS: True}

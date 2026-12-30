@@ -25,6 +25,19 @@ describe('fieldsInUse', () => {
   });
 });
 
+describe('a field shown only with a switch on', () => {
+  it('follows the switch, not its default, once it is off', () => {
+    const switched = [
+      field('isReasoning', { fieldType: 'BOOLEAN', defaultValue: true }),
+      field('defaultReasoningEffort', { showWhen: { field: 'isReasoning', equals: 'true' } }),
+    ];
+    const shown = (values: Record<string, unknown>) => fieldsInUse(switched, values).map((f) => f.name);
+    expect(shown({ isReasoning: false })).toEqual(['isReasoning']);
+    expect(shown({ isReasoning: true })).toContain('defaultReasoningEffort');
+    expect(shown({})).toContain('defaultReasoningEffort');
+  });
+});
+
 describe('signInDropsSavedKey', () => {
   it('is true only when the chosen sign-in hides a key field', () => {
     expect(signInDropsSavedKey(fields, { authMethod: 'entraId' })).toBe(true);

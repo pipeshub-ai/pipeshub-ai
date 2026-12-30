@@ -50,6 +50,7 @@ run stops and the next tick resumes from its cursor.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import time
 from collections import defaultdict
@@ -76,6 +77,7 @@ from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
 from app.services.graph_db.common.utils import is_storage_document_id
 from app.services.messaging.utils import MessagingUtils
 from app.services.permissions.structure_generation import note_org_structure_change
+from app.utils.error_class import log_failure
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -545,6 +547,8 @@ class TrashPurger:
             ) is None:
                 owed[record_id] = saved[record_id]
         recovered = len(owed) - len(purged)
+        if recovered:
+            await self._remove_blocks_of_recovered([r for r in owed if r not in {row["id"] for row in purged}])
         run.purged += recovered
         run.pass_purged += recovered
         platform_events.emit("trash.records.purged", result="purged", count=recovered)
@@ -558,6 +562,16 @@ class TrashPurger:
             run.run_id, org_id, len(ids), len(purged), len(kept),
         )
         return True
+
+    async def _remove_blocks_of_recovered(self, record_ids: list[str]) -> None:
+        """The blocks of records whose purge committed but whose answer was lost: the purge's own block delete may not have
+        run. Guarded (a record re-created under the same id keeps its blocks); a failure is left to ``orphanCodeBlocks``."""
+        try:
+            await self.graph.delete_blocks_for_records(record_ids, only_if_record_gone=True, raise_edge_errors=True)
+        except Exception as exc:
+            # Text-free: a driver's message can carry a query or content. Not raised: the record is gone and its events still owe.
+            log_failure(self.logger, "trash_purge.recovered_blocks_not_removed", exc, level=logging.WARNING, include_error_text=False,
+                        records=len(record_ids))
 
     async def _purge_one_by_one(
         self, org_id: str, ids: list[str], run: PurgeRun, cutoff: int, settings: PurgeSettings
@@ -651,6 +665,9 @@ class TrashPurger:
                         record_id, CollectionNames.RECORDS.value, raise_on_error=True
                     ) is None
                 }
+                if gone:
+                    # The process may have stopped between the purge's commit and its own block delete.
+                    await self._remove_blocks_of_recovered(list(gone))
                 if gone and not await self._publish(org_id, gone):
                     return False
             self.logger.info(

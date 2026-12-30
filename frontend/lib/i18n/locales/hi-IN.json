@@ -3593,6 +3593,8 @@
       },
       "modelPickerSelected": "चुने गए मॉडल ({{count}})",
       "modelPickerSelectedHint": "हर मॉडल की जाँच और सहेजना अलग से होता है। यहाँ उसका नाम, कॉन्टेक्स्ट लंबाई और क्षमताएँ सेट करें।",
+      "defaultEffortPlatform": "प्लेटफ़ॉर्म डिफ़ॉल्ट",
+      "defaultEffortHint": "जब कोई चैट या एजेंट विकल्प नहीं चुनता तब उपयोग किया जाता है। जिन मॉडलों में यह सेटिंग नहीं है, वे इसे अनदेखा करते हैं।",
       "modelPickerFieldFor": "{{model}} के लिए {{field}}",
       "modelPickerDefaultFor": "{{model}} को डिफ़ॉल्ट बनाएँ",
       "modelPickerRemoveFor": "{{model}} हटाएँ",

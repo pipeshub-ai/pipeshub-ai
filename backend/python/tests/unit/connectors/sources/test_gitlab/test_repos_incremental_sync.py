@@ -34,6 +34,7 @@ from app.connectors.sources.gitlab.repos import (
     WalkOutcome,
     _classify_compare_diffs,
 )
+from app.modules.parsers.code_parser.path_policy import BUILTIN_RULES_VERSION
 
 from .conftest import (
     branch_res,
@@ -1208,7 +1209,7 @@ class TestPolicyCleanupWithoutWalk:
         c.runtime.paged_list.assert_not_awaited()
         repos._sync_repo_full.assert_not_awaited()
         repos._sync_repo_incremental.assert_awaited_once_with(_PROJECT_ID, _PROJECT_PATH, "old-sha", "new-sha")
-        assert _scheme_writes(c) == [{"folderPolicy": 1, "builtinRules": 1, "keepOnFullSync": True}]
+        assert _scheme_writes(c) == [{"folderPolicy": 1, "builtinRules": BUILTIN_RULES_VERSION, "keepOnFullSync": True}]
 
     async def test_a_vendor_folder_nothing_forces_in_is_removed_and_the_version_written(self) -> None:
         absent = MagicMock(success=False, status_code=404, error="404 File Not Found")
@@ -1222,7 +1223,7 @@ class TestPolicyCleanupWithoutWalk:
         repos._sync_repo_incremental.assert_awaited_once()
 
     @pytest.mark.parametrize("stored", [
-        {"folderPolicy": 1, "builtinRules": 1}, ])
+        {"folderPolicy": 1, "builtinRules": BUILTIN_RULES_VERSION}, ])
     async def test_a_current_version_reads_no_records(self, stored: dict) -> None:
         absent = MagicMock(success=False, status_code=404, error="404 File Not Found")
         c, repos = _policy_world(scheme=stored, gitattributes=absent, stored_folders=self.FOLDERS)
@@ -1233,8 +1234,8 @@ class TestPolicyCleanupWithoutWalk:
         assert _scheme_writes(c) == []
 
     @pytest.mark.parametrize("stored", [
-        {"folderPolicy": 0, "builtinRules": 1}, {"folderPolicy": 1, "builtinRules": 0},
-        {"folderPolicy": 2, "builtinRules": 1}, {"folderPolicy": "1", "builtinRules": 1}, {"folderPolicy": True, "builtinRules": 1},
+        {"folderPolicy": 0, "builtinRules": BUILTIN_RULES_VERSION}, {"folderPolicy": 1, "builtinRules": 0},
+        {"folderPolicy": 2, "builtinRules": BUILTIN_RULES_VERSION}, {"folderPolicy": "1", "builtinRules": BUILTIN_RULES_VERSION}, {"folderPolicy": True, "builtinRules": BUILTIN_RULES_VERSION},
     ])
     async def test_any_other_version_is_cleaned_up(self, stored: dict) -> None:
         absent = MagicMock(success=False, status_code=404, error="404 File Not Found")

@@ -679,6 +679,19 @@ def _reset_reply_ends() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _reset_code_repo_cache() -> Iterator[None]:
+    """The code-graph routes remember, per process, connectors' repos and who may read them. One test's
+    entries must not resolve a repo in another."""
+    module = sys.modules.get("app.agents.actions.code_graph.repo_cache")
+    if module is not None:
+        module.CACHE.reset()
+    yield
+    module = sys.modules.get("app.agents.actions.code_graph.repo_cache")
+    if module is not None:
+        module.CACHE.reset()
+
+
+@pytest.fixture(autouse=True)
 def _reset_log_once() -> Iterator[None]:
     """``log_once`` remembers, per process, when each key last logged. A line throttled in one
     test must not be silenced, or its flag left unset, in another."""

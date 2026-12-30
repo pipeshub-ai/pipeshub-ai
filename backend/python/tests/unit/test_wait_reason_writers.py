@@ -241,6 +241,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/pipeline/worker.py', 'keyword', 'result.reason if status is ProgressStatus.SKIPPED else None'): 1,
     ('modules/pipeline/worker.py', 'keyword', 'result.reason or SUPERSEDED'): 1,
     ('modules/transformers/graphdb.py', 'subscript', 'skip_reason'): 1,
+    ('modules/transformers/sink_orchestrator.py', 'dict', 'GENERATED_SYMBOLS_ONLY'): 1,  # set with COMPLETED, so never shown as a wait
     ('query_main.py', 'dict', "f'{type(warmup_error).__name__}: {warmup_error}'"): 1,
     ('query_main.py', 'dict', 'health.reason'): 1,
     ('schema/arango/documents.py', 'dict', "{'type': ['string', 'null']}"): 2,
@@ -410,6 +411,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'dict', 'prior_reason if isinstance(prior_reason, str) and prior_reason else None'): 2,
     ('services/messaging/kafka/handlers/record.py', 'dict', 'reason'): 2,  # the second: `_note_outage_wait`, the waiting text of a still-QUEUED record
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'auto_index_off'"): 1,  # the run note of a queued event skipped after automatic indexing was turned off
+    ('services/messaging/kafka/handlers/record.py', 'keyword', "'symbols_only'"): 1,  # a vector rebuild's run note, never a record's
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'outage.reason'): 1,  # the queued reason of an outage hand-back (`retry_reason` stores it)
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'connector_inactive'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'connector_missing'"): 1,

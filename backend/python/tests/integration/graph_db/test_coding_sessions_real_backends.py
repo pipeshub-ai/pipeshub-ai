@@ -63,7 +63,7 @@ async def test_a_growing_session_updates_only_its_summary_and_last_part(env) -> 
     assert await store(first) == {"unchanged": 3}, "an old upload that arrives late changes nothing"
     summary = await env.record(first[0].external_id)
     assert summary["recordName"].startswith("Kafka retry never resets") and summary["connectorId"] == env.kb_id
-    assert (await env.graph.get_record_parent_info(summary["_key"]))["id"] == folder_id
+    assert (await env.graph.get_record_parent_info(env.key(first[0].external_id)))["id"] == folder_id
 
 
 async def test_a_session_folder_is_renamed_and_its_delete_is_remembered(env) -> None:  # noqa: F811

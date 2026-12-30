@@ -268,7 +268,7 @@ class TestReasoningEffortKwargs:
 
     @pytest.mark.parametrize("provider", ["gemini", "vertexAI"])
     @pytest.mark.parametrize(
-        "model_name", ["gemini-2.5-flash", "models/gemini-2.0-flash", "gemma-4-31b-it"]
+        "model_name", ["gemini-2.5-flash-image", "models/gemini-2.0-flash", "gemma-4-31b-it"]
     )
     def test_gemini_before_3_gets_no_thinking_level(
         self, provider: str, model_name: str
@@ -280,6 +280,42 @@ class TestReasoningEffortKwargs:
             )
             == {}
         )
+
+    @pytest.mark.parametrize("provider", ["gemini", "vertexAI"])
+    @pytest.mark.parametrize("model_name", ["gemini-2.5-flash", "gemini-2.5-flash-lite", "models/gemini-2.5-pro"])
+    @pytest.mark.parametrize(
+        ("effort", "budget"), [("none", 1024), ("low", 1024), ("medium", 8192), ("high", 24576), ("max", 24576)]
+    )
+    def test_gemini_25_gets_a_budget_for_a_chosen_effort(
+        self, provider: str, model_name: str, effort: str, budget: int
+    ) -> None:
+        def sent(chosen: str | None, **config: object) -> dict:
+            return _reasoning_effort_kwargs(
+                chosen, {"isReasoning": True, **config}, provider=provider, model_name=model_name
+            )
+
+        assert sent(effort) == {"thinking_budget": budget}
+        assert sent(None, configuration={"defaultReasoningEffort": effort}) == {"thinking_budget": budget}
+
+    @pytest.mark.parametrize("provider", ["gemini", "vertexAI"])
+    def test_gemini_25_keeps_its_own_budget_when_no_effort_was_chosen(self, provider: str) -> None:
+        assert _reasoning_effort_kwargs(
+            None, {"isReasoning": True}, provider=provider, model_name="gemini-2.5-flash"
+        ) == {}
+
+    @pytest.mark.parametrize(("effort", "budget", "output"), [("high", 24576, 28672), (None, None, 4096)])
+    def test_gemini_25_on_vertex_has_room_for_the_answer_after_thinking(
+        self, effort: str | None, budget: int | None, output: int
+    ) -> None:
+        config = {"isReasoning": True, "configuration": {"project": "p", "model": "gemini-2.5-pro"}}
+        with (
+            patch("langchain_google_genai.ChatGoogleGenerativeAI") as mock_cls,
+            patch("app.utils.aimodels._vertex_credentials"),
+        ):
+            get_generator_model("vertexAI", config, "gemini-2.5-pro", effort)
+        kwargs = mock_cls.call_args.kwargs
+        assert kwargs.get("thinking_budget") == budget
+        assert kwargs["max_tokens"] == output
 
     def test_gemini_3_keeps_thinking_level(self) -> None:
         config = {"isReasoning": True}
@@ -449,42 +485,29 @@ class TestReasoningEffortKwargs:
         result = _reasoning_effort_kwargs("max", config, provider="xai")
         assert result == {"reasoning_effort": "high"}
 
-    def test_qwen38_clamps_max_to_high_on_any_openai_compatible_host(self):
-        """Qwen 3.8+ rejects 'xhigh' regardless of which OpenAI-compatible
-        host serves it — OpenRouter, LiteLLM, Groq, a self-hosted vLLM."""
-        config = {"isReasoning": True}
-        for provider, base_url in (
-            ("openAICompatible", "https://api.groq.com/openai/v1"),
-            ("openAICompatible", "https://vllm.internal.corp/v1"),
-            ("openRouter", "https://openrouter.ai/api/v1"),
-            ("litellmProxy", "http://localhost:4000"),
-            ("groq", None),
+    @pytest.mark.parametrize("effort,sent", [("low", "low"), ("medium", "medium"), ("high", "xhigh"), ("max", "xhigh")])
+    def test_qwen38_on_a_self_hosted_server_gets_what_its_chat_template_takes(self, effort: str, sent: str) -> None:
+        """The template of the open weights raises on anything but low, medium and xhigh."""
+        for model_name in ("nvidia/Qwen3.8-Flash-Next-FP4", "qwen/qwen3.8-27b"):
+            assert _reasoning_effort_kwargs(
+                effort, {"isReasoning": True}, provider="openAICompatible",
+                base_url="https://vllm.internal.corp/v1", model_name=model_name,
+            ) == {"reasoning_effort": sent}
+
+    def test_qwen38_clamps_max_to_high_on_other_hosts(self) -> None:
+        """Groq documents none/default/low/medium/high for it, and a newer Qwen's own values are not known."""
+        for provider, base_url, model_name in (
+            ("openAICompatible", "https://api.groq.com/openai/v1", "qwen/qwen3.8-27b"),
+            ("groq", None, "qwen/qwen3.8-27b"),
+            ("openRouter", "https://openrouter.ai/api/v1", "qwen/qwen3.8-27b"),
+            ("litellmProxy", "http://localhost:4000", "qwen/qwen3.8-27b"),
+            ("openAICompatible", "https://vllm.internal.corp/v1", "qwen/qwen3.9-27b"),
+            ("openAICompatible", "https://vllm.internal.corp/v1", "qwen4-plus"),
         ):
             result = _reasoning_effort_kwargs(
-                "max", config, provider=provider, base_url=base_url,
-                model_name="qwen/qwen3.8-27b",
+                "max", {"isReasoning": True}, provider=provider, base_url=base_url, model_name=model_name,
             )
-            assert result == {"reasoning_effort": "high"}, (provider, base_url)
-            assert "use_responses_api" not in result
-
-    def test_qwen38_later_versions_also_clamp_max(self):
-        config = {"isReasoning": True}
-        for model_name in ("qwen/qwen3.9-27b", "Qwen3.8-Max", "qwen4-plus", "qwen/qwen4.0-max"):
-            result = _reasoning_effort_kwargs(
-                "max", config, provider="openAICompatible",
-                base_url="https://openrouter.ai/api/v1",
-                model_name=model_name,
-            )
-            assert result == {"reasoning_effort": "high"}, model_name
-
-    def test_qwen38_passes_high_through(self):
-        config = {"isReasoning": True}
-        result = _reasoning_effort_kwargs(
-            "high", config, provider="openAICompatible",
-            base_url="https://vllm.internal.corp/v1",
-            model_name="qwen/qwen3.8-27b",
-        )
-        assert result == {"reasoning_effort": "high"}
+            assert result == {"reasoning_effort": "high"}, (provider, base_url, model_name)
 
     def test_older_qwen_on_openai_compatible_host_keeps_openai_xhigh(self):
         """Qwen 3.6 / Qwen 3-32B are not 3.8+; an OpenAI-compatible host
@@ -525,7 +548,7 @@ class TestReasoningEffortKwargs:
             model_name="qwen/qwen3.8-27b",
             api_mode=LLMApiMode.RESPONSES.value,
         )
-        assert result == {"reasoning_effort": "high"}
+        assert result == {"reasoning_effort": "xhigh"}
         assert "use_responses_api" not in result
 
     def test_azure_ai_openai_subpath_uses_responses_api(self):
@@ -989,11 +1012,17 @@ class TestGetEmbeddingModel:
 
     @patch("app.utils.custom_embeddings.VoyageEmbeddings")
     def test_voyage(self, mock_cls):
+        from app.config.constants.ai_models import (
+            REMOTE_EMBEDDING_REQUEST_TIMEOUT_SECONDS,
+        )
         mock_cls.return_value = MagicMock()
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.VOYAGE.value, config)
         mock_cls.assert_called_once()
         assert _beneath_limiter(result) is mock_cls.return_value
+        # Its requests run in a thread that a cancel waits for: only the transport timeout bounds a stalled one.
+        assert mock_cls.call_args.kwargs["request_timeout"] == REMOTE_EMBEDDING_REQUEST_TIMEOUT_SECONDS
+        assert "max_retries" not in mock_cls.call_args.kwargs  # no sdk_retries: the client keeps its own retries
 
     def test_unknown_provider_raises(self):
         config = self._base_config()

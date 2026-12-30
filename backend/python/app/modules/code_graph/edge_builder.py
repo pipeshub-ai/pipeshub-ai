@@ -34,6 +34,7 @@ from app.modules.code_graph.import_resolution import ImportResolution
 from app.modules.code_graph.module_refs import (
     INCLUDES_CHANGED_PREFIX,
     MODULE_PREFIX,
+    module_ref,
     module_refs_of_path,
 )
 from app.modules.code_graph.repo_globals import take_repo_globals
@@ -57,6 +58,7 @@ from app.modules.parsers.code_parser.models import (
     PROPERTY_DONOR,
     READ,
     RETURNS,
+    SINGLETON_MIXIN,
     STAR_EXPORTS_MARK,
     STATIC,
     WRITE,
@@ -416,6 +418,7 @@ _PY_BUILTIN_METHODS = frozenset(
 ) | {"read", "readline", "readlines", "write", "close", "seek", "flush", "group", "groups", "groupdict", "span"}
 _CLASS_ARG_CALLS = frozenset({"createInstance", "get"})
 _SEGMENT = re.compile(r"[A-Za-z_$][\w$]*")
+_RUBY_CONSTANT = re.compile(r"(::)?[A-Z]\w*(::[A-Z]\w*)*")
 # Receiver chains (`typed_receiver_chains`): what a held value's methods (`?T`: an Option, a Result, a Mutex; Rust's
 # parser marks them, languages/rust.py) give back: the value inside, or a value still held.
 _UNWRAP_METHODS = frozenset({
@@ -733,6 +736,9 @@ class _Builder:
         self._impl_names: _ImplNames | None = None
         # Edges this builder wrote on behalf of a type (an impl in one file naming a type of another): see ``resolve_rest``.
         self.owner_sourced: set[tuple[str, str, str]] = set()
+        # Heritage edges from a Ruby `extend M` only (not also an `include M`): no OVERRIDES are derived from them.
+        self.singleton_mixins: set[tuple[str, str, str]] = set()
+        self._instance_heritage: set[tuple[str, str, str]] = set()
         self._impl_owners: dict[str, str | None] = {}
         self._impls_of_type: dict[str, list[str]] = {}
         self._py_classes: dict[str, list[str]] | None = None
@@ -756,6 +762,8 @@ class _Builder:
         self._named_from_memo: dict[tuple[str, str | None, str | None], str | None] = {}
         self._top_level_memo: dict[tuple[str, str], str | None] = {}
         self._bases_memo: dict[str, list[str]] = {}
+        # Ruby: type -> (base, how it is reached: "inherit", "include" or "extend"), beside `_bases_memo`.
+        self._base_vias: dict[str, list[tuple[str, str]]] = {}
         # file -> macro -> callees, of the macros its macro scope (its includes) defines.
         self._scoped_macros: dict[str, dict[str, list[str]]] = {}
         # record -> name -> blocks: the same-file and imported-module rungs look
@@ -1008,11 +1016,12 @@ class _Builder:
                 self.result.external_refs += 1
                 continue
             if family == "go":
-                # A Go import names a package, a folder of files, not one file.
-                self.module_imports.setdefault(from_file or "", set()).update(
-                    self.imports.go_package_files(target_file))
-                # shortcut: no IMPORTS_FROM edge, as the package has no one file to
-                # point at; add a package node if "who imports this" is needed for Go.
+                # A Go import names a package, a folder of files: an edge to each of its non-test files.
+                package_files = self.imports.go_package_files(target_file)
+                self.module_imports.setdefault(from_file or "", set()).update(package_files)
+                for package_file in package_files:
+                    if (package_record := self.index.record_by_file[package_file]):
+                        self._add_import_edge(block_id, fact, self._record_key(package_record), relation)
                 continue
             self.module_imports.setdefault(from_file or "", set()).add(target_file)
             target_record = self.index.record_by_file[target_file]
@@ -1160,6 +1169,11 @@ class _Builder:
 
     # -- evidence -------------------------------------------------------
 
+    def _kind(self, block_id: str) -> str | None:
+        if block_id.__class__ is Cand:
+            return block_id.kind
+        return row.kind if (row := self.index.rows[block_id]) is not None else None
+
     def _family_of(self, block_id: str) -> str | None:
         if block_id.__class__ is Cand:
             return block_id.family
@@ -1283,11 +1297,24 @@ class _Builder:
                 if is_macro:
                     continue
 
+            if relation == RecordRelations.CALLS.value and rules_for(family).constant_receivers and name[:1].isupper():
+                # Ruby `User.new` (the parser names the class): the class the constant names, looked up as a call on it.
+                # None found (`Logger.new`) goes on to the name ladder.
+                qualifier = fact.get("qualifiedPrefix")
+                target = self._ruby_constructed(block_id, name, qualifier, call_file, family)
+                if target:
+                    # Evidence as the name ladder grades it: a written path or this file's class, else a name.
+                    resolution = RESOLUTION_QUALIFIER if qualifier else (
+                        RESOLUTION_SAME_FILE if self.index.file_by_block[target] == call_file else RESOLUTION_NAME)
+                    self._add_edge(self._source_key(block_id, fact), self._block_key(target), relation,
+                                   confidence=CONFIDENCE_INFERRED if resolution == RESOLUTION_NAME
+                                   else CONFIDENCE_EXTRACTED, line=fact.get("line"), resolution=resolution)
+                    continue
             if relation in _CALL_RELATIONS and rules_for(family).bare_call_reaches_method == "same_class":
                 # `getPet(id)` inside a Java method is `this.getPet(id)`: the class's
                 # own method or an inherited one, before any guess by name.
                 owner = self._enclosing_type(block_id)
-                target = self._resolve_self_method(owner, name) if owner else None
+                target = self._self_method(block_id, owner, name) if owner else None
                 # `new Builder()` inside Builder names the class, not its constructor.
                 if target and not self._is_constructor(target):
                     self._add_edge(
@@ -1295,6 +1322,22 @@ class _Builder:
                         confidence=CONFIDENCE_EXTRACTED, line=fact.get("line"),
                         resolution=RESOLUTION_TYPE,
                     )
+                    continue
+                if rules_for(family).bare_calls_stay_in_scope and not fact.get("qualifiedPrefix") and name[:1].islower():
+                    # Ruby's `params` in a controller is an inherited library method: another file's `def params`
+                    # is never it. Besides the class chain only this file's defs of the same class or module (one
+                    # in `class << self`) or its top level are in scope.
+                    top = next((cid for cid in self._defined_in(call_file, name) if owner
+                                and cid in self.index.callable_blocks and self._enclosing_type(cid) == owner),
+                               None) or self._top_level_in_file(call_file, name)
+                    if top in self.index.callable_blocks:
+                        self._add_edge(self._source_key(block_id, fact), self._block_key(top), relation,
+                                       confidence=CONFIDENCE_EXTRACTED, line=fact.get("line"),
+                                       resolution=RESOLUTION_SAME_FILE)
+                    elif self.index.candidates(name):
+                        self.result.unresolved += 1
+                    else:
+                        self.result.external_refs += 1
                     continue
             if family == "py" and relation in _CALL_RELATIONS and not fact.get("qualifiedPrefix"):
                 target = self._class_body_name(block_id, name, fact)
@@ -1332,6 +1375,12 @@ class _Builder:
                 confidence=confidence, line=fact.get("line"), resolution=resolution,
                 context=fact.get("context"),
             )
+            key = (source, self._block_key(target), heritage)
+            if fact.get("context") != SINGLETON_MIXIN:
+                self._instance_heritage.add(key)
+                self.singleton_mixins.discard(key)
+            elif key not in self._instance_heritage:
+                self.singleton_mixins.add(key)
             if source != self._source_key(block_id, fact):
                 # Written from an owner's point of view: any other file's impl of the same type may write this very edge, so
                 # which fact's data it keeps depends on the order the files are resolved in (see ``claim_owner_edges``).
@@ -1441,8 +1490,8 @@ class _Builder:
             return name_and_arity(self.index.rows[method].parent_block_id)
 
         for from_key, to_key, relation in list(self.edges):
-            if relation not in _TYPE_RELATIONS:
-                continue
+            if relation not in _TYPE_RELATIONS or (from_key, to_key, relation) in self.singleton_mixins:
+                continue  # a Ruby `extend M` gives singleton methods, which no instance method overrides
             base = to_key.rpartition("/")[2]
             child = from_key.rpartition("/")[2]
             # The base chain read here is the child's dependency, as in `resolve_rest`.
@@ -1684,6 +1733,9 @@ class _Builder:
             )
             if pinned:
                 return pinned[0], CONFIDENCE_EXTRACTED, RESOLUTION_QUALIFIER
+            if (relation in _TYPE_RELATIONS or relation in _CALL_RELATIONS) and rules.qualified_types_pin_or_external:
+                self.result.external_refs += 1
+                return None, CONFIDENCE_INFERRED, None
 
         if qualified_prefix and rules.qualified_path_separator and relation in _TYPE_RELATIONS:
             # `impl sqlx::FromRow for X`: the whole path names the definition, and a path the
@@ -1805,6 +1857,10 @@ class _Builder:
         if family:
             candidates = [cid for cid in candidates if self._family_of(cid) == family]
         if relation in _TYPE_RELATIONS:
+            if rules_for(family).modules_are_mixins:  # Ruby: `include M` is a module, `< B` a class, never the other
+                if relation == RecordRelations.IMPLEMENTS.value:
+                    return [cid for cid in candidates if self._kind(cid) == "module"]
+                return [cid for cid in candidates if cid in self.index.type_blocks]
             typed = [cid for cid in candidates if cid in self.index.type_blocks]
             return typed or candidates
         if relation in _CALL_RELATIONS:
@@ -1948,7 +2004,7 @@ class _Builder:
         if not receiver_type and receiver in rules.self_receivers:
             owner = self._enclosing_type(block_id)
             if owner:
-                target = self._resolve_self_method(owner, name)
+                target = self._self_method(block_id, owner, name)
                 if target or family != "py":
                     return target, CONFIDENCE_INFERRED, RESOLUTION_TYPE
                 # A mixin calling a method its concrete classes supply.
@@ -1984,6 +2040,12 @@ class _Builder:
             bound = self._resolve_bound_receiver(receiver, name, record_id, fact.get("qualifiedPrefix"))
             if bound is not None:
                 return bound
+        if not receiver_type and receiver and rules.constant_receivers \
+                and _RUBY_CONSTANT.fullmatch(fact.get("qualifiedPrefix") or ""):
+            # Terminal: a known constant without that class-level method (`User.where`, ActiveRecord's) is none.
+            target = self._on_ruby_constant(block_id, fact["qualifiedPrefix"], record_id, family,
+                                            lambda part: self._singleton_method(part, name))
+            return target, CONFIDENCE_INFERRED, RESOLUTION_TYPE if target else None
         chain = fact.get("qualifiedPrefix")
         if family not in ("js", "py"):
             # C++ evaluates a written chain or call (`engine()->f()`); a plain `x.f()` was typed above.
@@ -2028,6 +2090,11 @@ class _Builder:
                 target = self._methods_on(candidates[0], name) if len(candidates) == 1 else None
                 found.update(dict.fromkeys(target if isinstance(target, list) else [target] if target else []))
             return list(found) or None, CONFIDENCE_INFERRED, RESOLUTION_TYPE
+        if rules.constant_receivers and _RUBY_CONSTANT.fullmatch(receiver_type):
+            # Not `_type_candidates`: `User` beside an `Admin::User` is no ambiguity for Ruby's constant lookup.
+            target = self._on_ruby_constant(block_id, receiver_type, record_id, family,
+                                            lambda part: self._ruby_instance_method(part, name))
+            return target, CONFIDENCE_INFERRED, RESOLUTION_TYPE
         type_candidates = self._type_candidates(receiver_type, type_record, family)
         if len(type_candidates) != 1:  # god-node guard
             if type_candidates:
@@ -2768,7 +2835,10 @@ class _Builder:
                 # `cfg->get_fn.get_bool(...)` calls what a function-pointer field holds, not the field.
                 target = target if target in self.index.callable_blocks else None
                 if target or not rules.qualified_callees:
-                    return target, CONFIDENCE_EXTRACTED, RESOLUTION_MODULE if target else None
+                    guess = rules.scoped_type_is_guess and rules.scoped_type_is_guess(
+                        call_file, self.index.file_by_block[seen[0]] or "")
+                    return (target, CONFIDENCE_INFERRED if guess else CONFIDENCE_EXTRACTED,
+                            RESOLUTION_MODULE if target else None)
         if not bound and rules.qualified_callees and not attribute:
             found = path_proximity_winner(
                 self._linkable(rules.qualified_callees(self.index, call_file, name, qualifier or receiver),
@@ -3013,13 +3083,157 @@ class _Builder:
         """
         seen: set[str] = set()
         row = self.index.rows[block_id]
+        # Ruby: a module owns its methods as a class does; `class << self` is its class's singleton side, not a type.
+        mixins = rules_for(self._family_of(block_id)).modules_are_mixins
         while row is not None and row.parent_block_id and row.parent_block_id not in seen:
             parent_id = row.parent_block_id
             seen.add(parent_id)
-            if parent_id in self.index.type_blocks:
+            parent = self.index.rows[parent_id]
+            if not mixins and parent_id in self.index.type_blocks:
                 return parent_id
-            row = self.index.rows[parent_id]
+            if mixins and parent is not None and parent.name and (
+                    parent_id in self.index.type_blocks or parent.kind == "module"):
+                return parent_id
+            row = parent
         return self._hooked_type(block_id)
+
+    def _self_method(self, block_id: str, owner: str, method_name: str) -> str | None:
+        """`m` called on self from *block_id*: `_resolve_self_method`, except where modules are mixins (Ruby), whose
+        lookup keeps a method's kind through a mixin: an `include`d module gives instance callers its instance methods
+        (never its `def self.`), an `extend`ed one gives singleton callers (`def self.`, the class body) its instance
+        methods, and neither gives the other side anything. The owner's and its superclasses' own methods match
+        either kind (Java's looseness)."""
+        if not rules_for(self._family_of(owner)).modules_are_mixins:
+            return self._resolve_self_method(owner, method_name)
+        if not method_name:
+            return None
+        singleton, row = True, self.index.rows[block_id]
+        while row is not None and row.key != owner:
+            if row.kind == "method":
+                singleton = STATIC in row.modifiers
+                break
+            row = self.index.rows[row.parent_block_id] if row.parent_block_id else None
+        for container, mixed in self._ruby_ancestors(owner, singleton=singleton):
+            for found in self._ruby_methods_named(container, method_name):
+                if not (mixed and STATIC in self.index.rows[found].modifiers):
+                    return found
+        return None
+
+    def _ruby_ancestors(self, owner: str, *, singleton: bool) -> Iterator[tuple[str, bool]]:
+        """Where Ruby looks a method up from *owner*, nearest first, as (container, reached through a mixin: only its
+        instance methods count) pairs. Each container is all blocks of its constant (a class reopened in another
+        file). The instance side: the class, its `include`d modules (the last one first, each followed by its own
+        includes), then the superclass's side. The singleton side: the same with `extend`ed modules."""
+        seen: set[tuple[str, bool]] = set()
+
+        def visit(container: str, *, mixed: bool) -> Iterator[tuple[str, bool]]:
+            parts = [part for part in self._ruby_parts(container) if (part, mixed) not in seen]
+            seen.update((part, mixed) for part in parts)
+            yield from ((part, mixed) for part in parts)
+            # One order for the constant, whichever block the lookup starts from: its blocks by path (the require
+            # order is unknown), then line, so the last `include` of the last block is searched first from every block.
+            bases = [base for part in sorted(parts, key=lambda cid: _source_order(self.index.rows[cid]))
+                     for base in self._ruby_bases(part)]
+            mixin = "include" if mixed or not singleton else "extend"
+            for base, via in reversed(bases):
+                if via == mixin:
+                    yield from visit(base, mixed=True)
+            for base, via in bases:
+                if via == "inherit" and not mixed:
+                    yield from visit(base, mixed=False)
+
+        return visit(owner, mixed=False)
+
+    def _ruby_parts(self, block_id: str) -> list[str]:
+        """*block_id* and the other blocks of its constant (`class Admin::User` reopened in another file), of its kind:
+        a same-named module elsewhere in the repo is another program's, as Ruby allows only one of them."""
+        path = self._ruby_path(block_id)
+        others = self._ruby_constant(block_id, "::" + path.replace(".", "::"), self._family_of(block_id)) if path else []
+        kind = self._kind(block_id)
+        return [block_id, *(cid for cid in others if cid != block_id and self._kind(cid) == kind)]
+
+    def _ruby_constant(self, block_id: str, written: str, family: str | None) -> list[str]:
+        """The blocks of the class or module the constant *written* names from *block_id*, by Ruby's lookup: under
+        each enclosing namespace, innermost first (`User` inside `module Admin` is `Admin::User` first), then the top
+        level; `::User` is the top level only. Never a nested class from outside its namespace (a NameError in Ruby).
+        All blocks of one path are one constant: a class reopened in another file."""
+        path = written.lstrip(":").replace("::", ".")
+        by_path: dict[str, list[str]] = {}
+        for cid in self.index.candidates(path.rpartition(".")[2]):
+            if (cid in self.index.type_blocks or self._kind(cid) == "module") and self._family_of(cid) == family:
+                by_path.setdefault(self._ruby_path(cid), []).append(cid)
+        outer = ""
+        if not written.startswith("::"):
+            row = self.index.rows[block_id]
+            own = block_id if row is not None and row.name and (
+                block_id in self.index.type_blocks or row.kind == "module") else self._enclosing_type(block_id)
+            outer = self._ruby_path(own) if own else ""
+        while True:
+            found = by_path.get(f"{outer}.{path}" if outer else path)
+            if found or not outer:
+                return found or []
+            outer = outer.rpartition(".")[0]
+
+    def _ruby_path(self, block_id: str) -> str:
+        """`Admin.User` for `module Admin; class User` and for a compact `class Admin::User` alike."""
+        return _REPEAT_SUFFIX.sub("", (self.index.rows[block_id].qualified_name or "").partition(":")[2])
+
+    def _on_ruby_constant(self, block_id: str, written: str, record_id: str, family: str | None,
+                          lookup: Callable[[str], str | list[str] | None]) -> str | None:
+        """What *lookup* finds on the constant *written* names (across a reopened class's blocks): the one result,
+        else the nearest of several by path."""
+        found = list(dict.fromkeys(hit for part in self._ruby_constant(block_id, written, family)
+                                   if isinstance(hit := lookup(part), str)))
+        if len(found) > 1:
+            found = path_proximity_winner(found, self.index.file_by_block, self.index.file_by_record[record_id] or "")
+        return found[0] if len(found) == 1 else None
+
+    def _ruby_constructed(self, block_id: str, name: str, qualifier: str | None, call_file: str,
+                          family: str | None) -> str | None:
+        """The class `User.new` / `Admin::User.new` constructs, by the constant lookup: the nearest of a reopened
+        class's blocks (any of them is the class), the first by path on a tie."""
+        parts = [cid for cid in self._ruby_constant(
+            block_id, f"{qualifier.replace('.', '::')}::{name}" if qualifier else name, family)
+            if cid in self.index.type_blocks]
+        near = path_proximity_winner(parts, self.index.file_by_block, call_file) if len(parts) > 1 else parts
+        return min(near, key=lambda cid: (self.index.file_by_block[cid] or "", cid)) if near else None
+
+    def _singleton_method(self, owner: str, method_name: str) -> str | None:
+        """*method_name* called on the class or module *owner* itself (`User.active`): a `def self.` / `class << self`
+        method of it or a superclass, any method of a module (`module_function`, `extend self`: calling a plain
+        instance method on a module fails, so working code means one of those), or an `extend`ed module's instance
+        method. An `include`d module gives instance methods only, so it is not walked."""
+        own = set(self._ruby_parts(owner)) if self._kind(owner) == "module" else set()
+        for container, mixed in self._ruby_ancestors(owner, singleton=True):
+            for found in self._ruby_methods_named(container, method_name):
+                if (STATIC in self.index.rows[found].modifiers) != mixed or container in own:
+                    return found
+        return None
+
+    def _ruby_instance_method(self, owner: str, method_name: str) -> str | None:
+        """*method_name* on an instance of *owner* (`u = User.new; u.m`): its own, an inherited or an `include`d
+        instance method, never a `def self.` one or an `extend`ed module's (NoMethodError on an instance)."""
+        for container, _mixed in self._ruby_ancestors(owner, singleton=False):
+            for found in self._ruby_methods_named(container, method_name):
+                if STATIC not in self.index.rows[found].modifiers:
+                    return found
+        return None
+
+    def _ruby_methods_named(self, owner: str, method_name: str) -> Iterator[str]:
+        """Every method *method_name* of *owner*: `method_index` keeps one per name, and a class may define both
+        `def active` and `def self.active`. The others are only looked for when the first one does not serve.
+        Not `_method_by_owner_name`: Ruby defines methods in the body, and its `User.foo` path match would take a
+        top-level `User` for an `Admin::User` (a reopened class's other blocks are `_ruby_parts`)."""
+        first = self.index.method_index[(owner, method_name)]
+        if first:
+            yield first
+        yield from (cid for cid in self.index.candidates(method_name)
+                    if cid != first and cid in self.index.callable_blocks and self._enclosing_type(cid) == owner)
+
+    def _ruby_bases(self, type_block: str) -> list[tuple[str, str]]:
+        """The type's resolved bases with how each is reached, read through `_base_types_of` (its memo and misses)."""
+        self._base_types_of(type_block)
+        return self._base_vias.get(type_block, [])
 
     def _hooked_type(self, block_id: str) -> str | None:
         """The family's `enclosing_type` hook for *block_id*, given its file's import bindings."""
@@ -3139,8 +3353,13 @@ class _Builder:
             self._replay_misses(self._bases_misses.get(type_block))
             return cached
 
-        bases, misses = self._captured(
-            lambda: [base for part in self._type_parts(type_block) for base in self._declared_bases(part)])
+        pairs, misses = self._captured(
+            lambda: [pair for part in self._type_parts(type_block) for pair in self._declared_base_facts(part)])
+        bases = [base for base, _ in pairs]
+        if rules_for(self._family_of(type_block)).modules_are_mixins:
+            self._base_vias[type_block] = [
+                (base, "inherit" if fact.get("relation") != RecordRelations.IMPLEMENTS.value
+                 else "extend" if fact.get("context") == SINGLETON_MIXIN else "include") for base, fact in pairs]
         self._bases_memo[type_block] = bases
         if misses:
             self._bases_misses[type_block] = misses
@@ -3148,15 +3367,19 @@ class _Builder:
 
     def _declared_bases(self, block_id: str) -> list[str]:
         """The resolved bases one declaration names in its own heritage facts (one part of a type)."""
+        return [base for base, _ in self._declared_base_facts(block_id)]
+
+    def _declared_base_facts(self, block_id: str) -> list[tuple[str, dict]]:
+        """The resolved bases one declaration names in its own heritage facts (one part of a type), each with its fact."""
         row = self.index.rows[block_id]
         if row is None:
             return []
         family = self._family_of(block_id)
-        found = (self._resolve_type_name(fact.get("toName") or "", row.file_path or "", family,
-                                         fact.get("qualifiedPrefix"), type_args=fact.get("typeArgs"),
-                                         caller=block_id, line=fact.get("line"))
+        found = ((self._resolve_type_name(fact.get("toName") or "", row.file_path or "", family,
+                                          fact.get("qualifiedPrefix"), type_args=fact.get("typeArgs"),
+                                          caller=block_id, line=fact.get("line"), relation=fact.get("relation")), fact)
                  for fact in row.pending_edges if fact.get("relation") in _TYPE_RELATIONS)
-        return [target for target in found if target]
+        return [(target, fact) for target, fact in found if target]
 
     def _type_chain(self, owner: str) -> Iterator[tuple[str, list[str]]]:
         """(type, its parts) from *owner* through every base, nearest first, each once."""
@@ -3250,7 +3473,7 @@ class _Builder:
 
     def _resolve_type_name(self, name: str, from_file: str, family: str | None,
                            qualified_prefix: str | None = None, *, type_args: int | None = None,
-                           caller: str | None = None, line: int | None = None) -> str | None:
+                           caller: str | None = None, line: int | None = None, relation: str | None = None) -> str | None:
         """Name -> type block. Deliberately without `_resolve_direct`'s counters:
         a heritage hop taken while resolving a call is not itself a resolution
         the run should report on. *caller* and *line* place the use, as in `_resolve_direct`."""
@@ -3271,8 +3494,11 @@ class _Builder:
                 return hit
         if qualified_prefix and family == "go":
             return None  # `http.Server` is that package's type: never a repo type named like it elsewhere
+        # Ruby: `include M` names a module, `class A < B` a class, never the other (as `_eligible` takes them).
+        mixin = rules_for(family).modules_are_mixins and relation == RecordRelations.IMPLEMENTS.value
         candidates = [
-            cid for cid in self.index.candidates(name) if cid in self.index.type_blocks
+            cid for cid in self.index.candidates(name)
+            if (self._kind(cid) == "module" if mixin else cid in self.index.type_blocks)
         ]
         if family:
             candidates = [
@@ -3282,6 +3508,8 @@ class _Builder:
         pinned = self._prefix_candidates(candidates, qualified_prefix, from_file, family, caller)
         if pinned:
             return pinned[0]
+        if qualified_prefix and rules_for(family).qualified_types_pin_or_external:
+            return None  # as in `_resolve_direct`, so the base chain and INHERITS agree
         if len(candidates) > 1:
             same_file = [cid for cid in candidates
                          if self.index.file_by_block[cid] == from_file]
@@ -3446,6 +3674,7 @@ async def build_code_graph_edges(
     reresolve = await _off_loop(
         _select_reresolve_set, index, touched_record_ids, changed_names,
     )
+    reresolve |= _go_package_importers(index, builder.imports, touched_record_ids)
     if touched_record_ids:
         reresolve |= await _records_pointing_into(
             graph_provider, index, org_id, record_group_id, touched_record_ids
@@ -4025,6 +4254,20 @@ def _select_reresolve_set(index: SymbolIndex, touched: set[str] | None,
                 selected.add(record_id)
         selected |= _transitive_includers(index, changed_names)
     return selected
+
+
+def _go_package_importers(index: SymbolIndex, imports: ImportResolution, touched: set[str] | None) -> set[str]:
+    """The records importing the package of a touched non-test Go file, by its exact import path: a file added to a
+    package owes each importer an IMPORTS_FROM edge, and the importer names the package (`module:example.com/app/store`),
+    never the file. A body edit selects no more: the package's importers already point into the file."""
+    # As the projection writes the importer's name (`module_ref`: a root module `example.com` is `module:example/com`).
+    wanted = {ref for record_id in touched or ()
+              if (file_path := index.file_by_record[record_id] or "").endswith(".go")
+              for import_path in imports.go_import_paths(file_path) if (ref := module_ref(import_path, file_path))}
+    if not wanted:
+        return set()
+    return {record_id for record_id, names in index.referenced_names_by_record.items()
+            if not wanted.isdisjoint(names)}
 
 
 def _transitive_includers(index: SymbolIndex, changed_names: set[str]) -> set[str]:

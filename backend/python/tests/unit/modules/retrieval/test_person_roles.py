@@ -11,10 +11,12 @@ from app.modules.retrieval import filter_schema, person_roles
 from app.modules.retrieval.person_roles import (
     AUTHOR_FACET_ROLES,
     LAST_MODIFIED_FACET_ROLES,
+    OFFERED_ROLE_NAMES,
     PERSON_ROLES,
     ROLE_EDGES,
     ROLE_NAMES,
     edge_types_for,
+    roles_with_hints,
 )
 from app.services.graph_db.common.utils import (
     PERSON_EDGES_FROM_USER,
@@ -25,7 +27,7 @@ from app.services.graph_db.common.utils import (
 def test_role_names_and_order() -> None:
     assert ROLE_NAMES == (
         "assignee", "reporter", "creator", "author", "owner", "editor",
-        "shared_with", "reviewer", "recipient", "lead", "mentioned", "involved",
+        "shared_with", "reviewer", "recipient", "lead", "mentioned", "involved", "commenter",
     )
     assert tuple(ROLE_EDGES) == ROLE_NAMES
     assert tuple(r.name for r in PERSON_ROLES) == ROLE_NAMES
@@ -49,6 +51,21 @@ def test_author_facet_pinned() -> None:
     assert AUTHOR_FACET_ROLES == ("author",)
     assert LAST_MODIFIED_FACET_ROLES == ("editor",)
     assert set(AUTHOR_FACET_ROLES + LAST_MODIFIED_FACET_ROLES) <= set(ROLE_NAMES)
+
+
+def test_commenter_reads_its_own_edge_and_says_who_can_see_the_comment() -> None:
+    role = next(r for r in PERSON_ROLES if r.name == "commenter")
+    assert (role.edge, role.direction) == (EntityRelations.COMMENTED_BY.value, "record_to_person")
+    assert role.description == "wrote a comment on the record that everyone who can read it can see"
+
+
+def test_the_agent_is_offered_every_role_but_one_no_connector_writes() -> None:
+    # No connector writes commenters yet: offered now, the role could never match.
+    assert OFFERED_ROLE_NAMES == tuple(n for n in ROLE_NAMES if n != "commenter")
+    assert roles_with_hints() == (
+        "assignee, reporter, creator, author (a mail's sender, a comment's writer), owner, editor (who last changed a "
+        "file or page), shared_with (a file's sharees), reviewer, recipient (to/cc of a mail), lead, mentioned, involved"
+    )
 
 
 def test_every_role_has_a_one_line_description() -> None:

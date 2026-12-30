@@ -546,7 +546,9 @@ _PEOPLE_PER_TRANSACTION = 500
 # timeout rolls it back whole and it can be written again; its timeouts are classified with the same mode.
 _SLICE_EXPLICIT = True
 # The kinds of record whose links a connector reads: their related records are their references.
-_LINK_HOLDER_TYPES = (TicketRecord, ProjectRecord, SQLTableRecord, SQLViewRecord, MessageRecord, PullRequestRecord)
+_LINK_HOLDER_TYPES = (
+    TicketRecord, ProjectRecord, SQLTableRecord, SQLViewRecord, MessageRecord, PullRequestRecord, WebpageRecord,
+)
 
 # The statuses a connector leaves on a record it has no opinion about.
 _SYNC_DEFAULT_STATUSES = frozenset({ProgressStatus.QUEUED.value, ProgressStatus.NOT_STARTED.value})
@@ -4021,8 +4023,9 @@ class DataSourceEntitiesProcessor:
         # For TicketRecord, ProjectRecord, SQLTableRecord and SQLViewRecord, ALWAYS call this
         # to clean up stale link edges even when related_external_records is empty (handles removed links)
         # A MessageRecord's links are pasted addresses, and a PullRequestRecord's
-        # are the addresses and issue keys in its text (see record_links). An
-        # edit can remove one, so they are always cleaned up as well.
+        # are the addresses and issue keys in its text (see record_links), as are
+        # a WebpageRecord's (a page body). An edit can remove one, so they are
+        # always cleaned up as well.
         # None, unlike [], means the connector did not read the record's links on
         # this save (a Slack reindex, a Jira issue stored closed after its build
         # failed): its link edges are kept as they are.

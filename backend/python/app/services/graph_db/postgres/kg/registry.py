@@ -51,6 +51,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "create_node_if_absent": (PROJECTED, ""),
     "delete_all_edges_for_node": (PROJECTED, ""),
     "delete_blocks_for_records": (NO_PROJECTION, _CODE),
+    "delete_orphan_blocks": (NO_PROJECTION, _CODE),
     "delete_edges_between_collections": (PROJECTED, ""),
     "delete_edges_by_relationship_types": (PROJECTED, ""),
     "delete_edges_by_source_keys": (PROJECTED, ""),

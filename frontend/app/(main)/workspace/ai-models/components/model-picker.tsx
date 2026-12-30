@@ -1,10 +1,11 @@
 'use client';
 
 import React, { useMemo } from 'react';
-import { Box, Button, Flex, RadioGroup, Switch, Text, TextField } from '@radix-ui/themes';
+import { Box, Button, Flex, RadioGroup, Select, Switch, Text, TextField } from '@radix-ui/themes';
+import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { PickedModelExtraFields } from '@/config';
-import type { DiscoveredModel, PickedModel } from '../types';
+import type { AIModelProviderField, DiscoveredModel, PickedModel } from '../types';
 import { NO_CREDENTIAL_AUTOFILL_PROPS } from '@/app/components/ui/secret-text-field';
 
 export type PerModelFlag = 'isReasoning' | 'isMultimodal';
@@ -19,6 +20,33 @@ export interface PickedDefaults {
   isReasoning: boolean;
   isMultimodal: boolean;
   contextLength: number | null;
+  configuration?: PickedModel['configuration'];
+}
+
+/** The select's own value for "no default set", saved as a blank: a select cannot offer a blank option. */
+export const PLATFORM_DEFAULT_EFFORT = 'platform';
+
+const EFFORT_LABEL_KEYS: Record<string, string> = {
+  low: 'chat.reasoningEffort.low',
+  medium: 'chat.reasoningEffort.medium',
+  high: 'chat.reasoningEffort.high',
+  max: 'chat.reasoningEffort.max',
+};
+
+/** The provider's default effort field in the user's language, the platform's own default as its first choice. */
+export function localizedEffortField(field: AIModelProviderField, t: TFunction): AIModelProviderField {
+  return {
+    ...field,
+    displayName: t('agentBuilder.defaultReasoningEffortLabel'),
+    description: t('workspace.aiModels.defaultEffortHint'),
+    options: [
+      { value: PLATFORM_DEFAULT_EFFORT, label: t('workspace.aiModels.defaultEffortPlatform') },
+      ...(field.options ?? []).map(({ value, label }) => ({
+        value,
+        label: EFFORT_LABEL_KEYS[value] ? t(EFFORT_LABEL_KEYS[value]) : label,
+      })),
+    ],
+  };
 }
 
 /**
@@ -37,6 +65,7 @@ export function pickedFromDiscovered(model: DiscoveredModel, defaults: PickedDef
     contextLength: model.contextLength
       ? Math.min(model.contextLength, MAX_DEFAULT_CONTEXT_LENGTH)
       : defaults.contextLength,
+    ...(defaults.configuration ? { configuration: defaults.configuration } : {}),
   };
 }
 
@@ -46,6 +75,7 @@ export function customPicked(id: string, defaults: PickedDefaults): PickedModel 
     isMultimodal: defaults.isMultimodal,
     isReasoning: defaults.isReasoning,
     contextLength: defaults.contextLength,
+    ...(defaults.configuration ? { configuration: defaults.configuration } : {}),
   };
 }
 
@@ -59,6 +89,8 @@ interface PickedModelsListProps {
   onDefaultChange: (modelId: string) => void;
   flagFields: PerModelFlagField[];
   contextLengthLabel?: string;
+  /** From `localizedEffortField`, for rows with Reasoning on. */
+  effortField?: AIModelProviderField;
   /** Names of the provider's form fields. */
   fieldNames?: readonly string[];
   disabled?: boolean;
@@ -74,6 +106,7 @@ export function PickedModelsList({
   onDefaultChange,
   flagFields,
   contextLengthLabel,
+  effortField,
   fieldNames = [],
   disabled = false,
 }: PickedModelsListProps) {
@@ -107,6 +140,7 @@ export function PickedModelsList({
               discovered={discoveredById.get(item.id)}
               flagFields={flagFields}
               contextLengthLabel={contextLengthLabel}
+              effortField={effortField}
               fieldNames={fieldNames}
               showDefault={showDefault}
               disabled={disabled}
@@ -125,6 +159,7 @@ function PickedModelRow({
   discovered,
   flagFields,
   contextLengthLabel,
+  effortField,
   fieldNames,
   showDefault,
   disabled,
@@ -135,6 +170,7 @@ function PickedModelRow({
   discovered?: DiscoveredModel;
   flagFields: PerModelFlagField[];
   contextLengthLabel?: string;
+  effortField?: AIModelProviderField;
   fieldNames: readonly string[];
   showDefault: boolean;
   disabled: boolean;
@@ -143,6 +179,12 @@ function PickedModelRow({
 }) {
   const { t } = useTranslation();
   const placeholder = discovered?.displayName || item.id;
+  const setEffort = (effort: string) => {
+    const configuration = { ...item.configuration };
+    delete configuration.defaultReasoningEffort;
+    if (effort !== PLATFORM_DEFAULT_EFFORT) configuration.defaultReasoningEffort = effort;
+    onChange({ configuration });
+  };
   return (
     <Box
       style={{
@@ -240,6 +282,31 @@ function PickedModelRow({
                 </Flex>
               </Text>
             ))}
+          </Flex>
+        ) : null}
+        {effortField && item.isReasoning ? (
+          <Flex align="center" gap="2" wrap="wrap" title={effortField.description}>
+            <Text size="2">{effortField.displayName}</Text>
+            <Select.Root
+              size="1"
+              value={String(item.configuration?.defaultReasoningEffort || PLATFORM_DEFAULT_EFFORT)}
+              onValueChange={setEffort}
+              disabled={disabled}
+            >
+              <Select.Trigger
+                aria-label={t('workspace.aiModels.modelPickerFieldFor', {
+                  field: effortField.displayName,
+                  model: item.id,
+                })}
+              />
+              <Select.Content>
+                {effortField.options?.map((option) => (
+                  <Select.Item key={option.value} value={option.value}>
+                    {option.label}
+                  </Select.Item>
+                ))}
+              </Select.Content>
+            </Select.Root>
           </Flex>
         ) : null}
       </Flex>

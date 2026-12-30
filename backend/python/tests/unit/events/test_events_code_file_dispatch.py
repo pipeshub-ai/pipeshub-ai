@@ -6,20 +6,25 @@ mime and extension alone, so the same decision has to be made before it is calle
 """
 from __future__ import annotations
 
+import codecs
 import os
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.config.file_types import Route
+from app.events import events
 from app.events.events import EventProcessor
 from app.modules.parsers.code_parser import engine
+from app.modules.parsers.text_decoding import decode_text
 from app.services.messaging.config import (
     IndexingEvent,
     PipelineEvent,
     PipelineEventData,
 )
 from app.services.parsing.text_fallback import indexed_as_text_note
+from app.utils.user_errors import FILE_TOO_LARGE
 from tests.unit.events.test_orchestrator_flow import (
     _make_event_data,
     _make_event_processor,
@@ -386,6 +391,7 @@ async def test_a_repository_config_file_is_scanned_before_the_lines_route_indexe
         ep, parsing_client = _service_processor(processor)
         _as_code_file(ep, mime_type)
         ep.graph_provider.get_document.return_value["connectorName"] = "GITLAB"
+        ep.config_service = MagicMock(get_config=AsyncMock(return_value={}))  # "Index Generated Code" off: no filters saved
         await _drain(ep, _repository_event(name, mime_type, _LEAKY_COMPOSE))
 
     text = seen["text"].decode() if isinstance(seen["text"], (bytes, bytearray)) else str(seen["text"])
@@ -401,6 +407,101 @@ async def test_a_repository_config_file_is_scanned_before_the_lines_route_indexe
 def test_only_repository_files_are_scanned_unless_read_as_code(record_type, expected) -> None:
     assert EventProcessor._scans_for_secrets(record_type, reads_as_code_file=False) is expected
     assert EventProcessor._scans_for_secrets(record_type, reads_as_code_file=True) is True
+
+
+@pytest.mark.parametrize(("connector", "route", "expected"), [
+    ("LOCAL REPOSITORY", Route.TXT, True), ("LOCAL REPOSITORY", Route.YAML, True), ("GITHUB TEAMS", Route.JSON, True),
+    # Documents and attachments that are not text are read as they arrived.
+    ("LOCAL REPOSITORY", Route.PDF, False), ("GITLAB", Route.DOCX, False), ("GITHUB TEAMS", Route.IMAGE, False),
+    ("LOCAL FOLDER", Route.YAML, False), (None, Route.TXT, False),
+])
+def test_a_file_record_of_a_code_repository_is_scanned_when_it_is_read_as_text(connector, route, expected) -> None:
+    assert EventProcessor._scans_for_secrets("FILE", reads_as_code_file=False, connector=connector, route=route) is expected
+
+
+@pytest.mark.parametrize("codec", ["utf-8", "utf-16-le"])
+@pytest.mark.parametrize(("connector", "redacted"), [("LOCAL REPOSITORY", True), ("LOCAL FOLDER", False)])
+@pytest.mark.parametrize("service", ["true", "false"])
+async def test_a_text_file_record_is_scanned_by_its_connector(connector: str, redacted: bool, service: str, codec: str) -> None:
+    """A pushed repository stores values.yaml as a FILE record; it is scanned as the same file from GitHub is."""
+    processor = _legacy_processor()
+    seen: dict[str, Any] = {}
+
+    async def capture(*_args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        seen["text"] = kwargs.get("text_binary") or kwargs.get("yaml_binary") or kwargs.get("file_content") or kwargs
+        async for event in _noop_gen():
+            yield event
+
+    for m in ("process_plain_text_document", "process_structured_document", "process_txt_document"):
+        setattr(processor, m, MagicMock(side_effect=capture))
+    with patch.dict(os.environ, {"USE_PARSING_SERVICE": service}):
+        ep, parsing_client = _service_processor(processor)
+        record = ep.graph_provider.get_document.return_value
+        record.update(recordType="FILE", mimeType="application/yaml", connectorName=connector)
+        bom = codecs.BOM_UTF16_LE if codec != "utf-8" else b""
+        event = _repository_event("values.yaml", "application/yaml", bom + _LEAKY_COMPOSE.decode().encode(codec))
+        event["payload"]["connectorName"] = connector
+        await _drain(ep, event)
+    sent = [seen.get("text")]
+    if parsing_client.parse.await_count:
+        sent.append(next(v for v in parsing_client.parse.await_args.kwargs.values() if isinstance(v, (bytes, bytearray))))
+    # As a reader reads it: a UTF-16 file is decoded first (its NUL bytes would hide the secret from a byte search).
+    blob = "".join(decode_text(s) if isinstance(s, (bytes, bytearray)) else str(s) for s in sent if s is not None).encode()
+    assert blob, "the file reached a reader"
+    assert (b"CANARYSECRET" not in blob) is redacted
+    assert (_recorded_redactions(ep) == [1]) is redacted
+
+
+@pytest.mark.parametrize("content", [_LEAKY_COMPOSE, codecs.BOM_UTF16_LE + _LEAKY_COMPOSE.decode().encode("utf-16-le")],
+                         ids=["utf8", "utf16"])
+@pytest.mark.parametrize("service", ["true", "false"])
+async def test_a_file_too_large_to_scan_is_not_indexed(monkeypatch: pytest.MonkeyPatch, service: str, content: bytes) -> None:
+    """Past the scanner's size cap the file is refused, never indexed as it is and recorded as scanned. It is refused
+    as any repository file is: the copy it had indexed before is released with it."""
+    monkeypatch.setattr(events, "MAX_SCAN_BYTES", 16)
+    processor = _legacy_processor()
+    with patch.dict(os.environ, {"USE_PARSING_SERVICE": service}):
+        ep, parsing_client = _service_processor(processor)
+        ep.graph_provider.get_document.return_value.update(
+            recordType="FILE", mimeType="application/yaml", connectorName="LOCAL REPOSITORY",
+        )
+        event = _repository_event("values.yaml", "application/yaml", content)
+        event["payload"]["connectorName"] = "LOCAL REPOSITORY"
+        await _drain(ep, event)
+    parsing_client.parse.assert_not_awaited()
+    processor.process_structured_document.assert_not_called()
+    assert _recorded_redactions(ep) == []
+    processor._skip_code_file.assert_called_once()
+    assert processor._skip_code_file.call_args.args[3:] == ("too_large", FILE_TOO_LARGE)
+    assert "virtual_record_id" in processor._skip_code_file.call_args.kwargs
+
+
+@pytest.mark.parametrize("name", ["app.cfg", "setup.cfg", "deploy.log"])
+@pytest.mark.parametrize("connector", ["LOCAL REPOSITORY", "GITHUB TEAMS", "GITLAB"])
+def test_a_cfg_or_log_file_of_a_repository_is_scanned(name: str, connector: str) -> None:
+    """Every text route of a repository file is scanned, the one read as capped lines included."""
+    from app.connectors.sources.local_folder.connector import _mime
+
+    ext = name.rsplit(".", 1)[1]
+    dispatch, _, reads_as_code = EventProcessor._read_plan("FILE", _mime(name, ext), ext, name, name, None)
+    assert dispatch is not None and dispatch.route is Route.PLAIN_TEXT  # read as lines: it reaches read_code
+    assert EventProcessor._scans_for_secrets("FILE", reads_as_code_file=reads_as_code, connector=connector,
+                                             route=dispatch.route)
+
+
+@pytest.mark.parametrize(("content", "refused"), [
+    (b"x" * 64, True), (b"\xd0\xcf\x11\xe0\x00\x00" + b"x" * 64, False), (codecs.BOM_UTF16_LE + "x".encode("utf-16-le") * 64, True),
+], ids=["text", "binary", "utf16-text"])
+async def test_a_binary_file_past_the_scan_cap_is_left_as_it_is_not_refused(
+    monkeypatch: pytest.MonkeyPatch, content: bytes, refused: bool,
+) -> None:
+    """Binary content is not scanned at any size, so the size cap refuses only text."""
+    monkeypatch.setattr(events, "MAX_SCAN_BYTES", 16)
+    ep = MagicMock(update_record_fields=AsyncMock())
+    out = await EventProcessor._redact_code_secrets(ep, {"_key": "rec-1"}, "mail.msg", content)
+    assert (out is None) is refused
+    if not refused:
+        assert out == content
 
 
 @pytest.mark.parametrize("name", ["fixtures.json", "values.yml", "site.css"])

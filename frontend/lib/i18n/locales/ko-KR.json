@@ -3669,6 +3669,8 @@
       },
       "modelPickerSelected": "선택한 모델 ({{count}})",
       "modelPickerSelectedHint": "각 모델은 따로 확인되고 저장됩니다. 여기서 이름, 컨텍스트 길이, 기능을 설정하세요.",
+      "defaultEffortPlatform": "플랫폼 기본값",
+      "defaultEffortHint": "채팅이나 에이전트에서 선택하지 않을 때 사용됩니다. 이 설정이 없는 모델은 무시합니다.",
       "modelPickerFieldFor": "{{model}}의 {{field}}",
       "modelPickerDefaultFor": "{{model}}을(를) 기본값으로 설정",
       "modelPickerRemoveFor": "{{model}} 제거",

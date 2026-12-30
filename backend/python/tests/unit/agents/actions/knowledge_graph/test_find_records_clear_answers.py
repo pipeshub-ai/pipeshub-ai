@@ -404,6 +404,18 @@ class TestARoleStillBeingChecked:
         assert "Total: 0 matching records you can open (exact)" in text.splitlines()
 
 
+    async def test_it_does_not_speak_for_commenters_whom_no_such_check_decides(self, ask: Asker) -> None:
+        nobody_commented = {"person": {"role": "commenter", "missing": True}}
+        text = await ask(self.tracker(), nobody_commented)
+        assert f"Total: 0 matching records you can open ({policy.COMMENTERS_NOT_ALL_READ})" in text.splitlines()
+        # Asked about both, each is said for itself.
+        text = await ask(self.tracker(), {"any_of": [self.NOBODY, nobody_commented]})
+        assert f"Total: 0 matching records you can open ({policy.ROLES_STILL_CHECKED}; {policy.COMMENTERS_NOT_ALL_READ})" in text.splitlines()
+        # Checked for its assignees, a source is still not read for its commenters.
+        text = await ask(self.tracker("tracker", "other"), {"any_of": [self.NOBODY, nobody_commented]})
+        assert f"Total: 2 matching records you can open ({policy.COMMENTERS_NOT_ALL_READ})" in text.splitlines()
+
+
 class TestAPersonNobodyIsFoundFor:
     """The directory may hold "Bob Ray" where a person asks for Bob Raymond."""
 
@@ -566,3 +578,14 @@ class TestACountNamesTheRecordTypesBehindIt:
         monkeypatch.setattr(op, "run_record_query", partial(op.run_record_query, scan_cap=2))
         _, text = await ask.once(self.tracker(), where=[field("source", "TRACKER")])
         assert text.startswith("Total: at least 2") and "By type" not in text
+
+    async def test_records_whose_commenters_were_not_read_are_told_from_those_without_one_by_their_own_types(self, ask: Asker) -> None:
+        g = Graph()
+        for n in range(3):
+            g.add(Node(f"T{n}", "Ticket", connector_name="JIRA"))
+        g.add(Node("F1", "notes.pdf", connector_name="JIRA", record_type="FILE"))
+        lines = (await ask(g, group_by={"person_role": "commenter"}, limit=0)).splitlines()
+        # Jira's files carry no comments, so nobody commented there; its tickets do, and nobody read who.
+        assert "- (no commenter): 1 (exact): 1 FILE" in lines
+        assert "- unknown (commenters not read): 3 (exact): 3 TICKET" in lines
+

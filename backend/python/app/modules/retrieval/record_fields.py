@@ -216,6 +216,7 @@ ROLE_EDGES: dict[str, tuple[str, ...]] = {
     "lead": (EntityRelations.LEAD_BY.value,),
     "mentioned": (EntityRelations.MENTIONED_IN.value,),
     "involved": (EntityRelations.INVOLVED_IN.value,),
+    "commenter": (EntityRelations.COMMENTED_BY.value,),
 }
 # Roles a record holds one person in: the connectors' writer (``record_people.SINGLE_PERSON_EDGES``) links at most
 # one person per record in each. Someone else in one of them rules a person out; in any other role (several
@@ -224,7 +225,7 @@ SINGLE_PERSON_ROLES: frozenset[str] = frozenset(
     role for role, edges in ROLE_EDGES.items() if all(EntityRelations(e) in SINGLE_PERSON_EDGES for e in edges)
 )
 # Other names a question may use for a role.
-ROLE_ALIASES: dict[str, str] = {"participant": "involved"}
+ROLE_ALIASES: dict[str, str] = {"participant": "involved", "commented": "commenter"}
 # Edges stored person -> record (Slack threads, extracted mentions); every
 # other person edge is stored record -> person.
 EDGES_FROM_PERSON: frozenset[str] = frozenset({

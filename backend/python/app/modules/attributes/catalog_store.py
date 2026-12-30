@@ -135,6 +135,16 @@ class CatalogWriteConflict(RuntimeError):
     """Other writers kept winning the pointer swap."""
 
 
+#: ``generation``'s answer for a scope no v2 save wrote (generation ids are never empty): a save
+#: ``only_over`` it is made only while the scope still has no pointer.
+NO_GENERATION = ""
+
+
+class CatalogScopeMoved(RuntimeError):
+    """A save made only over the generation its caller loaded found the scope pointing at another one: a later save
+    published since, and what the caller built from the older generation must not replace it."""
+
+
 def _seal_token(value: object) -> str | None:
     token = value.get(_SEAL_TOKEN) if isinstance(value, dict) else None
     return token if isinstance(token, str) and token else None
@@ -335,6 +345,21 @@ class GenerationalCatalogStore:
     async def load_scope(self, org_id: str, scope: str) -> tuple[AttributeDefinition, ...]:
         return await self._load_scope_from(org_id, scope, await self._pointer(org_id, scope))
 
+    async def generation(self, org_id: str, scope: str) -> str:
+        """The generation the scope's pointer names now, ``NO_GENERATION`` for a scope no v2 save wrote. A read the store
+        did not serve raises."""
+        pointer = await self._pointer(org_id, scope)
+        return NO_GENERATION if pointer is None else pointer["gen"]
+
+    async def load_scope_generation(self, org_id: str, scope: str) -> tuple[tuple[AttributeDefinition, ...], str]:
+        """The scope as readers see it and the generation it was read from. A scope no v2 save wrote is read from v1, as
+        ``load_scopes`` and ``load_by_scope`` read it, with ``NO_GENERATION``."""
+        pointer = await self._pointer(org_id, scope)
+        if pointer is None:
+            return tuple(await self._load_v1_scope(org_id, scope)), NO_GENERATION
+        loaded, read_from = await self._load_scope_with_pointer(org_id, scope, pointer)
+        return loaded, NO_GENERATION if read_from is None else read_from["gen"]
+
     async def stored_chunks(self, org_id: str, scope: str) -> dict[str, int]:
         """Each key's values chunk in the generation the scope's pointer names; empty for a scope no v2 save wrote. Read
         even when a v1-only build wrote the scope since: that build stores no chunk, so the generation still holds the
@@ -350,14 +375,19 @@ class GenerationalCatalogStore:
 
     async def _load_scope_from(self, org_id: str, scope: str,
                                pointer: dict[str, Any] | None) -> tuple[AttributeDefinition, ...]:
+        return (await self._load_scope_with_pointer(org_id, scope, pointer))[0]
+
+    async def _load_scope_with_pointer(
+            self, org_id: str, scope: str, pointer: dict[str, Any] | None,
+    ) -> tuple[tuple[AttributeDefinition, ...], dict[str, Any] | None]:
         for attempt in range(2):
             if pointer is None:
-                return ()
+                return (), None
             if _V1_SEALED in pointer and await self._rolled_back(org_id, scope, pointer):
                 raise CatalogRolledBack(f"catalog scope {scope} was written by a v1-only build after v2 sealed it")
             loaded = await self._read_generation(org_id, scope, pointer)
             if loaded is not None:
-                return loaded
+                return loaded, pointer
             if attempt == 0:
                 # A page went missing: the generation was collected under a slow reader. Read the new pointer once.
                 pointer = await self._pointer(org_id, scope)
@@ -412,7 +442,8 @@ class GenerationalCatalogStore:
     async def save_scope(
         self, org_id: str, scope: str, definitions: Sequence[AttributeDefinition], *,
         expected: Sequence[AttributeDefinition] | None = None, rebuild: bool = False,
-    ) -> None:
+        only_over: str | None = None, on_published: Callable[[str], None] | None = None,
+    ) -> str:
         """Store the scope as a new generation and swap the pointer to it, then seal its v1 directory; a save whose
         definitions did not change on a sealed scope writes nothing but ``collect``'s deletes of generations past their
         grace. A definition whose key is over
@@ -420,7 +451,13 @@ class GenerationalCatalogStore:
         raises ``InvalidAttribute``. Raises ``StoreWriteFailed`` when a page is not saved and ``CatalogWriteConflict``
         when other writers keep winning the swap or the seal's mark, or when ``expected``, the scope as the caller read it,
         is no longer what is stored. A generation with missing pages raises ``CatalogPagesMissing``; with ``rebuild``
-        it is written over as holding nothing, every key above any epoch it can have had."""
+        it is written over as holding nothing, every key above any epoch it can have had. Returns the generation the
+        pointer names after it. With ``only_over`` (from ``generation``, or the return of an earlier save), the save is
+        made only while the pointer still names that generation (for ``NO_GENERATION``, while the scope still has none;
+        that first save seals v1 as any first save does), checked in the same compare-and-set as the swap, and raises
+        ``CatalogScopeMoved`` otherwise. ``on_published`` is called with the new generation as soon as the pointer names
+        it, before the seal and ``collect``: a caller that fences later writes on its own saves still learns a
+        generation it published when what follows the swap raises or is cancelled."""
         kept = self._admitted(org_id, scope, definitions)
         rows = sorted((definition_to_row(d) for d in kept), key=lambda r: str(r["key"]))
         if len({r["key"] for r in rows}) != len(rows):
@@ -431,6 +468,8 @@ class GenerationalCatalogStore:
         seal = self._v1_dir(org_id, scope) + V1_SEAL
         for attempt in range(MAX_CAS_RETRIES):
             pointer = await self._pointer(org_id, scope)
+            if only_over is not None and (NO_GENERATION if pointer is None else pointer["gen"]) != only_over:
+                raise CatalogScopeMoved(f"catalog scope {scope} of org {org_id} was saved since it was read")
             listed = set(await self._list(org_id, self._v1_dir(org_id, scope)))
             sealed = pointer is not None and _V1_SEALED in pointer
             rolled_back = sealed and await self._rolled_back(org_id, scope, pointer, listed)
@@ -439,11 +478,11 @@ class GenerationalCatalogStore:
                     # Writes nothing unless a generation is past its grace: a settled scope's syncs are its only
                     # collection trigger.
                     await self.collect(org_id, scope)
-                    return
+                    return pointer["gen"]
                 # A pointer an older build swapped: same definitions, v1 not yet sealed.
                 await self._seal_v1(org_id, scope, pointer, await self._read_v1(listed - {seal}))
                 await self.collect(org_id, scope)
-                return
+                return pointer["gen"]
             if rolled_back:
                 log_event(logger, "attribute_catalog.v1_write_after_v2", level=logging.WARNING, target_org_id=org_id,
                           scope=scope, pages=len(listed - {seal}))
@@ -497,6 +536,8 @@ class GenerationalCatalogStore:
                 # target_org_id, not org_id: syncs and backfills save outside a bound org, where org_id is dropped.
                 log_event(logger, "attribute_catalog.saved", level=logging.DEBUG, target_org_id=org_id, scope=scope,
                           definitions=len(rows), pages=len(pages), attempt=attempt + 1)
+                if on_published is not None:
+                    on_published(gen)
                 break
             # Lost to another writer or to a collect's fence: this generation is never pointed at; collect takes it.
             await asyncio.sleep(0)
@@ -505,6 +546,7 @@ class GenerationalCatalogStore:
         if rolled_back or not sealed:
             await self._seal_v1(org_id, scope, new_pointer, v1_read)
         await self.collect(org_id, scope)
+        return gen
 
     async def _write_pages(self, org_id: str, scope: str, gen: str, pages: list[list[dict[str, Any]]]) -> None:
         """Create the generation's pages; never overwrites one."""
