@@ -287,7 +287,7 @@ async def _build_partitioned_edges(
         index = SymbolIndex()
         bindings = MemoryBindingStore()
     phase('files scanned', files=len(files.paths))
-    ts_configs = await eb._load_ts_configs(facts_source, org_id, files.paths)
+    ts_configs, held_files = await eb._load_ts_configs(facts_source, org_id, files.paths)
     await eb._index_blocks(graph_provider, org_id, record_group_id, files, index)
     # Edges written on behalf of a type by the files that impl it: the first file (in ``order``) to write one keeps it.
     claimed: Any = scratch.set(.02) if scratch is not None else Table()
@@ -340,6 +340,8 @@ async def _build_partitioned_edges(
     # Repo-wide inputs, once (the vote streams the Go files' facts; nothing is kept).
     probe = eb._Builder(index, org_id, record_group_id, log, repo_paths, ts_configs, store=scratch)
     repo_globals: RepoGlobals = await take_repo_globals(index, probe.imports, org_id, facts_source)
+    if held_files := held_files | repo_globals.held:
+        facts_source = eb._Withheld(facts_source, held_files)
     repo_globals.apply(probe.imports)
     probe._collect_re_exports()
     shared.extend((probe.imports, probe._by_record_name, probe.re_exports))

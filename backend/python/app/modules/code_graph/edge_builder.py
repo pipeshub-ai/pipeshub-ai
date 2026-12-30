@@ -69,7 +69,7 @@ from app.utils.env_config import env_int
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Container, Iterable, Iterator
 
-    from app.modules.code_graph.facts_source import CodeFactsSource
+    from app.modules.code_graph.facts_source import CodeFactsSource, RecordFacts
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 __all__ = ["CODE_GRAPH_SOURCE", "EdgeBuildAbortedError", "EdgeBuildResult", "build_code_graph_edges"]
@@ -3658,12 +3658,14 @@ async def build_code_graph_edges(
     # other syncs, no lease renewal, and Kafka sessions timing out.
     index = await _index_blocks(graph_provider, org_id, record_group_id, files, **scan_guard)
     guard("blocks indexed")
-    ts_configs = await _load_ts_configs(facts_source, org_id, files.paths)
+    ts_configs, held_files = await _load_ts_configs(facts_source, org_id, files.paths)
     builder = await _off_loop(_Builder, index, org_id, record_group_id, log, repo_paths, ts_configs, generation=generation)
     builder.result.ts_configs_unread = len(ts_configs.unread)
     # Voted over the whole repo's imports, not over the files this build resolves (an incremental build's touched
     # files would otherwise vote alone and bind a Go import the whole build does not).
     repo_globals = await take_repo_globals(index, builder.imports, org_id, facts_source)
+    if held_files := held_files | repo_globals.held:
+        facts_source = _Withheld(facts_source, held_files)
     repo_globals.apply(builder.imports)
     builder.result.blocks = len(index.rows)
     builder.result.files_total = len(index.blocks_by_record)
@@ -4139,18 +4141,40 @@ async def _load_facts(
     return unknown
 
 
-async def _load_ts_configs(source: CodeFactsSource | None, org_id: str, paths: dict[str, str]) -> TsConfigs:
+async def _load_ts_configs(source: CodeFactsSource | None, org_id: str,
+                           paths: dict[str, str]) -> tuple[TsConfigs, set[str]]:
     """The repo's tsconfig/jsconfig settings, read from their stored JSON parse or, for a repository connector, their
-    stored lines."""
+    stored lines; and the JS/TS files under a config whose read failed, which keep the edges they have."""
     configs = {record_id: path for record_id, path in paths.items() if is_ts_config(path)}
     if source is None or not configs:
-        return TsConfigs({})
+        return TsConfigs({}), set()
     loaded = await source.load(org_id, set(configs))
     # No blob (the JSON did not parse) or no fields in it: unread. Parsing stored lines and merging `extends` chains is
     # repo-controlled work: off the loop.
-    return await _off_loop(lambda: TsConfigs({
+    ts_configs = await _off_loop(lambda: TsConfigs({
         path: (loaded[record_id].data_fields() or None) if record_id in loaded else None
         for record_id, path in configs.items()}))
+    # A read that failed is not a repo without the config: resolving its folders by default rules would remove right edges.
+    if not (failed := {record_id for record_id, facts in loaded.items() if facts.read_failed}):
+        return ts_configs, set()
+    # Only JS/TS resolution reads a tsconfig: a file of another language under it is built as usual.
+    held = {record_id for record_id in _under_changed_ts_configs(ts_configs, paths, failed, set())
+            if lang_family(None, paths[record_id]) in ("js", None)}
+    logger.warning("%d tsconfig(s) unreadable; keeping the edges of %d file(s) under them", len(failed), len(held))
+    return ts_configs, held
+
+
+class _Withheld:
+    """``source`` with ``held`` read as failed: every build path then keeps their edges and owes them, as for an unreadable blob."""
+
+    def __init__(self, source: CodeFactsSource, held: set[str]) -> None:
+        self._source, self._held = source, held
+
+    async def load(self, org_id: str, record_ids: set[str]) -> dict[str, RecordFacts]:
+        from app.modules.code_graph.facts_source import RecordFacts
+        out = await self._source.load(org_id, set(record_ids) - self._held)
+        out.update({record_id: RecordFacts(recognised=False, read_failed=True) for record_id in record_ids & self._held})
+        return out
 
 
 def _under_changed_ts_configs(configs: TsConfigs, paths: dict[str, str], touched: set[str],

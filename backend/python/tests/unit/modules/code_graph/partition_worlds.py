@@ -240,7 +240,7 @@ async def partitioned_build(graph: FakeGraphProvider, k: int, *, stale_graph: bo
     """Returns key -> list of metas written (one per partition that wrote it)."""
     files = await eb._scan_repo_files(graph, ORG_ID, GROUP_ID)
     repo_paths = set(files.paths.values())
-    ts_configs = await eb._load_ts_configs(graph, ORG_ID, files.paths)
+    ts_configs, _ = await eb._load_ts_configs(graph, ORG_ID, files.paths)
     probe_index = await eb._index_blocks(graph, ORG_ID, GROUP_ID, files)
     order = sorted(probe_index.blocks_by_record, key=lambda r: probe_index.file_by_record.get(r, ""))
     if control == "hash-order":
