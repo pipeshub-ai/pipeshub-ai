@@ -141,6 +141,13 @@ warns.
 | Helm chart | `oci://ghcr.io/pipeshub-ai/charts/pipeshub-ai`, chart version and `appVersion` both `<version>`. A published version is never replaced: a chart change ships as a new release. It is published only when signing is on |
 | Offline bundle, per architecture | Release assets: every image of a default install, the Compose files with `install.sh`, `SHA256SUMS` and the signed manifest |
 
+A release waits for two approvals, both after every check has passed: `sign`
+(environment `release-signing`), then `promote` (`dockerhub-publish`). Creating
+the tag is the go-ahead for the builds, and the chart, the GHCR copies and the
+offline bundles follow the promotion on their own (`release-build`, which has no
+reviewer and accepts only `v*` tags). A manual run from a branch waits for an
+approval before it builds.
+
 A stable release is refused before anything is built unless it runs from its
 own tag, `RELEASE_SIGNING` is set, the `release-signing` environment has a
 required reviewer, and the release notes have their Deployment changes section.
@@ -341,7 +348,7 @@ PROBE_URL=https://pipeshub.example.com bash deployment/docker-compose/tests/heal
 | Setting | Where | Why |
 |---------|-------|-----|
 | `DOCKERHUB_USERNAME` | Secrets | Pushing images |
-| `DOCKERHUB_TOKEN` | Secrets of the `dockerhub-publish` and `release-signing` environments only | Pushing images, after a reviewer's approval |
+| `DOCKERHUB_TOKEN` | Secrets of the `release-build`, `dockerhub-publish` and `release-signing` environments only | Pushing images: candidates from a `v*` tag, everything else after a reviewer's approval |
 | `PIPESHUB_PROBE_URL` | Variables | The deployment to probe; the probe skips if unset |
 | `PIPESHUB_PROBE_TOKEN` | Secrets | Only if health needs auth |
 
