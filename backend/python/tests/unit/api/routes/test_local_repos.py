@@ -473,16 +473,15 @@ async def test_an_owed_build_is_marked_on_this_connectors_repository_and_a_failu
     monkeypatch.setattr(build_state, "BuildStateStore", Store)
     await local_repos._ask_for_owed_build(None, "org1", "u1", "c1")
     assert marked == [("org1", "c1", "g1")]
-    # Owed already: a fresh mark on every poll would keep the reconciler from claiming it; one past the window is asked again.
-    from app.modules.code_graph.build_state import BuildState
+    # Owed already, fresh or past the window: a new mark on every poll would keep the reconciler (due only past the window) from claiming it.
+    from app.modules.code_graph.build_state import BuildState, is_due
     now = local_repos.get_epoch_timestamp_in_ms()
     stored.state = BuildState(last_build=1, pending=True, requested_at=now)
     await local_repos._ask_for_owed_build(None, "org1", "u1", "c1")
     assert len(marked) == 1
     stored.state = BuildState(last_build=1, pending=True, requested_at=now - 10 * 60_000)
     await local_repos._ask_for_owed_build(None, "org1", "u1", "c1")
-    assert len(marked) == 2
-    marked[1:] = []
+    assert len(marked) == 1 and is_due(stored.state, local_repos.get_epoch_timestamp_in_ms())
 
     async def down(graph, org_id, user_id):
         raise RuntimeError("graph store down")

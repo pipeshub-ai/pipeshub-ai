@@ -596,15 +596,16 @@ async def _graph_status(graph: Any, org_id: str, user_id: str, connector_id: str
 async def _ask_for_owed_build(graph: Any, org_id: str, user_id: str, connector_id: str) -> None:  # noqa: ANN401
     """Mark this connector's code graph as owed a build. A failure is logged and left to the next status read."""
     from app.agents.actions.code_graph.repos import list_code_repos
-    from app.modules.code_graph.build_state import BuildStateStore, request_is_stale
+    from app.modules.code_graph.build_state import BuildStateStore
 
     try:
         for code_repo in await list_code_repos(graph, org_id, user_id):
             if code_repo.connector_id == connector_id:
                 store, now_ms = BuildStateStore(graph), get_epoch_timestamp_in_ms()
                 state = await store.read(org_id, code_repo.group_id)
-                # A partial graph reads the same while owed, so every poll gets here: a fresh mark would keep the build from being claimed.
-                if state is None or not state.pending or request_is_stale(state, now_ms):
+                # A partial graph reads the same while owed, so every poll gets here: refreshing a mark, even a stale one, would keep the
+                # reconciler (which starts a request only once it is past the in-flight window) from ever claiming it.
+                if state is None or not state.pending:
                     await store.mark_requested(org_id, connector_id, code_repo.group_id, now_ms)
                 return
     except Exception as exc:
