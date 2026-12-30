@@ -295,6 +295,43 @@ class _CapContract:
         assert times_written(store)["old00001"] == written + 1
         assert store.records["old00001"].record_name == "Edited"
 
+    async def test_an_older_mail_edited_past_the_cap_in_a_round_without_the_filter_is_written(
+        self, outlook, store, serve, small_cap,
+    ) -> None:
+        """A link without the filter is never cut, so its round is not dropped part way for a read of the whole folder,
+        which leaves older mail out."""
+        box = await self._narrowed_after_old_mail_was_stored(outlook, store, serve, small_cap)
+        box.change(*(mail(n) for n in range(20, 20 + small_cap)), {**mail(1, old=True, change_key="ck2"), "subject": "Edited"})
+
+        await outlook.run_sync()
+
+        assert store.records["old00001"].record_name == "Edited"
+        assert {f"m{n:05d}" for n in range(20, 20 + small_cap)} <= set(store.records)
+        assert box.rounds[3:] == ["changes"], "no read of the whole folder after a round that cannot be cut"
+
+    async def test_an_older_mail_removed_past_the_cap_in_a_round_without_the_filter_is_deleted(
+        self, outlook, store, serve, small_cap,
+    ) -> None:
+        box = await self._narrowed_after_old_mail_was_stored(outlook, store, serve, small_cap)
+        box.change(*(mail(n) for n in range(20, 20 + small_cap)), removed("old00001"))
+
+        await outlook.run_sync()
+
+        assert "old00001" not in store.records
+        assert "old00001" in store.deleted_external
+
+    async def test_the_saved_link_records_whether_it_carries_the_filter(self, outlook, store, serve, small_cap, checkpoints) -> None:
+        box = serve([mail(n) for n in range(3)], cap=small_cap)
+        filter_by_date(outlook)
+        await outlook.run_sync()
+        assert folder_link(checkpoints)["link_filtered"] is True
+        box.change(*(mail(n) for n in range(10, 10 + small_cap)))
+
+        await outlook.run_sync()
+
+        assert box.rounds == ["filtered", "changes", "whole"], "a filtered round at the cap is still read again"
+        assert folder_link(checkpoints)["link_filtered"] is False
+
     async def test_older_mail_in_the_trash_is_not_restored_by_a_change(self, outlook, store, serve, small_cap) -> None:
         box = await self._narrowed_after_old_mail_was_stored(outlook, store, serve, small_cap)
         store.keep_trash()
@@ -484,7 +521,7 @@ async def test_the_links_of_a_shared_mailbox_are_read_from_the_same_unfiltered_p
 
     assert calls == [(None, False, True), (None, True, True), (None, False, False), (None, True, False)]
     assert [(m.id, m.web_link) for m in pages[-1][0]] == [("m6", "link-6")]
-    assert pages[-1][1:] == ("D", True)
+    assert pages[-1][1:] == ("D", True, False)
 
 
 @pytest.mark.parametrize(("in_window", "rounds"), [
@@ -511,6 +548,6 @@ async def test_the_shared_reader_lists_every_mail_in_the_window_once_at_graphs_r
         fetch_page, None, "inbox", logging.getLogger("test.outlook"), received_after=WINDOW_START,
     )]
 
-    assert [m.id for messages, _, _ in pages for m in messages] == [m.id for m in inside]
+    assert [m.id for messages, _, _, _ in pages for m in messages] == [m.id for m in inside]
     assert started == rounds
     assert pages[-1][1] == f"{rounds[-1]}-link"

@@ -2654,10 +2654,12 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             failed_ids: list[str] = []
             removed_ids: dict[str, None] = {}  # in order, without the mails a later page listed again
             new_delta_link = None
+            link_filtered = bool((sync_point or {}).get(OutlookSyncPointKeys.LINK_FILTERED, True))
             seen_ids: set[str] | None = None  # every mail id of a full read, failed ones included
-            async for result in self._get_all_messages_delta_external(user_id, folder_id, delta_link):
+            async for result in self._get_all_messages_delta_external(user_id, folder_id, delta_link, link_filtered=link_filtered):
                 message_count += len(result.messages)
                 new_delta_link = result.delta_link
+                link_filtered = result.link_filtered
                 if result.full_read:
                     seen_ids = (seen_ids or set()) | {m.id for m in result.messages if m.id}
                 page_records = []
@@ -2682,6 +2684,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
             sync_point_data = {
                 OutlookSyncPointKeys.DELTA_LINK: new_delta_link,
+                OutlookSyncPointKeys.LINK_FILTERED: link_filtered,
                 OutlookSyncPointKeys.METADATA_READ: metadata_read,
                 OutlookSyncPointKeys.LAST_SYNC_TIMESTAMP: get_epoch_timestamp_in_ms(),
                 OutlookSyncPointKeys.FOLDER_ID: folder_id,
@@ -2706,7 +2709,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             raise
 
     async def _get_all_messages_delta_external(
-        self, user_id: str, folder_id: str, delta_link: str | None = None
+        self, user_id: str, folder_id: str, delta_link: str | None = None,
+        *, link_filtered: bool = True,
     ) -> AsyncGenerator[MessagesDeltaResult, None]:
         """Yield a folder's messages page by page using delta sync from external Outlook API.
 
@@ -2722,6 +2726,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             user_id: User identifier
             folder_id: Mail folder identifier
             delta_link: Previously saved deltaLink for incremental sync (optional)
+            link_filtered: Whether delta_link carries the Received Date filter
 
         Yields:
             MessagesDeltaResult with:
@@ -2768,9 +2773,9 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     headers=headers,
                 )
 
-            async for page_messages, new_delta_link, full_read in read_delta_pages(
+            async for page_messages, new_delta_link, full_read, new_link_filtered in read_delta_pages(
                 fetch_page, delta_link, folder_id, self.logger, shared_mailbox=user_id in self._shared_mailbox_ids,
-                received_after=received_after_dt, is_stored=self._is_mail_stored,
+                received_after=received_after_dt, is_stored=self._is_mail_stored, link_filtered=link_filtered,
             ):
                 messages = page_messages
                 # Apply client-side filtering for IS_BEFORE if needed
@@ -2806,7 +2811,9 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                             f"(filtered out {filtered_out} messages received after cutoff)"
                         )
 
-                yield MessagesDeltaResult(messages=messages, delta_link=new_delta_link, full_read=full_read)
+                yield MessagesDeltaResult(
+                    messages=messages, delta_link=new_delta_link, full_read=full_read, link_filtered=new_link_filtered,
+                )
 
         except Exception as e:
             # Raise, not an empty result: the folder counts as failed and keeps its link.

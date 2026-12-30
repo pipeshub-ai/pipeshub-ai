@@ -357,11 +357,12 @@ def _received_since(message: Message, start: datetime) -> bool:
 async def read_delta_pages(
     fetch_page: Callable[..., Awaitable[Any]], delta_link: str | None, folder_id: str, logger: Logger,
     *, shared_mailbox: bool = False, received_after: datetime | None = None,
-    is_stored: Callable[[str], Awaitable[bool]] | None = None,
-) -> AsyncGenerator[tuple[list[Message], str | None, bool], None]:
-    """A folder's delta one page at a time, as (messages, new delta link, full read); the link is
+    is_stored: Callable[[str], Awaitable[bool]] | None = None, link_filtered: bool = True,
+) -> AsyncGenerator[tuple[list[Message], str | None, bool, bool], None]:
+    """A folder's delta one page at a time, as (messages, new delta link, full read, link filtered); the link is
     set on the last page only. ``fetch_page(None)`` starts a full read, ``fetch_page(url)`` follows
-    a link. "Full read" means the pages list every mail of the folder, not changes.
+    a link. "Full read" means the pages list every mail of the folder, not changes. "Link filtered" says
+    whether the new link carries the date filter; pass it back as ``link_filtered`` with that link.
 
     A page of a ``shared_mailbox`` is read once more for its links (``_use_regular_links``), by
     ``fetch_page(url, headers)``: Graph's delta links work with both kinds of id.
@@ -369,17 +370,21 @@ async def read_delta_pages(
     A saved link Graph reports expired is dropped and the folder read again in full, before any
     page was handed on. Any other failure raises: an empty result would read as "no changes".
 
-    ``received_after`` says ``fetch_page(None)`` filters by that date. Graph ends such a round at
-    ``FILTERED_DELTA_CAP`` messages without saying so, whether it started the read or continued a link, so a
-    round that reaches it is not trusted: the folder is read again in full by ``fetch_page(None, filtered=False)``,
-    and older mail is left out here. That read's link has no filter either, so no later round is cut. An older mail
-    it reports as changed is handed on only when ``is_stored``: it may be a live stored mail that was edited or moved here.
+    ``received_after`` says ``fetch_page(None)`` filters by that date, and Graph carries the filter into every link
+    of that read. Graph may end a filtered round at ``FILTERED_DELTA_CAP`` messages without saying so, whether it
+    started the read or continued a link, so a filtered round that reaches it is not trusted: the folder is read
+    again in full by ``fetch_page(None, filtered=False)``, and older mail is left out here. That read's link has no
+    filter, so no later round on it is cut, and none is read again. The cap is judged only once the round reached
+    its delta link: a round that continues a link lists changes that no full read shows again (a removal, an edit
+    of older mail), so every page of it is handed on first. An older mail a continued round reports as changed is
+    handed on only when ``is_stored``: it may be a live stored mail that was edited or moved here.
     """
     url = delta_link
     first_page = True
     full_read = delta_link is None
     followed: set[str] = set()
     whole_folder = False  # reading without the filter, after a round that reached the cap
+    filtered = received_after is not None and (full_read or link_filtered)
     count = 0
     handed_on: dict[str, str | None] = {}  # id -> change key of the mails a capped full read gave the caller
     unlisted: set[str] = set()  # those of them the read of the whole folder has not listed
@@ -391,6 +396,7 @@ async def read_delta_pages(
                 logger.warning(f"Delta link of folder {folder_id} expired; reading the folder again in full: {response.error}")
                 url = None
                 full_read = True
+                filtered = received_after is not None
                 continue
             raise Exception(f"Delta query failed: {response.error}")
         first_page = False
@@ -409,24 +415,24 @@ async def read_delta_pages(
             await _use_regular_links(messages, fetch_page(url, _PREFER_REGULAR_IDS, **first_filter), folder_id, logger)
         if received_after is not None and full_read and not whole_folder:
             handed_on.update((m.id, m.change_key) for m in messages if m.id and not _is_removed(m))
-        if received_after is not None and not whole_folder and count >= OutlookSyncConfig.FILTERED_DELTA_CAP:
-            log_event(logger, "outlook.folder_read.filter_cap_reached", folder_id=folder_id, message_count=count,
-                      full_read=full_read)
-            yield messages, None, full_read
-            unlisted = set(handed_on)
-            url, full_read, whole_folder = None, True, True
-            followed.clear()
-            continue
         if page.odata_next_link:
             if page.odata_next_link in followed:
                 raise Exception(f"Graph repeated a delta nextLink for folder {folder_id}")
             followed.add(page.odata_next_link)
-            yield messages, None, full_read
+            yield messages, None, full_read, filtered
             url = page.odata_next_link
         elif page.odata_delta_link:
+            if filtered and count >= OutlookSyncConfig.FILTERED_DELTA_CAP:
+                log_event(logger, "outlook.folder_read.filter_cap_reached", folder_id=folder_id, message_count=count,
+                          full_read=full_read)
+                yield messages, None, full_read, filtered
+                unlisted = set(handed_on)
+                url, full_read, whole_folder, filtered = None, True, True, False
+                followed.clear()
+                continue
             # Left the folder between the two reads; a full read reports no removals.
             messages += [Message(id=mail_id, additional_data={"@removed": {"reason": "changed"}}) for mail_id in sorted(unlisted)]
-            yield messages, page.odata_delta_link, full_read
+            yield messages, page.odata_delta_link, full_read, filtered
             return
         else:
             raise Exception("Response missing both odata_next_link and odata_delta_link")

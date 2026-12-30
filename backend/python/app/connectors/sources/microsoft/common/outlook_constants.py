@@ -312,6 +312,9 @@ class OutlookSyncPointKeys:
     # Set on a folder's delta link saved by a read that goes past Graph's cap on a filtered delta. A link without it
     # may continue a round that was cut at the cap, which no later round makes up for.
     READ_PAST_FILTER_CAP = "read_past_filter_cap"
+    # Whether a folder's delta link carries the Received Date filter. Only a filtered round can be cut at Graph's
+    # cap; a link saved without this key counts as filtered.
+    LINK_FILTERED = "link_filtered"
     ENCRYPT_FIELD_DELTA_LINK = "delta_link"
     
     # Team connector - Group conversations sync point keys
@@ -366,6 +369,8 @@ class MessagesDeltaResult:
     delta_link: str | None
     # True when these pages are a read of the whole folder (no saved link, or an expired one).
     full_read: bool = False
+    # Whether delta_link carries the Received Date filter (OutlookSyncPointKeys.LINK_FILTERED).
+    link_filtered: bool = True
 
 
 @dataclass
