@@ -40477,11 +40477,13 @@ paths:
           description: Callback URI (must match registered URI)
         - name: scope
           in: query
-          required: true
+          required: false
           schema:
             type: string
-            minLength: 1
-          description: Space-separated list of requested scopes
+          description: >-
+            Space-separated list of requested scopes. Left out or blank, the request is for every
+            scope the app may hold (RFC 6749 §3.3); for a dynamically registered client, the scopes
+            it was given at registration. An app allowed no scope is then refused with `invalid_scope`.
           example: "openid profile email read:records"
         - name: state
           in: query
