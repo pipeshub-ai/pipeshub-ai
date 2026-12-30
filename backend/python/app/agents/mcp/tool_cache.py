@@ -277,10 +277,7 @@ async def write(
             if len(_canonical(blob).encode()) > MAX_CATALOG_BYTES:
                 logger.info(f"MCP tool cache: the tools of {config.id} are too large to cache; it stays live")
                 return None
-            # The blob outlives every pointer written while it is fresh.
-            if not await config_service.set_config(
-                get_mcp_tool_catalog_blob_path(catalog_digest), blob, ttl_seconds=2 * ttl, keep_in_cache=False,
-            ):
+            if not await _save_blob(config_service, catalog_digest, blob, now, ttl):
                 return None
         pointer = CatalogPointer(
             digest=catalog_digest, target=target_fingerprint(config), credential_stamp=credential_stamp(auth),
@@ -302,6 +299,27 @@ async def write(
     except Exception as e:
         logger.warning(f"MCP tool cache: couldn't save the tools of {config.id}: {error_text(e)}")
         return None
+
+
+async def _save_blob(
+    config_service: "ConfigurationService", catalog_digest: str, blob: dict[str, Any], now: float, ttl: int,
+) -> bool:
+    """Stores the blob, or finds that another listing of the same tools just did.
+
+    Two copies of a list still differ in `storedAt`, and the store reads a write back and compares
+    all of it, so overwriting a copy saved at the same moment makes that save read as failed. Hence
+    create first, and overwrite only a copy that can't be used."""
+    path = get_mcp_tool_catalog_blob_path(catalog_digest)
+    # The blob outlives every pointer written while it is fresh.
+    blob_ttl = 2 * ttl
+    if await config_service.create_config_if_absent(path, blob, ttl_seconds=blob_ttl, keep_in_cache=False):
+        return True
+    if await _blob_fresh(config_service, catalog_digest, now, ttl):
+        return True
+    if await config_service.set_config(path, blob, ttl_seconds=blob_ttl, keep_in_cache=False):
+        return True
+    # Two listings can replace the same old copy at once: the other one's is as good.
+    return await _blob_fresh(config_service, catalog_digest, now, ttl)
 
 
 async def _blob_fresh(config_service: "ConfigurationService", catalog_digest: str, now: float, ttl: int) -> bool:

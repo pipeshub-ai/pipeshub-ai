@@ -1,7 +1,10 @@
 """`app.agents.mcp.tool_cache`: tool lists kept between chats, per sign-in, stored once."""
 from __future__ import annotations
 
+import asyncio
 import copy
+import logging
+import secrets
 import time
 from typing import Any
 from unittest.mock import patch
@@ -16,7 +19,13 @@ from app.agents.mcp import tool_cache
 from app.agents.mcp.discovery import tool_infos_from_listing
 from app.agents.mcp.models import MCPToolInfo
 from app.agents.mcp.service import instance_config_from_dict
+from app.config.configuration_service import ConfigurationService
+from app.config.providers.encrypted_store import EncryptedKeyValueStore
+from app.config.providers.in_memory_store import InMemoryKeyValueStore
+from app.utils.encryption.encryption_service import EncryptionService
 from tests.support.config_double import bridge_cas_class
+
+_LOG = logging.getLogger("tool-cache-test")
 
 
 class _ConfigService:
@@ -45,6 +54,11 @@ class _ConfigService:
         self.ttls[key] = ttl_seconds
         self.writes.append(key)
         return True
+
+    async def create_config_if_absent(self, key: str, value: Any, *, ttl_seconds: int | None = None, keep_in_cache: bool = True) -> bool:  # noqa: ANN401
+        if key in self.values:
+            return False
+        return await self.set_config(key, value, ttl_seconds=ttl_seconds, keep_in_cache=keep_in_cache)
 
     async def delete_config(self, key: str) -> bool:
         self.deletes.append(key)
@@ -378,6 +392,59 @@ class TestAStoreThatFails:
         store = _ConfigService()
         store.writes_fail = True
         assert await _write(store, _instance(), "u1", _catalog("search")) is None
+
+
+class _YieldingStore(InMemoryKeyValueStore):
+    """Lets other tasks run after each read and write, as a store across a network does."""
+
+    async def create_key(self, key: str, value: Any, overwrite: bool = True, ttl: int | None = None) -> bool:  # noqa: ANN401, FBT001, FBT002
+        written = await super().create_key(key, value, overwrite, ttl)
+        await asyncio.sleep(0)
+        return written
+
+    async def get_key(self, key: str, *, raise_on_error: bool = False) -> Any:  # noqa: ANN401
+        value = await super().get_key(key, raise_on_error=raise_on_error)
+        await asyncio.sleep(0)
+        return value
+
+
+@pytest.fixture
+def real_config(monkeypatch: pytest.MonkeyPatch) -> ConfigurationService:
+    """The real service over the real encrypted store, which reads every write back."""
+    monkeypatch.setenv("SECRET_KEY", secrets.token_hex(32))
+    monkeypatch.setattr(EncryptionService, "_instance", None)
+    backend = _YieldingStore(_LOG)
+    with patch.object(EncryptedKeyValueStore, "_create_store", return_value=backend), \
+         patch.object(ConfigurationService, "_start_watch"):
+        return ConfigurationService(_LOG, EncryptedKeyValueStore(_LOG))
+
+
+class TestTwoListingsAtOnce:
+    """Two sign-ins that list the same tools at the same moment save the same blob."""
+
+    async def _both(self, config: ConfigurationService) -> list[Any]:
+        return await asyncio.gather(*(_write(config, _instance(), who, _catalog("search")) for who in ("u1", "u2")))
+
+    async def test_both_are_cached_and_neither_save_reads_as_failed(
+        self, real_config: ConfigurationService, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        with caplog.at_level(logging.WARNING):
+            pointers = await self._both(real_config)
+
+        assert None not in pointers
+        assert await _read(real_config, _instance(), "u1") is not None
+        assert await _read(real_config, _instance(), "u2") is not None
+        assert [r.getMessage() for r in caplog.records if "tool-catalogs" in r.getMessage()] == []
+
+    async def test_both_are_cached_when_they_replace_the_same_old_copy(self, real_config: ConfigurationService) -> None:
+        catalog = _catalog("search")
+        old = catalog.model_copy(update={"stored_at": time.time() - 86401}).model_dump(by_alias=True)
+        path = get_mcp_tool_catalog_blob_path(tool_cache.digest(catalog))
+        assert await real_config.set_config(path, old, ttl_seconds=86400, keep_in_cache=False)
+
+        assert None not in await self._both(real_config)
+        assert await _read(real_config, _instance(), "u1") is not None
+        assert await _read(real_config, _instance(), "u2") is not None
 
 
 class TestForget:

@@ -34,7 +34,9 @@ class FakeConfigService:
         self.ttls[key] = ttl_seconds
         return True
 
-    async def create_config_if_absent(self, key: str, value: Any, *, ttl_seconds: int | None = None) -> bool:  # noqa: ANN401
+    async def create_config_if_absent(
+        self, key: str, value: Any, *, ttl_seconds: int | None = None, keep_in_cache: bool = True,  # noqa: ANN401
+    ) -> bool:
         if key in self.data:
             return False
         self.data[key] = value
