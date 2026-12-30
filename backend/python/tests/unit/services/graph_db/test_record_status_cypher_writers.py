@@ -37,7 +37,6 @@ EXEMPT = {            # cannot write a record's status or reason, and why
     "touch_source": "the counters of a custom source's app document",
     "move_upload": "a custom source's upload row, not a record",
     "backfill_role_carriers": "the connector app's role-carrier state, not a record",
-    "backfill_chat_authors": "a chat record's author edges and the connector app's backfill state, not a record's status",
     "_carry_role_carriers_forward": "the connector app's role-carrier state, not a record",
     "update_knowledge_base": "a record group",
     "update_sync_point_if": "sync points",

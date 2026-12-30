@@ -207,7 +207,6 @@ MAPS_OF_ITS_OWN = {
     "_cypher_replace_keeping": "the record's own stored counter and claims; its one caller (update_node_if_match) scrubs the replacement",
     "_record_group_link_cypher": "a map of timestamps the method builds",
     "backfill_role_carriers": "an App's role carrier properties, named by the method (roleCarrier:RECORD_TYPE:EDGE_TYPE)",
-    "backfill_chat_authors": "an App's one role carrier property MESSAGE:AUTHORED_BY, named by the method",
     "_carry_role_carriers_forward": "an App's role carrier properties, named by the method from its own probe",
     "batch_create_entity_relations": "entity relation edges",
     "create_organization_if_absent": "Organization nodes",
@@ -259,6 +258,7 @@ _BOUND = re.compile(r"\((\w+):(?:Record|RecordGroup|\{[^}]*\})[^)]*\)|\[(\w+):(?
 # Public methods the scan flags whose result carries no whole document of those, and why.
 NO_DOCUMENT_HANDED_OUT = {
     "update_node": "returns whether a node was written",
+    "backfill_chat_authors": "returns whether its claim held and the page's size; the page's records never leave the statement",
     "find_named_nodes": "returns named fields (id, names, email) of users and people; the subquery's node never leaves the statement",
     "find_nodes_by_emails": "returns named fields (id, names, email) of users and people; the subquery's node never leaves the statement",
     "batch_update_nodes": "returns whether every node was written",
