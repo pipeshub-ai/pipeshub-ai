@@ -51,6 +51,7 @@ async def test_the_janitor_keeps_a_block_refreshed_while_its_delete_waits(pg_pro
     with cases.for_org(org, job=cases.JOB):
         await pg_provider.batch_upsert_nodes([cases.blk("gone", org, 0)], cases.BLOCKS)
     writer = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    sweep = None
     try:
         tx = writer.transaction()
         await tx.start()
@@ -72,6 +73,9 @@ async def test_the_janitor_keeps_a_block_refreshed_while_its_delete_waits(pg_pro
         await tx.commit()
         _, deleted, _ = await asyncio.wait_for(sweep, 60)
     finally:
+        if sweep is not None:  # a failed lock-wait check must not leave the sweep running past the test
+            sweep.cancel()
+            await asyncio.gather(sweep, return_exceptions=True)
         await writer.close()
     assert deleted == 0
     assert await cases.blocks_of(pg_provider, "postgres", org, "gone") == 1
