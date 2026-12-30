@@ -165,3 +165,21 @@ async def test_a_removal_on_an_item_still_waiting_for_its_place_adds_no_reader(
     await s.writer.change_access(s.ctx, [AccessChange("item", "doc", 2, 1, remove=to("bob"))])
     after = await s.who("doc")
     assert after <= before and "bob" not in after
+
+
+@pytest.mark.parametrize("by_change_call", [True, False])
+async def test_a_removal_on_an_item_whose_parent_was_deleted_adds_no_reader(
+    s: Source, by_change_call: bool,  # noqa: F811
+) -> None:
+    await s.writer.apply(s.ctx, [box("box"), doc("c", "ann", "bob", parent="p")])  # "p" is never sent
+    assert codes(await s.writer.delete(s.ctx, [DeleteTarget("item", "p", 1)])) == [None]
+    before = await s.who("c")
+    print("readers after the parent's delete:", sorted(before))
+    await pause(s)
+    if by_change_call:
+        sent = await s.writer.change_access(s.ctx, [AccessChange("item", "c", 2, 1, remove=to("bob"))])
+    else:
+        sent = await s.writer.apply(s.ctx, [only("c", 2, "ann")])
+    after = await s.who("c")
+    assert codes(sent) == [None]
+    assert after <= before and "bob" not in after, (before, after)

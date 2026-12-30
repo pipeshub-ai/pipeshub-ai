@@ -495,7 +495,7 @@ tags:
 
       **Entries.** A batch call answers `200` with one result for each entry, in the order of the request, and `failed` counts the entries with an `error`. Send again only the entries whose `error.retryable` is `true`: for them waiting is enough. Every other code needs the action in the table below. A `200` means that the request was read, not that anything was saved: read the result of every entry.
 
-      **A paused source** takes only what takes access away: a delete, `remove` in `/access/changes`, and a whole list or group that only got shorter. Every entry is answered for itself; one that would add or change anything is refused with `source_paused` and nothing of it is saved, so read every result. After the source is resumed, send what was refused; where its removal went alone, send the rest with a **higher** access version. A client that cannot raise its version keeps those additions out until its source changes it.
+      **A paused source** takes only what takes access away: a delete, `remove` in `/access/changes`, and a whole list or group that only got shorter. Every entry is answered for itself; one that would add or change anything is refused with `source_paused` and nothing of it is saved, so read every result. While it is paused, take people off with `remove` alone in `/access/changes`, with `baseVersion` set to the current access version (`details.currentAccessVersion`) and a `version` higher than everything you hold back. After it is resumed, send the list as it is then, without whoever was removed, with a higher version. Do not send an old list again under a new number: it can bring a removed reader back.
 
       **Repeating.** Every call can be sent again after a lost answer. If unsure, send it again. There is no `Idempotency-Key`.
 
@@ -545,8 +545,8 @@ tags:
       | `stale_access_version` | Nothing to do if newer permissions are right; otherwise send `access` with a higher `access.version`. |
       | `version_conflict` | Send the entry with a higher version. On a delete: the entry is still there and readable; send the delete again with a higher version. |
       | `access_conflict` | Send the permissions with `/items/access`, or the whole entry with its current place. |
-      | `base_version_mismatch` | Send the whole list instead of a change. While the source is paused, take people off with `remove` alone in `/access/changes`, with `baseVersion` set to the current access version. |
-      | `source_paused` | Keep the entry and send it once the source is resumed. While the source is paused, take people off with `remove` alone in `/access/changes`, with `baseVersion` set to the current access version (`details.currentAccessVersion`). |
+      | `base_version_mismatch` | Send the whole list instead of a change. While the source is paused, take people off with `remove` alone in `/access/changes`, with `baseVersion` set to the current access version and a `version` higher than everything you hold back. |
+      | `source_paused` | After the source is resumed, send the entry as it is then; do not send an old list again under a new number. While the source is paused, take people off with `remove` alone in `/access/changes`, with `baseVersion` set to the current access version (`details.currentAccessVersion`) and a `version` higher than everything you hold back. |
       | `kind_conflict` | Keep the stored `kind`; it cannot change. |
       | `has_children` | Delete what is under it first, or send `cascade: true`. |
       | `too_many_grants` | An item or a group holds at most 1,000, and nothing of a change that would pass it is applied: send its removals on their own. For more readers use groups where `capabilities.groups` is true, several if needed, or grant on a container. |
@@ -35227,7 +35227,7 @@ components:
           allOf:
           - $ref: '#/components/schemas/IngestVersion'
           description: The `accessVersion` that `/status` answers. If another one is stored, the entry is refused with
-            `base_version_mismatch`; send the whole list. While the source is paused, send `remove` alone with the stored version.
+            `base_version_mismatch`; send the whole list. While the source is paused, send `remove` alone with the stored version and a `version` higher than what you hold back.
         add:
           type: array
           items:
@@ -37497,7 +37497,7 @@ x-ingest-codes:
       action: Send the permissions with `/items/access`, or the whole entry with its current place.
     base_version_mismatch:
       retryable: false
-      action: 'Send the whole list instead of a change. While the source is paused, take people off with `remove` alone in `/access/changes`, with `baseVersion` set to the current access version.'
+      action: 'Send the whole list instead of a change. While the source is paused, take people off with `remove` alone in `/access/changes`, with `baseVersion` set to the current access version and a `version` higher than everything you hold back.'
     kind_conflict:
       retryable: false
       action: Keep the stored `kind`; it cannot change.
@@ -37512,7 +37512,7 @@ x-ingest-codes:
       action: Delete items, or ask an admin to raise the limit.
     source_paused:
       retryable: false
-      action: 'Keep the entry and send it once the source is resumed. While the source is paused, take people off with `remove` alone in `/access/changes`, with `baseVersion` set to the current access version (`details.currentAccessVersion`).'
+      action: 'After the source is resumed, send the entry as it is then; do not send an old list again under a new number. While the source is paused, take people off with `remove` alone in `/access/changes`, with `baseVersion` set to the current access version (`details.currentAccessVersion`) and a `version` higher than everything you hold back.'
     groups_not_supported:
       retryable: false
       action: Name people in each grant instead of a group.

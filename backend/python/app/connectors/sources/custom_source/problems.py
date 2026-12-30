@@ -35,9 +35,10 @@ ENTRY_MESSAGES: dict[str, str] = {
     "too_many_items": "The source holds as many items as it may.",
     "groups_not_supported": "Groups are not supported.",
     "source_paused": (
-        "The source is paused: only what takes access away is accepted. While it is paused, take people off with "
-        "\"remove\" alone in /access/changes, with baseVersion set to the current access version. After it is resumed, "
-        "send the rest with a higher access version."
+        "The source is paused: only what takes access away is accepted. Take people off with \"remove\" alone in "
+        "/access/changes, with baseVersion the current access version and a version higher than everything you hold "
+        "back. After it is resumed, send the access as it is then, with a higher access version; do not send an old "
+        "list again under a new number."
     ),
     "group_id_retired": (
         "This group was deleted and its id cannot be used again. Send it under a new id, and send the access that "

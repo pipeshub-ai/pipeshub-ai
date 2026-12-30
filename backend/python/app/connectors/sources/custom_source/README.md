@@ -159,11 +159,11 @@ A request takes up to 100 entries, 10,000 grants and 8 MB, or 1 MB for `/items/a
 | Other `4xx` | Mend the request. Sending it again changes nothing |
 | `200`, an entry with `error.retryable: true` | Send only that entry again, after a pause |
 | `200`, an entry with `error.retryable: false` | Mend that entry; `error.code` says what is wrong |
-| `200`, an entry with `source_paused` | Do not drop or change it: keep it and send it once the source is resumed |
+| `200`, an entry with `source_paused` | Do not drop it: after the source is resumed, send the entry as it is then |
 
 **A paused source** (`source_paused`) takes only what takes access away: a delete, `remove` in `/access/changes`, and a whole list or group that only got shorter. It answers `200` with a result for every entry, so read each one; anything that would add or change is refused and nothing of it is saved. Uploads and the schema are refused as a whole request. What was sent before stays readable.
 
-While it is paused, take people off with `remove` alone in `/access/changes`, with `baseVersion` set to the current access version (`error.details.currentAccessVersion`). After it is resumed, send what was refused. Where its removal went alone under the same number, send the rest with a **higher** access version. A client that cannot raise its number keeps those additions out until its source changes the number.
+While it is paused, take people off with `remove` alone in `/access/changes`, with `baseVersion` set to the current access version (`error.details.currentAccessVersion`) and a `version` higher than everything you hold back. After it is resumed, send the list as it is then, without whoever was removed, with a higher version. Do not send an old list again under a new number: it can bring a removed reader back.
 
 After PipesHub is restored from a backup, a source is closed to its readers and its credential no longer works. An administrator creates a new credential, your program sends every entry again in full and repeats its deletions, and then the person who runs the server reopens the source. When you send again after a restore, name `container` and `parent` in each item and `parent` in each folder, with `null` where there is none. Send every group and parent you name too, or stop naming it.
 

@@ -454,7 +454,9 @@ def _paused(current: int | None) -> Problem:
 def decide(row: LedgerRow, change: Change, facts: Facts, now_ms: int) -> Decision:
     """``row`` is the row the writer claimed for this id."""
     decision = _decide(row, change, facts, now_ms)
-    if facts.paused and not _takes_only(row, decision, facts):
+    # A folder or parent that is missing may be one refused just before: say what the sender can act on.
+    missing = decision.error is not None and decision.error.code == "container_not_found"
+    if facts.paused and (missing or not _takes_only(row, decision, facts)):
         # Nothing of it is saved, not even the seen marker.
         sent = change.access not in (UNSET, None)
         return Decision(error=_paused(row.access_version if sent else None))

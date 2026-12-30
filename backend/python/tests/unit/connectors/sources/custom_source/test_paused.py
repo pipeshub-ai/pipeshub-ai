@@ -243,3 +243,29 @@ def test_an_access_only_entry_has_no_content_to_refuse(w: MemoryWriter) -> None:
     abc(w)
     decision = accepted(w.push(Change("item", "i", content=UNSET, access=access(7, "none", Grant("user", email="ann@x.io")))))
     assert decision.writes is not None and readers(w) == {"ann"}
+
+
+@pytest.mark.parametrize("entry", [
+    Change("item", "new", version=1, content=content("t", "b"), access=access(1, "container"), container="box"),
+    Change("item", "new", version=1, content=content("t", "b"), access=access(1, "parent"), container="c", parent="box"),
+    Change("container", "sub", version=1, content=content("t"), access=access(1, "parent"), parent="box"),
+])
+def test_a_new_entry_under_one_that_is_missing_is_answered_as_paused(w: MemoryWriter, entry: Change) -> None:
+    put(w, "container", "c", access(1, "none", ANN))
+    pause(w)
+    first, second = w.push(Change("container", "box", version=1, content=content("t"), access=access(1, "none", ANN))), \
+        w.push(entry)
+    refused(first, "source_paused")
+    refused(second, "source_paused")
+
+
+def test_a_queued_list_under_a_higher_number_is_the_sender_s_word_again(w: MemoryWriter) -> None:
+    """The limit the texts name: a list kept from before a removal, with a higher number, brings the reader back."""
+    abc(w)
+    seven, eight = access(7, "none", ANN, BOB, CAT, DAN), access(8, "none", ANN, BOB, CAT, DAN)
+    for queued in (seven, eight):
+        refused(only(w, "item", "i", queued), "source_paused")
+    accepted(change(w, 6, 7, remove=(CAT,)))
+    pause(w, False)
+    accepted(only(w, "item", "i", eight))
+    assert readers(w) == {"ann", "bob", "cat", "dan"}
