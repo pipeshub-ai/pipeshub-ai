@@ -2181,7 +2181,7 @@ done; done
 
 echo "== --reconfigure keeps the settings that the wizard does not ask about =="
 # Every line the .env template writes as it stands, or as a comment to uncomment, is a setting the operator may have changed.
-fixed="$(sed -n '/^  cat > "$_ENV_STAGE" <<ENVFILE$/,/^ENVFILE$/p' "$INSTALLER" | grep -E '^(# )?[A-Z_0-9]+=[^$ ]*$' | sed 's/^# //' | cut -d= -f1)"
+fixed="$(sed -n '/^  cat > "$_ENV_STAGE" <[<]ENVFILE$/,/^ENVFILE$/p' "$INSTALLER" | grep -E '^(# )?[A-Z_0-9]+=[^$ ]*$' | sed 's/^# //' | cut -d= -f1)"
 listed="$(sed -n '/^SAVED_FIRST_ENV_KEYS=(/,/^)/p' "$INSTALLER" | sed 1d | tr -d ')' | tr -s ' ' '\n' | sed '/^$/d')"
 check_exact "each of them is in SAVED_FIRST_ENV_KEYS, and nothing else is" \
   "$(sort <<<"$listed")" "$(sort <<<"$fixed")"
@@ -2204,10 +2204,13 @@ check_exact "no temporary copy is left" "$(find "$work" -name '.env.new.*')" ""
 cp "$work/.env" "$work/first"; HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only
 check_exact "a setting at its default keeps its place" "$(grep -n '^OMP_NUM_THREADS=' "$work/.env")" "$(grep -n '^OMP_NUM_THREADS=' "$work/first")"
 work="$TMP_ROOT/keeps-extra"; new_install "$work"
-printf '%s\n' LOG_LEVEL=debug OMP_NUM_THREADS=8 "PIPESHUB_SKIP_SLACKBOT='true'" >>"$work/.env"; printf 'export LOG_LEVEL=warn\n# OMP_NUM_THREADS=4\nNOTE="a\n# OMP_NUM_THREADS=5\nb"\n' >"$work/extra.env"
+printf '%s\n' LOG_LEVEL=debug OMP_NUM_THREADS=8 "PIPESHUB_SKIP_SLACKBOT='true'" >>"$work/.env"; printf 'export LOG_LEVEL=warn\n# OMP_NUM_THREADS=4\nNOTE="a\n# OMP_NUM_THREADS=5\nb"\nTHREADS_NOTE=${OMP_NUM_THREADS}\n' >"$work/extra.env"
 PIPESHUB_ENV_EXTRA=extra.env HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only
 check_exact "PIPESHUB_ENV_EXTRA wins over the saved value, its comments do not" \
   "$rc $(grep -cE '^(export )?LOG_LEVEL=debug' "$work/.env") $(val "$work" OMP_NUM_THREADS)" "0 0 8"
+check_exact "and is the last one in .env" "$(grep -E '^(export )?LOG_LEVEL=' "$work/.env" | tail -1)" "export LOG_LEVEL=warn"
+check_exact "a saved setting stands before the extra file's lines, which may refer to it" \
+  "$(grep -oE '^(OMP_NUM_THREADS|THREADS_NOTE)=' "$work/.env" | tr '\n' ' ')" "OMP_NUM_THREADS= THREADS_NOTE= "
 check_exact "and none of its lines is taken out" "$(grep -A2 '^NOTE=' "$work/.env" | tr '\n' ' ')" 'NOTE="a # OMP_NUM_THREADS=5 b" '
 check "a Slack bot that stays off is named" "$out" "The Slack bot stays off"
 check_exact "PIPESHUB_SKIP_SLACKBOT set by hand stays while the deployment type does" "$(val "$work" PIPESHUB_SKIP_SLACKBOT)" "'true'"

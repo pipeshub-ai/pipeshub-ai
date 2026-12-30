@@ -7121,7 +7121,7 @@ ENVFILE
   # Keys added to the old .env by hand (SEARXNG_SECRET, CRAWL4AI_API_TOKEN, ...) are not in the template above: carry
   # them over, last value wins. After PIPESHUB_ENV_EXTRA, so a key set there is already in the new .env and wins.
   if [[ -n "${_backup:-}" ]]; then
-    _carried="" _replaced=""
+    _carried="" _replaced="" _saved=""
     # A multi-line value of the old .env has a quote, so it is refused below; the lines inside it are not keys.
     _old_lines="$(env_assignments "$_backup")"
     _new_lines="$(env_assignments "$_ENV_STAGE")"
@@ -7170,12 +7170,19 @@ ENVFILE
         PIPESHUB_SKIP_SLACKBOT)
           [[ "$(env_unquoted PIPESHUB_SKIP_SLACKBOT)" != true ]] || info "The Slack bot stays off (PIPESHUB_SKIP_SLACKBOT=true in .env)." ;;
       esac
-      _carried+="${_old_key}=${_old_val}"$'\n'
-      [[ -z "$_saved_first" ]] || _replaced+="|${_old_key}"
+      if [[ -n "$_saved_first" ]]; then
+        _replaced+="|${_old_key}"; _saved+="${_old_key}=${_old_val}"$'\n'
+      else
+        _carried+="${_old_key}=${_old_val}"$'\n'
+      fi
     done
-    if [[ -n "$_replaced" ]]; then # the template's own lines go, so that each setting stands in .env once
+    # The template's own lines go, so that each setting stands in .env once. The saved ones come before the operator's
+    # text, whose lines may refer to them.
+    if [[ -n "$_replaced" ]]; then
       (umask 077; { head -n "$_own_lines" "$_ENV_STAGE" | LC_ALL=C grep -vE "^(# )?(${_replaced#|})=" \
-        && LC_ALL=C sed "1,${_own_lines}d" "$_ENV_STAGE"; } >"$_ENV_STAGE.kept") 2>/dev/null && mv -f "$_ENV_STAGE.kept" "$_ENV_STAGE" \
+        && printf '\n# Settings kept from the previous .env\n%s' "$_saved" \
+        && LC_ALL=C sed "1,${_own_lines}d" "$_ENV_STAGE"; } >"$_ENV_STAGE.kept") 2>/dev/null \
+        && mv -f "$_ENV_STAGE.kept" "$_ENV_STAGE" \
         || die "Could not write beside ${ENV_FILE} (is the disk full?). It was not changed."
     fi
     # These are secrets too: written by a subshell, as in persist_env_var.
