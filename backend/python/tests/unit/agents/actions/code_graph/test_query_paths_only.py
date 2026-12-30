@@ -23,6 +23,9 @@ def query_graph() -> object:
 
 def _one_file_graph(path: str) -> object:
     class _Graph:
+        async def get_sync_point(self, *a, **k) -> None:
+            return None
+
         async def get_nodes_by_field_prefix(self, collection, field_name, prefix,
                                             filters=None, limit=None, raise_on_error=False,
                                             return_fields=None) -> list[dict]:
@@ -63,6 +66,9 @@ def empty_graph() -> object:
     """A repo the prefix scan finds nothing in."""
 
     class _Graph:
+        async def get_sync_point(self, *a, **k) -> None:
+            return None
+
         async def get_nodes_by_field_prefix(self, **kwargs) -> list[dict]:
             return []
 
@@ -85,6 +91,9 @@ def repo_root_graph() -> object:
     paths = ["backend/python/app/events/events.py", "backend/nodejs/apps/src/app.ts"]
 
     class _Graph:
+        async def get_sync_point(self, *a, **k) -> None:
+            return None
+
         async def get_nodes_by_field_prefix(self, collection, field_name, prefix,
                                             filters=None, limit=None, raise_on_error=False,
                                             return_fields=None) -> list[dict]:
@@ -242,6 +251,9 @@ class TestCappedGlobSteersToTheDirectory:
 
 class _CappedGraph:
     """Two files where the scan only looks at one."""
+
+    async def get_sync_point(self, *a, **k) -> None:
+        return None
 
     async def get_nodes_by_field_prefix(self, collection, field_name, prefix,
                                         filters=None, limit=None, raise_on_error=False,

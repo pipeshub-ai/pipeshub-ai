@@ -12,8 +12,8 @@ PipesHub's own code runs (`run_code`) and every other feature keep working witho
 ## Requirements
 
 - A Linux host running Docker Engine (not Docker Desktop, WSL, rootless Docker or a remote daemon).
-- `x86_64` or `aarch64`. The engine images themselves are built for `x86_64` only, so gVisor on an `aarch64` server
-  isolates `run_code`, and coding engines need an `x86_64` one.
+- `x86_64` or `aarch64`. Codex, OpenCode and the ACP agents run on both; Claude Code's tested binaries are `x86_64`
+  only.
 - Root or `sudo`.
 
 ## The installer does it

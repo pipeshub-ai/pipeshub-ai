@@ -1053,8 +1053,9 @@ def _announced(search_type: str) -> Callable[[Callable[..., Awaitable[Any]]], Ca
             ok = False
             try:
                 result = await search(self, queries, user_id, org_id, *args, **kwargs)
-                status = result.get("status_code") if isinstance(result, dict) else None
-                ok = not isinstance(status, int) or status < _FAILURE_STATUS
+                answer = result if isinstance(result, dict) else {}
+                code = answer.get("status_code")
+                ok = not isinstance(code, int) or code < _FAILURE_STATUS or answer.get("status") in _NOTHING_TO_SEARCH
                 return result
             finally:
                 if platform_events.has_listeners("retrieval.completed"):
@@ -1074,7 +1075,9 @@ def _announced(search_type: str) -> Callable[[Callable[..., Awaitable[Any]]], Ca
 
 
 _FAILURE_STATUS = 400
-
+# Answered with a 404, but the search did not fail: the person reads nothing in its scope, so it found 0 results
+# (a lexical search returns no hits for the same).
+_NOTHING_TO_SEARCH: Final = frozenset({Status.ACCESSIBLE_RECORDS_NOT_FOUND.value, Status.SELECTION_EMPTY.value})
 
 
 # The search's spans an evidence plan reports, as the names its log fields take.

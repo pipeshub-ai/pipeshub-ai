@@ -5255,6 +5255,16 @@
             "label": "robots.txt 준수",
             "help": "사이트가 크롤러에게 방문하거나 색인하지 말라고 요청한 페이지를 건너뜁니다."
           }
+        },
+        "notion": {
+          "accessMode": {
+            "label": "동기화된 페이지를 볼 수 있는 사람",
+            "help": "조직 내 Notion 워크스페이스 멤버: 이메일이 Notion 워크스페이스 멤버와 일치하는 사람은 이 커넥터가 읽을 수 있는 모든 페이지를 검색할 수 있습니다. Notion 게스트는 포함되지 않습니다. Notion 계정을 연결한 사람만: 각자 해당 계정에서 공유한 페이지만 찾을 수 있고, 연결하지 않은 사람은 아무것도 찾을 수 없습니다. 변경하면 검색 결과는 다음 동기화에서 업데이트됩니다. 연결한 사람만으로 전환하면 일부 페이지가 바로 열리지 않을 수 있습니다.",
+            "options": {
+              "workspace": "조직 내 Notion 워크스페이스 멤버",
+              "per_user": "Notion 계정을 연결한 사람만"
+            }
+          }
         }
       },
       "fieldGroups": {
@@ -5276,7 +5286,12 @@
         "summaryOn": "{{label}} 켜짐",
         "summaryOff": "{{label}} 꺼짐",
         "summaryValue": "{{label}}: {{value}}",
-        "number": "{{value, number}}"
+        "number": "{{value, number}}",
+        "notion": {
+          "access": {
+            "title": "액세스"
+          }
+        }
       },
       "presets": {
         "title": "시작 설정",
@@ -5348,6 +5363,7 @@
           "content": "{{source}}에서 읽는 중 · {{found, number}}개 찾음 · 신규 또는 변경 {{changed, number}}개",
           "finishing": "마무리 중: {{source}}에 더 이상 없는 항목을 제거하는 중",
           "units": "{{source}}에서 읽는 중 · {{unitName}}: {{total, number}}개 중 {{done, number}}개 · {{found, number}}개 찾음",
+          "leftOut": "필터로 제외됨: {{n, number}}개",
           "ofTotal": "{{source}}에서 읽는 중 · {{total, number}}개 중 {{found, number}}개",
           "throttled": "일시 중지됨: {{source}}에서 속도를 줄여 달라고 요청함 · 약 {{time}} 재개",
           "stalled": "{{n, number}}분 동안 진행이 없습니다. 소스가 느리거나 연결할 수 없는 상태일 수 있습니다."
@@ -5650,7 +5666,8 @@
           "signInHint": "{{source}}에는 전체 액세스 권한이 있는 페이지만 표시됩니다. 선택한 페이지의 하위 페이지는 새로 만든 것까지 포함됩니다. 나중에 페이지를 더 추가하려면 다시 로그인하세요.",
           "signingIn": "{{source}} 응답을 기다리는 중…",
           "signInFailed": "로그인이 완료되지 않았습니다. 다시 시도하세요.",
-          "popupBlocked": "브라우저가 로그인 창을 차단했습니다. 이 사이트의 팝업을 허용한 후 다시 시도하세요."
+          "popupBlocked": "브라우저가 로그인 창을 차단했습니다. 이 사이트의 팝업을 허용한 후 다시 시도하세요.",
+          "signInHintInApp": "{{source}}에는 전체 액세스 권한이 있는 페이지만 표시됩니다. 선택한 페이지만 하위 페이지(나중에 추가되는 페이지 포함)와 함께 동기화됩니다."
         },
         "admin": {
           "title": "연결된 사용자",

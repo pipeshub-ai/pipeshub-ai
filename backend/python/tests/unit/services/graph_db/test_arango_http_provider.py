@@ -5371,6 +5371,8 @@ class TestEnsureIndexes:
         assert code_files == {
             ("orgId", "filePath"),
             ("orgId", "filePath", "connectorId", "recordGroupId"),  # a path within its connector and repo
+            ("orgId", "connectorId", "filePath"),  # a path prefix within its connector
+            ("orgId", "connectorId", "recordGroupId", "filePath"),  # a path prefix within one record group
             ("orgId", "_key"),  # one org's code files by key (the scope backfill's per-org walk)
             ("fileHash",),  # the GitLab git cache's lookup by blob id alone
         }

@@ -2,6 +2,7 @@ import asyncio
 import io
 import json
 import sys
+import unicodedata
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Dict, List, Optional, TextIO, Tuple, TypeVar
@@ -482,19 +483,18 @@ class CSVParser:
         if value.lower() in ("true", "false"):
             return value.lower() == "true"
 
-        # Try to convert to integer
-        try:
-            return int(value)
-        except ValueError:
-            pass
+        # A number only if it prints back as written: "007", "1.10" and "12E4" would not
+        for number in (int, float):
+            try:
+                parsed = number(value)
+            except ValueError:
+                continue
+            written = value.strip()
+            if not written.isascii():  # another script's digits: "१२००" is still 1200
+                written = "".join(str(unicodedata.decimal(c, c)) for c in written)
+            if str(parsed) == written and written not in ("nan", "inf", "-inf"):
+                return parsed
 
-        # Try to convert to float
-        try:
-            return float(value)
-        except ValueError:
-            pass
-
-        # Return as string if no other type matches
         return value
 
     def _count_empty_values(self, row: Dict[str, Any]) -> int:

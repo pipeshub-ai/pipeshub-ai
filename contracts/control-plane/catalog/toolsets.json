@@ -2299,11 +2299,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/codegraph@c.62a735200ddc",
+      "ref": "toolset:pipeshub/codegraph@c.5e29fdb02c26",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "codegraph",
-      "version": "c.62a735200ddc",
+      "version": "c.5e29fdb02c26",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -2675,6 +2675,13 @@
                   "default": 50
                 },
                 {
+                  "name": "offset",
+                  "type": "integer",
+                  "description": "Skip this many matches first. When a result's `next` gives an offset, pass it with the same arguments for the following page.",
+                  "required": false,
+                  "default": 0
+                },
+                {
                   "name": "include_tests",
                   "type": "boolean",
                   "description": "Include test files and test symbols in results. False by default.",
@@ -2692,7 +2699,7 @@
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:14468118e56e34a82af0ac64f3df0970e4d9bf351b0991273751301fd22b489c"
+            "digest": "sha256:69adee5435b5c12138f7eeccc66462036ef54a5bc82e4894f65c853fef918bee"
           },
           {
             "name": "search_semantic",
@@ -2838,13 +2845,20 @@
                   "items": {
                     "type": "string"
                   }
+                },
+                {
+                  "name": "offset",
+                  "type": "integer",
+                  "description": "Skip this many affected symbols first. When a result's `next` gives an offset, pass it with the same arguments for the following page.",
+                  "required": false,
+                  "default": 0
                 }
               ]
             },
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:2dbff8ceeb6637adc351594a00d26861d188e6005297d8925c576e3ee84e8da9"
+            "digest": "sha256:394ac0ca349f69a359dbd7a2203030fbf38200c8d1642a34ff61ad16ee323819"
           },
           {
             "name": "impact_of_diff",
@@ -2979,7 +2993,7 @@
           }
         ]
       },
-      "descriptorSetDigest": "sha256:81019781035e5551810d10d54561ff7dbd238662c685ac3578fa432b8de78640",
+      "descriptorSetDigest": "sha256:84ee2c9c89bd2c8c3e41552584b0f9c106d859f94527c50006ae34496993068a",
       "deprecated": false,
       "createdAt": 0
     },

@@ -899,6 +899,7 @@ async def impact_impl(
     include_tests: bool = False,
     repo: str | None = None,
     edge_types: list[str] | None = None,
+    offset: int = 0,
 ) -> dict[str, Any]:
     """What reaches a symbol, transitively, grouped by the file it is in (A-9).
 
@@ -921,11 +922,12 @@ async def impact_impl(
             graph_provider=graph_provider, connector_id=connector_id, org_id=org_id,
             user_id=user_id, file_path=file_path, qualified_name=qualified_name,
             direction="inbound", edge_types=relations or IMPACT_RELATIONS, depth=depth,
-            limit=_IMPACT_ROWS, include_tests=tests, repo=repo, max_depth=MAX_IMPACT_DEPTH,
+            limit=_IMPACT_ROWS, offset=offset, include_tests=tests, repo=repo, max_depth=MAX_IMPACT_DEPTH,
             override_bases=True, with_importers=importers, walk=bool(relations), keep_hidden=not tests,
         )
 
-    walk = await walk_with(tests=include_tests, importers=with_importers)
+    # Importers and the test walk belong to the first page: on later pages they would repeat.
+    walk = await walk_with(tests=include_tests, importers=with_importers and not offset)
     importers, test_importers, omitted = walk.pop("_importers", None) or ([], [], 0)
     hidden_rows = walk.pop("_hidden_rows", None)
     if "error" in walk or "neighbors" not in walk:
@@ -942,7 +944,9 @@ async def impact_impl(
     files = _by_file(walk["neighbors"])
     out.update({"impacted_files": _with_importers(files, importers),
                 "impacted_symbols": sum(len(f["symbols"]) for f in files)})
-    if not include_tests and walk.get("hidden_tests"):
+    if walk["total"] > offset + _IMPACT_ROWS:
+        out["next"] = page_note(offset, offset + len(walk["neighbors"]), walk["total"], "affected symbols")
+    if not include_tests and walk.get("hidden_tests") and not offset:
         # The tests a change reaches are the ones to run: listed apart, not just counted,
         # so "what breaks" needs no second call.
         shown = {(n.get("file_path"), n.get("qualified_name")) for n in walk["neighbors"]}
@@ -969,9 +973,9 @@ async def impact_impl(
     return out
 
 
-def page_note(offset: int, shown_to: int, total: int) -> str:
-    """Where a page of neighbours stops and the offset that continues it (the route rewrites it after a cut)."""
-    return (f"Showing neighbours {offset + 1}-{shown_to} of {total}. Continue "
+def page_note(offset: int, shown_to: int, total: int, what: str = "neighbours") -> str:
+    """Where a page of *what* stops and the offset that continues it (the route rewrites it after a cut)."""
+    return (f"Showing {what} {offset + 1}-{shown_to} of {total}. Continue "
             f"with offset={shown_to} (same arguments) for the rest.")
 
 

@@ -84,6 +84,30 @@ _RETRYABLE_HTTP_STATUSES = frozenset({
     520,  # Cloudflare network error
 })
 
+# Canonical retryable AWS Error.Code values (from botocore.retries.standard
+# TransientRetryableChecker / ThrottledRetryableChecker and RetryIDPCommunicationError),
+# excluding LimitExceededException which AWS services also use for hard account quotas.
+# Several AWS protocols (S3 rest-xml RequestTimeout, STS query Throttling /
+# IDPCommunicationError, AWS JSON-RPC front-doors) return these with HTTP 400.
+_AWS_RETRYABLE_ERROR_CODES = frozenset({
+    "BandwidthLimitExceeded",
+    "EC2ThrottledException",
+    "IDPCommunicationError",
+    "PriorRequestNotComplete",
+    "ProvisionedThroughputExceededException",
+    "RequestLimitExceeded",
+    "RequestThrottled",
+    "RequestThrottledException",
+    "RequestTimeout",
+    "RequestTimeoutException",
+    "SlowDown",
+    "ThrottledException",
+    "Throttling",
+    "ThrottlingException",
+    "TooManyRequestsException",
+    "TransactionInProgressException",
+})
+
 
 def extract_status_code(exc: Exception) -> Optional[int]:
     """Extract HTTP status code from various exception types.
@@ -125,11 +149,12 @@ def extract_status_code(exc: Exception) -> Optional[int]:
     if hasattr(exc, "response"):
         response = exc.response
         if isinstance(response, dict):
-            error = response.get("Error", {})
-            # AWS errors have Code as string, but HTTPStatusCode in ResponseMetadata
+            # AWS errors keep Code under Error and HTTPStatusCode in ResponseMetadata
             metadata = response.get("ResponseMetadata", {})
-            if "HTTPStatusCode" in metadata:
-                return metadata["HTTPStatusCode"]
+            if isinstance(metadata, dict):
+                http_status = metadata.get("HTTPStatusCode")
+                if isinstance(http_status, int) and not isinstance(http_status, bool):
+                    return http_status
 
     return None
 
@@ -281,6 +306,93 @@ def _classify_aiohttp_transport_error(exc: Exception) -> Optional[str]:
         ),
     ):
         return MessageErrorType.TRANSIENT
+    return None
+
+
+def _aws_client_error_code(exc: BaseException) -> Optional[str]:
+    """Return ``response["Error"]["Code"]`` from a botocore ClientError, if present."""
+    response = getattr(exc, "response", None)
+    if not isinstance(response, dict):
+        return None
+    error = response.get("Error")
+    if not isinstance(error, dict):
+        return None
+    code = error.get("Code")
+    return code if isinstance(code, str) and code else None
+
+
+def _is_boto_outage(exc: Optional[BaseException]) -> bool:
+    """Whether ``exc`` is a botocore transport, throttling or availability outage (never a fault of the file)."""
+    if exc is None:
+        return False
+    try:
+        from botocore.exceptions import (
+            ClientError,
+            EndpointConnectionError,
+            HTTPClientError,
+        )
+        from botocore.exceptions import (
+            ConnectionError as BotoConnectionError,
+        )
+    except ImportError:
+        return False
+
+    if isinstance(exc, (BotoConnectionError, EndpointConnectionError, HTTPClientError)):
+        return True
+    if isinstance(exc, ClientError):
+        if _aws_client_error_code(exc) in _AWS_RETRYABLE_ERROR_CODES:
+            return True
+        status = extract_status_code(exc)
+        return status is not None and _is_retryable_status(status)
+    return False
+
+
+def _classify_boto_error(exc: Exception) -> Optional[str]:
+    """Classify a root botocore exception before generic HTTP status rules."""
+    try:
+        from botocore.exceptions import (
+            ClientError,
+            EndpointConnectionError,
+            HTTPClientError,
+            InvalidRegionError,
+            NoCredentialsError,
+            NoRegionError,
+            ParamValidationError,
+            PartialCredentialsError,
+            ProfileNotFound,
+            UnknownRegionError,
+        )
+        from botocore.exceptions import (
+            ConnectionError as BotoConnectionError,
+        )
+    except ImportError:
+        return None
+
+    if isinstance(
+        exc,
+        (
+            NoCredentialsError,
+            NoRegionError,
+            PartialCredentialsError,
+            ParamValidationError,
+            ProfileNotFound,
+            InvalidRegionError,
+            UnknownRegionError,
+        ),
+    ):
+        return MessageErrorType.TERMINAL
+
+    if isinstance(exc, (BotoConnectionError, EndpointConnectionError, HTTPClientError)):
+        return MessageErrorType.TRANSIENT
+
+    if isinstance(exc, ClientError):
+        if _aws_client_error_code(exc) in _AWS_RETRYABLE_ERROR_CODES:
+            return MessageErrorType.TRANSIENT
+        http_status = extract_status_code(exc)
+        if http_status is not None:
+            return MessageErrorClassifier.classify_by_http_status(http_status)
+        return MessageErrorType.TRANSIENT
+
     return None
 
 
@@ -499,6 +611,8 @@ class MessageErrorClassifier:
         # catch-all DocumentProcessingError (which says only where it was caught, and which 0d would read as
         # the file's fault). Exact type: a subclass raised from the outage is a verdict.
         if type(exc) is DocumentProcessingError:
+            if _is_boto_outage(exc.__cause__):
+                return MessageErrorType.TRANSIENT
             try:  # lazy, and only for the wrapper: app.utils.llm is heavy
                 if isinstance(exc.__cause__, _outage_types()):
                     return MessageErrorType.TRANSIENT
@@ -556,6 +670,13 @@ class MessageErrorClassifier:
             if isinstance(cause, UnicodeDecodeError):
                 return MessageErrorType.TERMINAL
             cause = cause.__cause__
+
+        # 0f. AWS/botocore errors: check canonical retryable Error.Code values
+        # before Step 1, because AWS returns HTTP 400 for S3 RequestTimeout,
+        # STS Throttling / IDPCommunicationError, and JSON-RPC throttling.
+        boto_result = _classify_boto_error(root_exc)
+        if boto_result is not None:
+            return boto_result
 
         # 1. Check for HTTP status code in exception
         status_code = extract_status_code(root_exc)
@@ -655,42 +776,10 @@ class MessageErrorClassifier:
         except ImportError:
             pass
 
-        # 14. AWS/boto3 errors
-        try:
-            from botocore.exceptions import (
-                ClientError,
-                EndpointConnectionError,
-                NoCredentialsError,
-            )
-            from botocore.exceptions import (
-                ConnectionError as BotoConnectionError,
-            )
-
-            # Credential errors are terminal (config issue)
-            if isinstance(root_exc, NoCredentialsError):
-                return MessageErrorType.TERMINAL
-
-            # Connection errors are transient
-            if isinstance(root_exc, (BotoConnectionError, EndpointConnectionError)):
-                return MessageErrorType.TRANSIENT
-
-            # ClientError - check the HTTP status code
-            if isinstance(root_exc, ClientError):
-                response = getattr(root_exc, "response", {})
-                if isinstance(response, dict):
-                    metadata = response.get("ResponseMetadata", {})
-                    http_status = metadata.get("HTTPStatusCode")
-                    if http_status:
-                        return MessageErrorClassifier.classify_by_http_status(http_status)
-                # Default boto ClientError to transient
-                return MessageErrorType.TRANSIENT
-        except ImportError:
-            pass
-
-        # 15. Other IndexingError subtypes (EmbeddingError, VectorStoreError, etc.)
+        # 14. Other IndexingError subtypes (EmbeddingError, VectorStoreError, etc.)
         # are treated as transient since they may be infra-related
         if isinstance(root_exc, IndexingError):
             return MessageErrorType.TRANSIENT
 
-        # 16. Default: assume transient (safer to retry than to drop)
+        # 15. Default: assume transient (safer to retry than to drop)
         return MessageErrorType.TRANSIENT

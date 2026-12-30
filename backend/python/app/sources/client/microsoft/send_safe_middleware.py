@@ -28,6 +28,7 @@ from kiota_http.kiota_client_factory import (  # type: ignore
 from kiota_http.middleware import BaseMiddleware, RetryHandler  # type: ignore
 
 from app.services.rate_budget import is_throttle, note_throttled
+from app.services.rate_budget.budget import MAX_PAUSE_S
 from app.sources.client.http.send_ambiguity import (
     classify_status,
     is_unsafe,
@@ -35,7 +36,11 @@ from app.sources.client.http.send_ambiguity import (
     note_status,
     resend_permitted,
 )
-from app.sources.client.resilience import parse_retry_after, report_source_answered
+from app.sources.client.resilience import (
+    parse_retry_after,
+    report_source_answered,
+    report_source_throttled,
+)
 
 GRAPH_DEFAULT_SCOPE = "https://graph.microsoft.com/.default"
 # In a request's ``extensions``: it reads one mailbox, for a client that caps its calls to each mailbox. So few calls
@@ -99,6 +104,8 @@ class SendReportHandler(BaseMiddleware):
         if _throttles_the_account(request, response.status_code, retry_after):
             # The account this call spends, a sync's or an agent tool call's, backs off as a whole (G-31).
             await note_throttled(retry_after)
+            # Microsoft may name hours; no call here waits longer than this before it asks again.
+            report_source_throttled(response.status_code, min(retry_after or 0, MAX_PAUSE_S))
         return response
 
 
