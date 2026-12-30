@@ -1066,6 +1066,11 @@ jobs:
       - name: Use the Azure Blob simulator
         if: env.NEEDS_AZURE_BLOB_SIM == 'true'
         run: |
+          # A manual run can check out a commit from before this simulator: the shard's other suites still run.
+          if [ ! -f integration-tests/connectors/azure_blob_sim.env ]; then
+            echo "::warning::This commit has no Azure Blob simulator setup, so its Azure Blob suite has no source to sync."
+            exit 0
+          fi
           docker build -q -t "$AZURE_BLOB_SIM_IMAGE" connectors-simulator-azure-blob
           echo "AZURE_BLOB_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.azure-blob-sim.yml" >> "$GITHUB_ENV"
           grep -Ev '^\s*(#|$)' integration-tests/connectors/azure_blob_sim.env >> "$GITHUB_ENV"
@@ -1083,6 +1088,11 @@ jobs:
       - name: Use the Azure Files simulator
         if: env.NEEDS_AZURE_FILES_SIM == 'true'
         run: |
+          # A manual run can check out a commit from before this simulator: the shard's other suites still run.
+          if [ ! -f integration-tests/connectors/azure_files_sim.env ]; then
+            echo "::warning::This commit has no Azure Files simulator setup, so its Azure Files suite has no source to sync."
+            exit 0
+          fi
           docker build -q -t "$AZURE_FILES_SIM_IMAGE" connectors-simulator-azure-files
           deployment/docker-compose/"$IT_COMPOSE"/azure-files-sim/make-certs.sh "$RUNNER_TEMP/azure-files-sim-tls"
           echo "AZURE_FILES_SIM_TLS_DIR=$RUNNER_TEMP/azure-files-sim-tls" >> "$GITHUB_ENV"
