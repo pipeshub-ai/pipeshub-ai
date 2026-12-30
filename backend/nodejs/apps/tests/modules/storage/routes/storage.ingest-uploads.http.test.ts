@@ -1176,6 +1176,13 @@ describe('LocalStorageAdapter.writeUpload', () => {
     expect(left()).to.deep.equal([])
   })
 
+  it('says so when the link runs out before the first byte is read', async () => {
+    const source = new Readable({ read() {} })
+
+    expect(await adapter.writeUpload(key, source, { size: 4, sha256: hashOf(PDF), minFreeBytes: 0, notAfter: Date.now() - 1 })).to.equal('expired')
+    expect(left()).to.deep.equal([])
+  })
+
   it('says the link ran out even when its timer fires before the clock gets there', async () => {
     const now = Date.now()
     sinon.stub(Date, 'now').returns(now)

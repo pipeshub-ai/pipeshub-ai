@@ -171,6 +171,7 @@ from app.connectors.sources.notion.per_user import (
     NotionAccessError,
     acting_as,
     active_connection,
+    check_token_workspace,
     parse_identity,
     refresh_connection,
     refresh_lock,
@@ -1484,7 +1485,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         keep = {user.id for _, user in connected}
         leavers = [u for u in await self.data_entities_processor.get_all_app_users(self.connector_id) if u.id not in keep]
         if leavers:
-            await self.data_entities_processor.withdraw_app_user_access(self.connector_id, leavers)
+            # Their grants too: a connected user's next listing writes them again, a removed one has none coming.
+            await self.data_entities_processor.withdraw_app_user_access(self.connector_id, leavers, drop_grants=True)
 
     async def _revoke_connection(self, connection: UserConnection, user: User, reason: str) -> None:
         """A credential Notion refused, or one for another workspace: the user loses access now, and
@@ -1628,6 +1630,20 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 if getattr(me, "status_code", None) == _UNAUTHORIZED_STATUS:
                     complete = None
                     return None
+                # The connector's own sign-in is checked where it is read (_connect_through_connector_sign_in).
+                if connection.method != METHOD_CONNECTOR and me.success and getattr(me, "data", None):
+                    try:
+                        check_token_workspace(
+                            me.data.json(), connector_workspace_id=self.workspace_id,
+                            connector_id=self.connector_id, logger=self.logger,
+                        )
+                    except NotionAccessError as e:
+                        self._mark_incomplete(
+                            "A connected person's Notion account is in another workspace; they need to connect Notion again."
+                        )
+                        await self._revoke_connection(connection, user, str(e))
+                        note_unread_parts()
+                        return False
                 walked = True
                 try:
                     await self._sync_objects_by_type("data_source", for_user=True)
@@ -3774,7 +3790,12 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
 
             data = response.data.json() if response.data else {}
             if not isinstance(data, dict):
-                data = {}
+                self.logger.warning(
+                    "Notion %s search answered with a %s, not an object; holding the checkpoint",
+                    object_type, type(data).__name__,
+                )
+                walk_incomplete = True
+                break
             objects = data.get("results", [])
             has_more = data.get("has_more")
             next_cursor = data.get("next_cursor")
@@ -4212,6 +4233,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         """
         blocks: List[Block] = list(leading or [])
         block_groups: List[BlockGroup] = []
+        unsupported_block_ids: list[str] = []
 
         # Recursively process all blocks starting from root
         await self._process_blocks_recursive(
@@ -4221,7 +4243,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             block_groups,
             parent_group_index=None,
             parent_page_url=parent_page_url,
-            parent_page_id=page_id  # Root page ID
+            parent_page_id=page_id,  # Root page ID
+            unsupported_block_ids=unsupported_block_ids,
         )
 
         # Post-process blocks: finalize indices, calculate indent, fix numbering, group list items
@@ -4234,7 +4257,12 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         if comments_by_block:
             await self._attach_comments_to_blocks(blocks, block_groups, comments_by_block, page_id, parent_page_url, parser)
 
-        return BlocksContainer(blocks=blocks, block_groups=block_groups)
+        return BlocksContainer(
+            blocks=blocks,
+            block_groups=block_groups,
+            # Indexing says on the record that part of the page is missing.
+            unsupported_content_source="Notion" if unsupported_block_ids else None,
+        )
 
     async def _fetch_data_source_as_blocks(
         self,
@@ -4516,8 +4544,12 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             data = response.data.json() if response.data else {}
 
             if not isinstance(data, dict):
-                self.logger.warning(f"Expected dictionary but got {type(data)} for block {block_id}")
-                break
+                # Read as "no blocks", it would have the page's stored files deleted.
+                raise _BlockListingFailed(
+                    block_id,
+                    f"Notion answered the block children of {block_id} with a {type(data).__name__}, not an object",
+                    None,
+                )
 
             results = data.get("results", [])
             if not results:
@@ -4621,18 +4653,17 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                         # The mapped error is for the reader; the status it came from decides the log level of a skipped page.
                         raise refused from ApiCallError(f"Notion refused the comments of block {block_id}", response.status_code)
 
-                # Only try to parse JSON if response is successful
-                data = {}
-                if response.data:
-                    try:
-                        data = response.data.json()
-                    except Exception as parse_error:
-                        log_skipped_part(self.logger, parse_error, f"Failed to parse response.data as JSON: {parse_error}")
-                        break
-                else:
+                if not response.data:
                     break
+                # A body that is not a JSON object raises: read as "no comments", it would have the page
+                # saved without them and its stored comment files deleted.
+                data = response.data.json()
+                if not isinstance(data, dict):
+                    raise ApiCallError(
+                        f"Notion answered the comments of block {block_id} with a {type(data).__name__}, not an object"
+                    )
 
-                if isinstance(data, dict) and data.get("object") == "error":
+                if data.get("object") == "error":
                     error_code = data.get("code", "unknown")
                     if error_code in ("object_not_found", "restricted_resource"):
                         self.logger.debug(
@@ -4646,9 +4677,6 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                         status=data.get("status"),
                         message=data.get("message", "Unknown error"),
                     )
-
-                if not isinstance(data, dict):
-                    break
 
                 results = data.get("results", [])
                 if not results:
@@ -4814,10 +4842,11 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 )
 
             if not isinstance(data, dict):
-                self.logger.warning(
-                    f"Expected dictionary but got {type(data)} for block {block_id}: {data}"
-                )
-                break
+                # Never the body: it can hold page content.
+                message = f"Notion answered the block children of {block_id} with a {type(data).__name__}, not an object"
+                self.logger.warning(message)
+                # Read as "no blocks", it would have the page indexed empty or cut short.
+                raise to_stream_error(ApiCallError(message), connector=self.display_name)
 
             results = data.get("results", [])
             if not results:
@@ -4845,6 +4874,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         parent_group_index: Optional[int],
         parent_page_url: Optional[str] = None,
         parent_page_id: Optional[str] = None,
+        unsupported_block_ids: list[str] | None = None,
     ) -> List[BlockContainerIndex]:
         """
         Recursively process Notion blocks and their children.
@@ -4857,6 +4887,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             parent_group_index: Index of parent BlockGroup (if nested)
             parent_page_url: URL of parent page for constructing block URLs
             parent_page_id: ID of root page (stays same throughout recursion)
+            unsupported_block_ids: List to append the ids of blocks Notion's API does not provide to
 
         Returns:
             List of BlockContainerIndex for immediate children processed at this level.
@@ -4883,6 +4914,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     f"Skipping unsupported block type (id: {notion_block.get('id', 'unknown')}) "
                     f"and its children"
                 )
+                if unsupported_block_ids is not None:
+                    unsupported_block_ids.append(notion_block.get("id", ""))
                 continue
 
             # Parse the block
@@ -4965,7 +4998,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                         block_groups,
                         wrapper_group.index,  # Wrapper becomes the parent
                         parent_page_url,  # Pass parent page URL
-                        parent_page_id  # Pass parent page ID
+                        parent_page_id,  # Pass parent page ID
+                        unsupported_block_ids,
                     )
 
                     # Add child indices directly to BlockGroupChildren (ranges are built incrementally)
@@ -5017,7 +5051,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                         block_groups,
                         group_index,  # This group becomes the parent for its children
                         parent_page_url,  # Pass parent page URL
-                        parent_page_id  # Pass parent page ID
+                        parent_page_id,  # Pass parent page ID
+                        unsupported_block_ids,
                     )
 
                     # Add child indices directly to BlockGroupChildren (ranges are built incrementally)
@@ -5054,7 +5089,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     block_groups,
                     wrapper_group.index,
                     parent_page_url,  # Pass parent page URL
-                    parent_page_id  # Pass parent page ID
+                    parent_page_id,  # Pass parent page ID
+                    unsupported_block_ids,
                 )
                 for child_idx in child_indices:
                     if child_idx.block_index is not None:

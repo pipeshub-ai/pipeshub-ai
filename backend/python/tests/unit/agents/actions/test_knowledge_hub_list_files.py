@@ -467,3 +467,15 @@ class TestTurnPeople:
         body = await self._list(graph, None)
         assert {i["id"] for i in body["items"]} == {"rec-dom", "rec-rob", "fold-1"}
         assert body["pagination"]["totalItems"] == 3
+
+
+class TestTheNodesAnAnswerShowsAreRemembered:
+    async def test_an_app_printed_only_as_a_groups_parent_is_too(self, graph: MagicMock) -> None:
+        """navigate points a mistyped id back at these (`ops/id_recovery.py`)."""
+        parent = {"parentId": "app-drive", "parentType": "app", "parentName": "Drive"}
+        stub_listing(graph, USER_KEY, {"app-drive": [node("group-1", "Budget team", "recordGroup") | parent]})
+        state = _state(graph)
+        ok, payload = await KnowledgeHub(state).list_files(query="budget")
+        (item,) = json.loads(payload)["items"]
+        assert ok and item["parent"] == {"id": "app-drive", "name": "Drive", "nodeType": "app"}
+        assert state["known_node_names"] == {"app-drive": "Drive", "group-1": "Budget team"}

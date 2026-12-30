@@ -320,8 +320,8 @@ async def test_who_is_given_access_finds_the_item_within_seconds(wired: Wired, m
             return await edition.capabilities(org_id) | {"groups"}
 
         monkeypatch.setattr(edition_services, "custom_source_edition", lambda: dataclasses.replace(edition, capabilities=with_groups))
-        path_before, body_before = _group("team", 1)
-        await pushed.send(path_before, **body_before)
+        team_path, team = _group("team", 1)
+        await pushed.send(team_path, **team)
     await pushed.item(1, "top", id="top", container="box", access=access(1, "bob"))
     await pushed.item(1, "under", id="under", container="box", access=access(1, "ann"))
     pushed.world.made[C.RECORDS.value].add(pushed.id("late"))

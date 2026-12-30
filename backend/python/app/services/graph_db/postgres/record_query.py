@@ -388,6 +388,8 @@ def _row(record_id: str, doc: dict[str, Any], typed: dict[str, Any]) -> dict[str
     for part, (collection, properties) in _TYPED.items():
         node = typed.get(collection)
         row[part] = None if node is None else {key: node.get(prop) for key, prop in properties.items()}
+    work = typed.get(CollectionNames.TICKETS.value) or typed.get(CollectionNames.PULLREQUESTS.value)
+    row["assigneeStated"] = None if work is None else any(work.get(prop) for prop in ("assignee", "assigneeEmail", "assignee_source_id"))
     return row
 
 

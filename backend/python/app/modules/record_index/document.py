@@ -25,6 +25,8 @@ from app.modules.attributes.canonical import (
     canonical_number,
     index_keyword,
 )
+from app.modules.attributes.claims import MAX_STORED_VALUES, is_unreadable
+from app.modules.attributes.resolver import canonical_claim_value
 from app.modules.record_index.catalog import (
     AttributeDefinition,
     AttributeType,
@@ -43,8 +45,10 @@ if TYPE_CHECKING:
 
     from app.modules.record_index.catalog import AttributeCatalog
 
-#: Values kept per keyword attribute of one record; a multi-select past it is cut (and counted by the caller).
-MAX_VALUES_PER_ATTRIBUTE = 100
+#: Values kept per core list field of one record; a longer one is cut (and counted by the caller). A catalog key's list
+#: is never cut: one longer than this same bound, holding an item that is not a value of the key's type, or stored as
+#: the unreadable marker is not whole (``resolver.canonical_claim_value``), so no part of it is indexed as the whole.
+MAX_VALUES_PER_ATTRIBUTE = MAX_STORED_VALUES
 # MAX_KEYWORD_CHARS is exported as the bound on every stored keyword; a longer value is stored by index_keyword.
 __all__ = ["CORE_FIELDS", "MAX_KEYWORD_CHARS", "MAX_VALUES_PER_ATTRIBUTE", "BuildNotes", "build_document", "core_keys",
            "epoch_ms", "keyword_case", "keyword_terms"]
@@ -63,6 +67,8 @@ class BuildNotes:
     restricted_skipped: int = 0
     unknown_attributes: int = 0
     unreadable_values: int = 0
+    # Catalog values not read whole (a source's marker, a list past the bound or with an item not of the key's type).
+    values_not_whole: int = 0
 
 
 def _keyword(value: object, kind: FieldKind | None) -> str | None:
@@ -128,6 +134,18 @@ _KIND_TYPE = {FieldKind.VALUE: AttributeType.KEYWORD, FieldKind.TEXT: AttributeT
               FieldKind.DATE: AttributeType.DATE, FieldKind.NUMBER: AttributeType.NUMBER}
 
 
+def _whole(definition: AttributeDefinition, raw: object) -> bool:
+    """Whether ``raw`` is the source's value whole, as the projector's resolution reads it. A list of no item or only
+    empty ones is whole: the record holds no value. A single value the builder cannot read is counted there."""
+    if is_unreadable(raw):
+        return False
+    if not isinstance(raw, (list, tuple, set, frozenset)):
+        return True
+    if all(v is None or (isinstance(v, str) and not v.strip()) for v in raw):
+        return True
+    return canonical_claim_value(definition, raw) is not None
+
+
 def build_document(
     row: Mapping[str, Any],
     *,
@@ -154,6 +172,9 @@ def build_document(
             continue
         if definition.type is AttributeType.TEXT:
             # Free text is searched, never filtered: it has no place among exact keywords.
+            continue
+        if not _whole(definition, raw):
+            notes.values_not_whole += 1
             continue
         builder.add(definition.key, definition.type, raw)
     return RecordIndexDocument(
