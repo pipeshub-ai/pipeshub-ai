@@ -14,13 +14,14 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
 
-from app.config.constants.arangodb import EntityRelations
+from app.config.constants.arangodb import EntityRelations, MimeTypes
 from app.connectors.core.base.data_processor.record_people import SINGLE_PERSON_EDGES
 from app.models.content_state import CONTENT_STATE_PROPERTY, ContentState
 from app.models.entities import DeliveryStatus, Priority, Status
 from app.models.work_state import StateCategory
 from app.modules.retrieval.record_types import (
     DEAL_TYPES,
+    FILE_TYPES,
     PROJECT_TYPES,
     TICKET_TYPES,
     WORK_ITEM_TYPES,
@@ -46,6 +47,7 @@ class Store(str, Enum):
     RECORD = "record"  # the Record node
     TICKET = "ticket"  # the Ticket node the record IS_OF_TYPE
     DEAL = "deal"  # the Deals node the record IS_OF_TYPE
+    FILE = "file"  # the Files node the record IS_OF_TYPE
     PROJECT = "project"  # the Project node the record IS_OF_TYPE
     WORK = "work"  # the Ticket or Project node, whichever the record has
     EDGE = "edge"
@@ -75,6 +77,11 @@ class RecordField:
     row_key: str | None = None
     # An empty string stored for the field is read as no value.
     blank_is_missing: bool = False
+    # Stored values that say the source did not tell (a placeholder a writer stores for "not known"): read as no value
+    # and judged unknown, never as a miss.
+    unknown_values: tuple[str, ...] = ()
+    # Every record of the field's types has a value at its source, so one stored with none is not known, not "none".
+    missing_is_unknown: bool = False
 
     @property
     def row_name(self) -> str | None:
@@ -150,6 +157,16 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
                 description="WON, LOST or OPEN, from the deal's closed and won flags"),
     RecordField("resolution_days", FieldKind.NUMBER, Store.DERIVED, None, TICKET_TYPES,
                 description="whole days from created to resolved"),
+    # A file's own facts, as its connector stores them on every file: no source call reads them.
+    RecordField("extension", FieldKind.VALUE, Store.FILE, "extension", FILE_TYPES, blank_is_missing=True,
+                description="a file's extension, from its name, without the dot: pdf, docx, png, ...; a folder or a "
+                            "file whose name has no dot has none"),
+    RecordField("size", FieldKind.NUMBER, Store.RECORD, "sizeInBytes", FILE_TYPES, missing_is_unknown=True,
+                description="a file's size in bytes, as its source reports it; a folder has none"),
+    RecordField("mime_type", FieldKind.VALUE, Store.RECORD, "mimeType", FILE_TYPES,
+                unknown_values=(MimeTypes.UNKNOWN.value,), missing_is_unknown=True,
+                description="a file's media type as its source reports it: application/pdf, image/png, ...; "
+                            "a source's own document types keep their own (application/vnd.google-apps.document)"),
     RecordField("person", FieldKind.PERSON, Store.EDGE, None, None,
                 description="a person in a role on the record"),
     RecordField("organization", FieldKind.ORGANIZATION, Store.EDGE, None, None,
@@ -171,7 +188,7 @@ INTERNAL_FIELDS: dict[str, RecordField] = {f.name: f for f in (
 )}
 
 # The part of a record query row that holds each node's fields; a ``Store.RECORD`` field is on the row itself.
-ROW_SECTIONS: dict[Store, str] = {Store.TICKET: "ticket", Store.PROJECT: "project", Store.DEAL: "deal"}
+ROW_SECTIONS: dict[Store, str] = {Store.TICKET: "ticket", Store.PROJECT: "project", Store.DEAL: "deal", Store.FILE: "file"}
 
 # Other names a question may use for a field or a record type: a source's own name for it. A domain pack may add
 # aliases (``app.modules.record_index.packs``); these always win over them.

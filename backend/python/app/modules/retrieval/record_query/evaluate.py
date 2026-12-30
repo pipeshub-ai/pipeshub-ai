@@ -166,12 +166,36 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
     spec = INTERNAL_FIELDS.get(name) or FIELDS.get(name)
     if spec is None:
         raise KeyError(name)
+    if spec.store is Store.RECORD and spec.record_types is not None and row.get("recordType") not in spec.record_types:
+        # The record node holds the property for other types too (a mail's mimeType), where the field does not apply.
+        return None
+    if name == "size":
+        return _file_size(row, spec)
     value = stored_value(row, spec)
+    if spec.unknown_values and isinstance(value, str) and value.strip().lower() in _lowered(spec.unknown_values):
+        return None
     if spec.multi:
         return None if value is None else [str(v) for v in value if v not in (None, "")]
     if spec.blank_is_missing:
         return value or None
     return value
+
+
+def _lowered(values: tuple[str, ...]) -> frozenset[str]:
+    return frozenset(v.lower() for v in values)
+
+
+def _folder(row: Row) -> bool:
+    return (row.get(ROW_SECTIONS[Store.FILE]) or {}).get("isFile") is False
+
+
+def _file_size(row: Row, spec: RecordField) -> Any:  # noqa: ANN401 - a number as the provider returned it
+    """A file's size: none for a folder (whose stored size is a writer's 0, not a size), and the file node's own for a
+    file written before the record carried its size."""
+    if _folder(row):
+        return None
+    value = stored_value(row, spec)
+    return value if value is not None else (row.get(ROW_SECTIONS[Store.FILE]) or {}).get(spec.row_name)
 
 
 def _iso(epoch_ms: int) -> str:
@@ -276,9 +300,10 @@ def _field(cond: FieldCondition, row: Row) -> Verdict:
 def _not_written(spec: RecordField, row: Row) -> bool:
     """Whether a missing value means the field is not known yet rather than empty: the state category (said apart by
     raw status) or a list stored only by newer writers, unless the record's type never carries it, the content state
-    (most sources do not state it, so its absence says nothing of archived), or a field of the type node the record does
-    not have yet."""
-    if spec.name == CONTENT_STATE:
+    (most sources do not state it, so its absence says nothing of archived), a field every record of its types has at
+    its source (a file's size and media type; a folder has no size), or a field of the type node the record does not
+    have yet."""
+    if spec.name == CONTENT_STATE or (spec.missing_is_unknown and _of_types(spec, row) and not _folder(row)):
         return True
     if (carried := carries(spec.name, row)) is not None:
         return carried is not Carries.NEVER
@@ -290,8 +315,13 @@ def _not_written(spec: RecordField, row: Row) -> bool:
     return not any(row.get(n) for n in node)
 
 
+def _of_types(spec: RecordField, row: Row) -> bool:
+    return spec.record_types is None or row.get("recordType") in spec.record_types
+
+
 _TYPE_NODE: dict[Store, tuple[str, ...]] = {
     Store.TICKET: ("ticket",), Store.DEAL: ("deal",), Store.PROJECT: ("project",), Store.WORK: ("ticket", "project"),
+    Store.FILE: ("file",),
 }
 # The type node each derived field is computed from: until it is written the field is not known, and no input is "no value".
 DERIVED_INPUT_NODE: dict[str, tuple[str, ...]] = {"resolution_days": ("ticket",), "deal_outcome": ("deal",)}

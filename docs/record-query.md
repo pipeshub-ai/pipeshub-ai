@@ -56,6 +56,9 @@ graph providers, or the `find_records` agent tool.
 | `health` | value (source names) | project | `Project.health` |
 | `progress` | number, 0-1 | project | `Project.progress` |
 | `start_date`, `target_date`, `completed` | date | project | `Project.startDateTimestamp`, `.targetDateTimestamp`, `.completedAtTimestamp` |
+| `extension` | value (source names) | file | `File.extension` (the file node); none for a folder |
+| `size` | number, bytes | file | `Record.sizeInBytes`, else the file node's `sizeInBytes` (files written before the record held it); none for a folder (`File.isFile` false), unknown for a file with none stored |
+| `mime_type` | value (source names) | file | `Record.mimeType`; `application/unknown` or none stored is unknown |
 | `person` | person in a role | all | `ENTITYRELATIONS` edge `edgeType`; `{"role": r, "missing": true}` is "nobody holds r", decided only where the connector's role carriers say it writes r for the record type (else unknown) |
 | `organization` | organisation | all | `ENTITYRELATIONS` `FOR_ACCOUNT` / `MENTIONS` |
 | `linked_to` | record | all | `RECORD_LINK` edge, any `relationshipType` (only records the user can read); a `relation` matches the link in either direction, and the answer says so in a fixed line |
@@ -76,6 +79,21 @@ it can combine source fields, no alias lands a source's own field name on it
 (`story_points` is not another name of `points`): `describe` looks that
 name up in the attribute catalog, where the source's own field keeps its
 exact name.
+
+**A file's own facts.** `extension`, `size` and `mime_type` are what every file
+connector already stores for a `FILE` record, so they need no source call and
+no connector change. They are read for `FILE` records only (`FILE_TYPES`): the
+record node holds `mimeType` and `sizeInBytes` for other types too (a mail's
+`text/html`), where the fields do not apply. A folder is a `FILE` record whose
+file node says `isFile: false`; it has a media type, but no extension and no
+size (writers store 0 for it, which is not a size), so it is counted in
+`lacking`. A file is never without a size or a media type at its source, so one
+stored with none, or with the placeholder `application/unknown`
+(`RecordField.unknown_values`), is unknown (`RecordField.missing_is_unknown`),
+never a miss. Who owns a file, last changed it and was given it directly are the
+`owner`, `editor` and `shared_with` roles, not fields. A folder path is not a
+field: connectors store different paths (some with the file name, some
+lower-cased, some none), and `inside` already answers "in this folder and below".
 
 **A role is not a field.** `{"field": "assignee"}` (or any other role in
 `ROLE_EDGES`) is refused with the form that asks for it:

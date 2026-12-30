@@ -1319,6 +1319,8 @@ def row_view(row: Row, app_names: Mapping[str, str] | None = None) -> dict[str, 
         "lead": project.get("leadName"), "start_date": _day(stored("start_date")),
         "target_date": _day(stored("target_date")), "completed": _day(stored("completed")),
         "amount": stored("amount"),
+        "extension": field_value(row, "extension"), "size": field_value(row, "size"),
+        "mime_type": field_value(row, "mime_type"),
         "outcome": field_value(row, "deal_outcome"), "close_date": stored("close_date"),
         # Bound attribute keys' stored values (an enum's option id); the tool shows keys and options by label.
         "attributes": dict(row.get(attr.VALUES) or {}) or None,
