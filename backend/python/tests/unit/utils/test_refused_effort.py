@@ -401,3 +401,28 @@ async def test_a_custom_effort_that_cannot_be_sent_is_refused_before_the_server_
     status, message = await health_of(check(server, effort, **fields))
     assert status == 400 and says in message
     assert server.efforts == []
+
+
+@pytest.mark.parametrize(
+    ("refusal", "shown"),
+    [
+        (VLLM.format("ultra"), ["xhigh", "medium", "low"]),
+        (OPENAI.format("ultra"), ["low", "high"]),
+        (PYDANTIC.format("ultra"), ["low", "medium", "high"]),
+        ("reasoning_effort: Supported values are 'deep', 'deeper'", ["deep", "deeper"]),
+        ("reasoning effort: supported values are 'x-high'", ["x-high"]),
+        ('reasoning_effort must be one of ["Deep-Think_2.0", "fast"]', ["Deep-Think_2.0", "fast"]),
+        ("Invalid reasoning_effort. Supported reasoning efforts: shallow, deep, or deepest.", ["shallow", "deep", "deepest"]),
+        ("reasoning_effort 'ultra' is not supported by this model", []),
+        ("reasoning_effort is not supported with this model; only high works", ["high"]),
+        ("The model does not exist. Supported values are: 'low'", None),
+    ],
+)
+def test_the_values_a_refusal_lists_are_shown_whole(refusal: str, shown: list[str] | None) -> None:
+    assert refused_effort.accepted_efforts(refusal) == shown
+
+
+@pytest.mark.timeout(5)
+@pytest.mark.parametrize("filler", [" ", "a, ", "supported ", "a", "a and ", "'", "or "])
+def test_a_long_answer_is_read_quickly(filler: str) -> None:
+    refused_effort.accepted_efforts("reasoning effort supported " + filler * 50_000)

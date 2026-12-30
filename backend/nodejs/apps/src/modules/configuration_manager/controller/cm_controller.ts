@@ -3626,7 +3626,11 @@ export const createAIModelsConfig =
           uri: `${appConfig.aiBackend}/api/v1/llm-health-check`,
           method: HttpMethod.POST,
           headers: req.headers as Record<string, string>,
-          body: aiConfig.llm,
+          body: (aiConfig.llm as Record<string, unknown>[]).map((entry) =>
+            hasCustomEffort(entry.configuration as Record<string, unknown>)
+              ? { ...entry, checkReasoningEffort: true }
+              : entry,
+          ),
         };
 
         // Don't use nested try/catch with next() inside
@@ -4659,9 +4663,8 @@ export const updateAIModelProvider =
         ),
         // Only an endpoint the request sets: correcting a stored one would read below as a moved destination.
         correctEndpoint: 'endpoint' in incoming,
-        ...(hasCustomEffort(mergedConfiguration)
-          ? { checkReasoningEffort: true }
-          : {}),
+        // Only an effort this request sets: a stored one must not block a new key.
+        ...(hasCustomEffort(incoming) ? { checkReasoningEffort: true } : {}),
       };
       const activeEmbeddingBefore =
         targetModelType === 'embedding'

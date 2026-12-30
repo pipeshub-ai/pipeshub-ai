@@ -2205,6 +2205,7 @@ def _custom_effort_refused(e: Exception, llm_config: dict, model_name: str) -> J
         f'{_provider_display_name(llm_config.get("provider"))} refused the custom reasoning effort '
         f'"{model_custom_reasoning_effort(llm_config)}" for {model_name}.'
     )
+    accepted = [effort for effort in accepted if effort.lower() != "none"]
     message += f" It says it takes: {', '.join(accepted)}." if accepted else " Try another value, or choose a level."
     return _config_error(message, llm_config, model_name, error_code="invalid_settings")
 

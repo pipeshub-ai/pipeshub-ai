@@ -49,6 +49,20 @@ _VALUE: Final = re.compile(rf"\b({'|'.join(EFFORTS)})\b")
 # be …" (pydantic), "must be one of …".
 _LIST_START: Final = re.compile(r"\b(supported|allowed|permitted|accepted|valid|one of|should be|must be|expected)\b")
 _LIST_CHARS: Final = 300
+# The same list with its values whole, for people to read: "deeper", "x-high".
+_ITEM: Final = r"['\"`]?[A-Za-z0-9](?:[\w.-]{0,30}[A-Za-z0-9])?['\"`]?(?:\s*\(default\))?"
+_SHOWN_LIST: Final = re.compile(
+    rf"{_LIST_START.pattern}\s*(?:reasoning[ _.-]?efforts?\s*)?(?:(?:values|types|efforts|levels|options)\b\s*)?"
+    rf"(?:(?:are|is|be)\b\s*)?:?\s*(?:one of\b:?\s*)?[\[(]?\s*"
+    rf"(?P<items>{_ITEM}(?:(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+|\s*\|\s*){_ITEM})*)",
+    re.IGNORECASE,
+)
+# A server may answer with a page of any size, and matching a list takes far longer on long text or runs of spaces.
+_SHOWN_CHARS: Final = 2000
+_SHOWN_ITEM: Final = re.compile(
+    r"(?:^|[\s,|'\"`])(?!(?:and|or)\s)(?P<value>[A-Za-z0-9](?:[\w.-]{0,30}[A-Za-z0-9])?)(?=$|[\s,|'\"`(])",
+    re.IGNORECASE,
+)
 _REFUSES_FIELD: Final = re.compile(
     r"unsupported parameter|unrecognized|unknown|unexpected keyword|extra (inputs|fields)|not permitted|not support"
 )
@@ -81,9 +95,17 @@ def _listed(text: str) -> set[str]:
 
 
 def accepted_efforts(refusal: str) -> list[str] | None:
-    """The efforts a server's answer says it takes, lowest first, or ``None`` when the answer is not about the effort."""
-    text = refusal.lower()
-    return sorted(_listed(text), key=EFFORTS.index) if _NAMES_EFFORT.search(text) else None
+    """The values a server's answer says it takes, in its own words and order, or ``None`` when the answer is not about
+    the effort. Only to show: a value of the server's own has no neighbours to choose among."""
+    refusal = " ".join(refusal[:_SHOWN_CHARS].split())
+    if not _NAMES_EFFORT.search(refusal.lower()):
+        return None
+    for listing in _SHOWN_LIST.finditer(refusal):
+        shown = [item["value"] for item in _SHOWN_ITEM.finditer(listing["items"])]
+        # A lone bare word after "supported" is as likely the rest of the sentence.
+        if len(shown) > 1 or listing["items"][0] in "'\"`":
+            return shown
+    return sorted(_listed(refusal.lower()), key=EFFORTS.index)
 
 
 class _Remembered:

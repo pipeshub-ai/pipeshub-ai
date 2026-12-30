@@ -9,6 +9,7 @@ import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.se
 import { batchAddAIModels } from '../../../../src/modules/configuration_manager/controller/ai_models_batch.controller'
 import {
   addAIModelProvider,
+  createAIModelsConfig,
   getAvailableModelsByType,
   updateAIModelProvider,
 } from '../../../../src/modules/configuration_manager/controller/cm_controller'
@@ -83,7 +84,7 @@ describe('AI model customReasoningEffort', () => {
       expect(efforts(store.models()[0]!.configuration)).to.deep.equal(wanted)
       const [check] = checked()
       expect(efforts(check.configuration), 'what was checked is what is saved').to.deep.equal(wanted)
-      expect(check.checkReasoningEffort).to.equal((left as Record<string, unknown>).customReasoningEffort ? true : undefined)
+      expect(check.checkReasoningEffort).to.equal((sent as Record<string, unknown>).customReasoningEffort ? true : undefined)
     })
   }
 
@@ -94,6 +95,19 @@ describe('AI model customReasoningEffort', () => {
       (error: unknown) => { throw error },
     )
     expect(checked()[0].checkReasoningEffort).to.equal(true)
+  })
+
+  it('is checked as typed when the whole configuration is saved, and the mark is not stored', async () => {
+    const store = memoryStore(base)
+    const entry = (configuration: Record<string, unknown>) => ({ provider: 'openAICompatible', isReasoning: true, configuration: { ...base, ...configuration } })
+    await createAIModelsConfig(store as any, events, appConfig)(
+      { headers: {}, body: { llm: [entry({ customReasoningEffort: 'xhigh' }), entry({ defaultReasoningEffort: 'low' })] }, user: { userId: 'u', orgId: 'o' } } as any,
+      response(),
+      (error: unknown) => { throw error },
+    )
+    expect(checked()[0].map((sent: Record<string, unknown>) => sent.checkReasoningEffort)).to.deep.equal([true, undefined])
+    expect(store.models()).to.have.length(2)
+    expect(JSON.stringify(store.models())).not.to.contain('checkReasoningEffort')
   })
 
   it('gives each model of a batch its own effort, whatever the shared settings hold', async () => {
@@ -149,7 +163,7 @@ describe('AI model customReasoningEffort', () => {
   const single = (configuration: Record<string, unknown>) => configurationSchema.safeParse({ model: 'm', ...configuration }).success
   for (const [value, ok] of [
     ['xhigh', true], ['Deep-Think_2.0', true], ['8000', true], ['', true], [null, true],
-    ['none', false], ['None', false], ['very high', false], ['x'.repeat(33), false], ['-high', false], [7, false],
+    ['none', false], [' xhigh ', false], [' ', false], ['None', false], ['very high', false], ['x'.repeat(33), false], ['-high', false], [7, false],
   ] as const) {
     it(`${ok ? 'takes' : 'refuses'} ${JSON.stringify(value)}`, () => {
       expect(single({ customReasoningEffort: value })).to.equal(ok)

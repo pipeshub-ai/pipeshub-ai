@@ -10,12 +10,13 @@ export const TWO_EFFORTS_SET =
 const text = (value: unknown): string =>
   typeof value === 'string' ? value.trim() : '';
 
-/** Why a value cannot be a model's custom effort. Blank means none is set. The query service holds the same rule. */
+/**
+ * Why a value cannot be a model's custom effort. Empty means none is set. Spaces around it are refused, not trimmed:
+ * it is stored, returned and sent as received.
+ */
 export function customEffortProblem(value: unknown): string | undefined {
-  if (value == null || (typeof value === 'string' && !value.trim())) {
-    return undefined;
-  }
-  const effort = text(value);
+  if (value == null || value === '') return undefined;
+  const effort = typeof value === 'string' ? value : '';
   if (!CUSTOM_EFFORT_PATTERN.test(effort)) {
     return 'Custom reasoning effort can be up to 32 letters, digits, dots, dashes or underscores, starting with a letter or digit.';
   }
@@ -57,7 +58,7 @@ export function storedModelEffort(config: Record<string, unknown>): {
   const level = text(configuration?.defaultReasoningEffort);
   if (!level && hasCustomEffort(configuration)) {
     const custom = configuration?.customReasoningEffort;
-    return customEffortProblem(custom)
+    return customEffortProblem(text(custom))
       ? {}
       : { customReasoningEffort: text(custom) };
   }
