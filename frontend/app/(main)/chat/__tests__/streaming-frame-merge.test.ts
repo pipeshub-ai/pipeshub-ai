@@ -207,6 +207,32 @@ describe('a send whose final frame carries only its turn', () => {
     ]);
   });
 
+  it.each([true, false])('a card turn whose saved answer is withheld (%s) puts none of the streamed steps on its row', async (isWithheld) => {
+    const slotId = openWith([]);
+    respondWith([
+      frame('CUSTOM', { name: 'ask_user_question', value: { questions: [{ id: 'q-region', question: 'Which region?', options: [{ id: 'eu', label: 'EU' }] }] } }),
+      finished([row('q1', 'user_query', Q), row('a1', 'bot_response', '', { status: 'Complete' } as Partial<ConversationMessage>)]),
+    ]);
+    await streamMessageForSlot(slotId, Q, request());
+    const picked = 'User selections:\n1. "Which region?" → EU';
+    respondWith([
+      frame('TOOL_CALL_START', { toolCallId: 'c1', toolCallName: 'search' }),
+      frame('TOOL_CALL_ARGS', { toolCallId: 'c1', delta: '{"file":"MARK.txt"}' }),
+      frame('TEXT_MESSAGE_START'),
+      frame('TEXT_MESSAGE_CONTENT', { delta: 'MARK.' }),
+      finished([
+        row('sel', 'user_query', picked),
+        row('a2', 'bot_response', isWithheld ? 'This answer is hidden.' : 'Saved.', isWithheld ? { answerHidden: { redacted: true, reason: 'no_longer_accessible' } } : {}),
+      ]),
+    ]);
+    await streamMessageForSlot(slotId, picked, request({ query: picked }), { resumeAskUserQuestion: true });
+
+    expect(JSON.stringify(slot(slotId).messages).includes('MARK')).toBe(!isWithheld);
+    // The card's row says why there is no answer.
+    expect(Boolean(slot(slotId).messages.at(-1)?.metadata?.custom?.answerHidden)).toBe(isWithheld);
+    expect(slot(slotId).streamingParts).toEqual([]);
+  });
+
   it('keeps what the stored copy of a row had when the frame sends it again without it', async () => {
     const held = row('q1', 'user_query', Q, { appliedFilters: { apps: [], kb: [{ id: 'kb-1', name: 'Handbook', nodeType: 'kb', connector: 'kb' }] } });
     const slotId = openWith([held, row('a0', 'bot_response', 'earlier')]);

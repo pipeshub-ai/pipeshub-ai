@@ -1176,6 +1176,16 @@ describe('LocalStorageAdapter.writeUpload', () => {
     expect(left()).to.deep.equal([])
   })
 
+  it('says the link ran out even when its timer fires before the clock gets there', async () => {
+    const now = Date.now()
+    sinon.stub(Date, 'now').returns(now)
+    const source = new Readable({ read() {} })
+    source.push(Buffer.from('ab'))
+
+    expect(await adapter.writeUpload(key, source, { size: 4, sha256: hashOf(PDF), minFreeBytes: 0, notAfter: now + 20 })).to.equal('expired')
+    expect(left()).to.deep.equal([])
+  })
+
   it('refuses a key that steps out of its folder', async () => {
     for (const bad of ['../x', `${ORG_A}/../../x`, '/etc/x', `${ORG_A}//x`, `${ORG_A}/a\\..\\b`]) {
       const outcome = await adapter
