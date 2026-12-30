@@ -16,7 +16,7 @@ from app.connectors.sources.atlassian.jira_data_center.connector import (
     JiraDataCenterConnector,
 )
 from app.connectors.sources.linear.connector import LinearConnector
-from app.sources.client.graphql.response import GraphQLResponse
+from app.sources.client.graphql.response import GraphQLError, GraphQLResponse
 
 SITE = "https://acme.atlassian.net"
 
@@ -116,3 +116,16 @@ class TestLinear:
         assert "Try again in a few minutes" in str(error) and "credential" not in str(error)
         answer = outage_status_for(error)
         assert answer is not None and answer.status_code == answered
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("status", "code", "answered"), [
+        (400, "RATELIMITED", 429), (200, "RATELIMITED", 429), (200, "INTERNAL_SERVER_ERROR", 502), (400, "INTERNAL_SERVER_ERROR", 502),
+    ])
+    async def test_what_linear_says_decides_over_the_http_status(
+        self, logger: logging.Logger, status: int, code: str, answered: int,
+    ) -> None:
+        answer = GraphQLResponse(
+            success=False, message="upstream", status_code=status, errors=[GraphQLError(message="no", extensions={"code": code})],
+        )
+        mapped = outage_status_for(await self._refused(logger, answer))
+        assert mapped is not None and mapped.status_code == answered

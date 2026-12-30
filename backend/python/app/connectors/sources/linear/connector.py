@@ -195,6 +195,7 @@ from app.sources.client.linear.upload_urls import (
 )
 from app.sources.external.linear.linear import LinearDataSource
 from app.utils import error_class
+from app.utils.api_call import ApiCallError
 from app.utils.error_class import log_skipped_part
 from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -682,11 +683,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             if not org_response.success:
                 if isinstance(rejected := classify(org_response), LinearAuthError):
                     raise rejected
-                dropped = getattr(rejected, "status", None) is None and isinstance(rejected, LinearTransientError)
                 ours = isinstance(rejected, (LinearRateLimited, LinearTransientError))
                 failure = ReaderWrittenInitError if ours else ConnectorInitError
-                raise failure(self._start_failure_message(rejected, org_response.message)) from (
-                    ConnectionError("no answer from Linear") if dropped else rejected)
+                raise failure(self._start_failure_message(rejected, org_response.message)) from self._start_failure_cause(rejected)
 
             org_data = org_response.data.get("organization", {}) if org_response.data else {}
             if not org_data:
@@ -704,6 +703,16 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 raise  # it says why, with the failure as its cause; the caller logs both
             self.logger.error(f"❌ Failed to initialize Linear client: {e}")
             raise ConnectorInitError(str(e)) from e
+
+    @staticmethod
+    def _start_failure_cause(error: LinearApiError | None) -> Exception | None:
+        """The error the answer's status is read from. Linear can say in the body of a 200 or 400 that it is limiting or
+        failing, so what it said decides, not the HTTP status."""
+        if isinstance(error, LinearRateLimited):
+            return ApiCallError(str(error), status_code=HttpStatusCode.TOO_MANY_REQUESTS.value)
+        if isinstance(error, LinearTransientError) and (error.status or 0) < HttpStatusCode.INTERNAL_SERVER_ERROR.value:
+            return ConnectionError("no answer from Linear")
+        return error
 
     @staticmethod
     def _start_failure_message(error: Exception | None, answer: str | None) -> str:

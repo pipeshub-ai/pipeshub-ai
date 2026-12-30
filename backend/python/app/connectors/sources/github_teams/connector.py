@@ -29,6 +29,7 @@ from fastapi.responses import StreamingResponse
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import Connectors
+from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
@@ -89,12 +90,16 @@ from app.connectors.sources.github_teams.common.utils import (
     updated_since_filter_field,
 )
 from app.models.entities import Record
-from app.sources.client.github.github import GitHubClient
+from app.sources.client.github.github import GitHubClient, GitHubResponse
 from app.sources.external.github.github_async import GitHubAsyncDataSource
 from app.utils.api_call import ApiCallError
 
 from .comments import CommentsHelper
-from .constants import HTTP_TOO_MANY_REQUESTS, HTTP_UNAUTHORIZED
+from .constants import (
+    _RETRYABLE_TRANSPORT_ERRORS,
+    HTTP_TOO_MANY_REQUESTS,
+    HTTP_UNAUTHORIZED,
+)
 from .filters import FiltersHelper
 from .issue_reconciler import IssueReconciler
 from .issues import IssuesSync
@@ -117,6 +122,14 @@ class GitHubSyncIncompleteError(SyncIncompleteError, IncompleteSyncError):
     platform's "ran to the end, not everything read" class: the run fails, a full sync does not
     start over from page 1 for ever (``full_sync_coverage`` below makes it owe one retry), and
     nothing is unlinked."""
+
+
+def _answered_status(response: GitHubResponse) -> int | None:
+    """The status of an answer; 502 or 504 where the connection failed and there was none."""
+    if response.status_code is None and response.exception_type in _RETRYABLE_TRANSPORT_ERRORS:
+        timed_out = "Timeout" in response.exception_type
+        return (HttpStatusCode.GATEWAY_TIMEOUT if timed_out else HttpStatusCode.BAD_GATEWAY).value
+    return response.status_code
 
 
 @(
@@ -390,7 +403,8 @@ class GitHubTeamsConnector(BaseConnector):
             if response.success and response.data:
                 self.logger.info("GitHub Teams connection test successful.")
                 return True
-            outage = is_source_outage(ApiCallError(response.error or "", status_code=response.status_code))
+            status = _answered_status(response)
+            outage = is_source_outage(ApiCallError(response.error or "", status_code=status))
             level = WARNING if outage or response.status_code == HTTP_UNAUTHORIZED else ERROR
             self.logger.log(level, "GitHub Teams connection test failed: %s", response.error)
             if response.status_code == HTTP_UNAUTHORIZED:
@@ -418,7 +432,7 @@ class GitHubTeamsConnector(BaseConnector):
                     message, status_code=response.status_code, retry_after_seconds=wait
                 )
             # Any other status: raised, so an outage (5xx, a timeout) escapes below and anything else answers False.
-            raise ApiCallError(response.error or "GitHub refused the connection test", status_code=response.status_code)
+            raise ApiCallError(response.error or "GitHub refused the connection test", status_code=status)
         except ConnectorInitError:
             raise
         except Exception as e:
