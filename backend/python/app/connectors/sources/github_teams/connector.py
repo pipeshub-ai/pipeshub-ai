@@ -22,13 +22,14 @@ to extend ``GitHubTeamsConnector``, overriding only the permission hooks on
 
 from __future__ import annotations
 
+import logging
 import math
 from logging import Logger
 
 from fastapi.responses import StreamingResponse
 
 from app.config.configuration_service import ConfigurationService
-from app.config.constants.arangodb import Connectors
+from app.config.constants.arangodb import CollectionNames, Connectors
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
@@ -49,7 +50,11 @@ from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
     SyncPoint,
 )
-from app.connectors.core.constants import CONNECTOR_EMAIL_IDENTITY_INFO, IconPaths
+from app.connectors.core.constants import (
+    CONNECTOR_EMAIL_IDENTITY_INFO,
+    ConnectorStateKeys,
+    IconPaths,
+)
 from app.connectors.core.registry.auth_builder import (
     AuthBuilder,
     AuthType,
@@ -89,9 +94,11 @@ from app.connectors.sources.github_teams.common.utils import (
     updated_since_filter_field,
 )
 from app.models.entities import Record
+from app.services.permissions.access_status import stored_warnings
 from app.sources.client.github.github import GitHubClient
 from app.sources.external.github.github_async import GitHubAsyncDataSource
 from app.utils.api_call import ApiCallError
+from app.utils.error_class import log_failure
 
 from .comments import CommentsHelper
 from .constants import HTTP_TOO_MANY_REQUESTS, HTTP_UNAUTHORIZED
@@ -503,11 +510,28 @@ class GitHubTeamsConnector(BaseConnector):
         await self._register_authenticated_identity()
         self.logger.info("Starting sync of GitHub repositories")
         await self.projects.sync_all_repos()
+        await self._report_unlinked_people()
         self.repos.timestamps.schedule()
         if self.projects.failures:
             raise GitHubSyncIncompleteError(
                 "GitHub Teams sync did not complete: " + "; ".join(self.projects.failures[:10])
             )
+
+    async def _report_unlinked_people(self) -> None:
+        """After the repositories: the people of one that a user account owns are read with it. Never fails the sync."""
+        try:
+            if await self.data_entities_processor.skips_permission_writes(self.connector_id):
+                self.last_permission_warnings = []  # unlicensed: links do not decide who reads the content
+                return
+            people, stored = self.users.unlinked, []
+            if not people.read_everyone:
+                app = await self.data_entities_processor.data_store_provider.graph_provider.get_document(
+                    self.connector_id, CollectionNames.APPS.value, raise_on_error=True,
+                )
+                stored = stored_warnings((app or {}).get(ConnectorStateKeys.PERMISSION_WARNINGS))
+            self.last_permission_warnings = people.warnings(stored)
+        except Exception as e:
+            log_failure(self.logger, "sync_step.failed", e, level=logging.WARNING, step="unlinked_people")
 
     full_sync_deletes_unseen = True
 

@@ -149,7 +149,7 @@ class GitHubTeamsPermissionsMixin:
                 int(u.id): u
                 for u in collaborators
                 if getattr(u, "id", None) is not None
-            })
+            }, owner=owner)
 
         for user in collaborators:
             perm = await self._transform_collaborator_to_permission(user)
