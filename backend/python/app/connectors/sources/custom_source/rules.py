@@ -259,6 +259,12 @@ def _check_request(change: Change, facts: Facts, now_ms: int) -> Problem | None:
     return None
 
 
+#: Said with ``not_supported_yet`` where the length of a list is why.
+LONG_LIST = (
+    "This is not supported yet. A list of more than 1,000 cannot be replaced or deleted: take people off it with "
+    "/access/changes until it is under 1,000, then send this again."
+)
+
 #: The answer names what works, so that a removal which is refused with its entry is not lost.
 ALL_ONLY_LOSES = ('An entry that combines with "all" can only lose readers here. Send the whole list without anybody new, '
                   'or name who to take away under "remove" in /access/changes.')
@@ -429,6 +435,9 @@ def decide(row: LedgerRow, change: Change, facts: Facts, now_ms: int) -> Decisio
         return _decide_removals(row, change, facts, now_ms)
     if state == "deleting":
         return _refused(row, change, facts, now_ms, _refuse("entity_deleting", retryable=True))
+    # The grants made to a deleted group are still there: its members, if it came back, would get them.
+    if change.entity == "group" and state in ("deleted", "swept"):
+        return _refused(row, change, facts, now_ms, _refuse("group_id_retired"))
     if state in ("deleted", "swept") and (problem := _check_restore(row, change, facts)):
         return _refused(row, change, facts, now_ms, problem)
     if row.kind and change.kind and change.kind != row.kind:
@@ -1002,12 +1011,19 @@ def decide_access_change(
     if state == "deleting":
         return refuse(_refuse("entity_deleting", retryable=True))
     if state in ("deleted", "swept"):
+        if change.entity == "group":
+            return refuse(_refuse("group_id_retired"))
         return refuse(_refuse("item_deleted", deleteVersion=row.delete_version))
     if state != "live":
         return refuse(_refuse("base_version_mismatch", currentAccessVersion=None), "conflict")
+    # Said as for a whole list: a grant to a group that is not there gives nobody access.
+    warnings = tuple(
+        Warn("group_not_defined", g)
+        for g in sorted({g.id for g in add if g.type == "group"} & facts.undefined_groups)
+    )
     digest = change_digest(change)
     if digest == row.last_change_digest and change.version == row.access_version:
-        return Decision(access="unchanged")
+        return Decision(access="unchanged", warnings=warnings)
     if row.list_job in ("removing", "adding"):
         return refuse(_refuse("access_applying", retryable=True, removalsLeft=facts.removals_left))
     current = {"currentAccessVersion": row.access_version}
@@ -1023,7 +1039,9 @@ def decide_access_change(
     if dropped:
         add -= {Grant("org")}
     count = max(row.grant_count + len(add - stored) - len(remove), 0)
-    if change.entity == "item" and count > MAX_ITEM_GRANTS:
+    # Past this a delete or a shorter whole list of a group needs a job. A change that only takes away is never
+    # refused. A container has no limit here: where there are no groups, it is how a long list is made.
+    if change.entity != "container" and add - stored and count > MAX_ITEM_GRANTS:
         return refuse(_refuse("too_many_grants", field="add"))
     if additions_must_wait(change.entity, row.combine, add - stored, facts):
         return refuse(_held(facts))
@@ -1041,7 +1059,7 @@ def decide_access_change(
         after = replace(after, access_state="unresolved", last_error="org_grant_not_allowed")
     write = AccessWrite(None, row.combine, add=_sorted(add), remove=_sorted(remove))
     error = _refuse("org_grant_not_allowed", field="add") if dropped else None
-    return Decision(access="applied", writes=_finish(row, after, now_ms, access=write), error=error)
+    return Decision(access="applied", writes=_finish(row, after, now_ms, access=write), error=error, warnings=warnings)
 
 
 # ---------------------------------------------------------------- deletes
@@ -1068,7 +1086,8 @@ def decide_delete(row: LedgerRow, target: DeleteTarget, now_ms: int, facts: Fact
     closed = {
         "pending_inherit_from": None, "pending_combine": None, "pending_container": None,
         "pending_parent": None, "list_job": None, "job_target": None, "adds_due": False,
-        "expires_at": now_ms + TOMBSTONE_MS,
+        # A group's id is never free again.
+        "expires_at": None if target.entity == "group" else now_ms + TOMBSTONE_MS,
     }
     # A job still has links to take apart, and keeps the place until it is done.
     gone = {"container": None, "parent": None}

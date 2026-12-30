@@ -1077,6 +1077,8 @@ async def test_the_example_of_a_source_has_the_capabilities_of_a_new_one(world: 
     said, answered = dict(example["capabilities"]), (await world.send("GET")).json()["capabilities"]
     # Whether files can be uploaded depends on the storage service, and there is none here.
     assert said.pop("uploads") is True and answered.pop("uploads") is False
+    # Whether there are groups is the one thing that depends on what runs: the example shows a source without them.
+    assert said.pop("groups") is False and answered.pop("groups") is ("groups" in granted)
     assert said == answered
 
 
@@ -1181,7 +1183,9 @@ def test_an_error_may_say_what_works_instead() -> None:
 def test_every_code_has_its_words_and_no_other_does() -> None:
     assert set(entrance.REQUEST_MESSAGES) == set(contract.REQUEST_CODES)
     assert set(router.ENTRY_MESSAGES) == set(contract.ENTRY_CODES)
-    assert set(router.problems.PROBLEM_MESSAGES) == set(contract.PROBLEM_CODES) | {"parent_not_defined", "repeated_large_list"}
+    assert set(router.problems.PROBLEM_MESSAGES) == set(contract.PROBLEM_CODES) | {
+        "parent_not_defined", "group_not_defined", "repeated_large_list",
+    }
 
 
 # ---------------------------------------------------------------- the writer of the process
