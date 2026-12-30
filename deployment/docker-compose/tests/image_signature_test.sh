@@ -154,14 +154,16 @@ check "a cosign that verifies at once is asked once" "[$(grep -c '^cosign' "$STU
 
 echo "== no host cosign: the pinned cosign image =="
 # On macOS /bin/bash is 3.2, where an empty array under set -u ends the run: run it with that bash where there is one.
+# Only the tools it needs are on PATH: a cosign package puts its own in /usr/bin.
 NOCOSIGN="$TMP_ROOT/nocosign"; mkdir -p "$NOCOSIGN"; cp "$STUB/docker" "$NOCOSIGN/docker"
+for tool in bash awk grep sed cat; do ln -s "$(command -v "$tool")" "$NOCOSIGN/$tool"; done
 : >"$STUB_LOG"
 { echo 'set -euo pipefail'
   declare -p PIPESHUB_COSIGN_IMAGE PIPESHUB_SIGNER_IDENTITY PIPESHUB_SIGNER_ISSUER
   for fn in cosign_run signer_identity verify_image_signature; do extract_fn "$fn" "$INSTALLER"; done
   printf 'verify_image_signature "pipeshubai/pipeshub-ai:1.2.3@%s"\necho finished\n' "$D1"
 } >"$TMP_ROOT/nocosign.sh"
-out="$(PATH="$NOCOSIGN:/usr/bin:/bin" /bin/bash "$TMP_ROOT/nocosign.sh" 2>&1)"
+out="$(PATH="$NOCOSIGN" /bin/bash "$TMP_ROOT/nocosign.sh" 2>&1)"
 check "the check runs to the end" "$out" "finished"
 check "in the pinned image" "$(cat "$STUB_LOG")" "docker run --rm $PIPESHUB_COSIGN_IMAGE verify --certificate-identity-regexp"
 
