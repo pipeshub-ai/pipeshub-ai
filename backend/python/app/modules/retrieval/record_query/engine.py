@@ -1100,7 +1100,7 @@ def _result(
 ) -> RecordQueryResult:
     found = tally(query, admitted, keep_not_classified=MAX_TO_CLASSIFY)
     matched = found.matched
-    value, missing = aggregate_value(query, matched) if query.aggregate.op != "count" else (float(len(matched)), 0)
+    figure = aggregate_value(query, matched)
     added = registry().aggregates.get(query.aggregate.op)
     shown, start, next_cursor, page_stopped = page(
         matched, sort=query.sort, cursor=query.cursor, limit=query.limit, value_of=field_value, stop=stop,
@@ -1122,7 +1122,8 @@ def _result(
         # A grouping by state category lists these as its unassigned groups already.
         no_state_category.update(raw_status(r) for r in matched if is_work_item(r) and state_category(r) is None)
     return RecordQueryResult(
-        total=len(matched), approximate=approximate, value=value, value_missing=missing,
+        total=len(matched), approximate=approximate, value=figure.value, value_missing=figure.missing,
+        value_unknown=figure.unknown,
         extension_value=added.compute(query, matched, grouped=False) if added is not None else None,
         groups=grouped.shown, groups_capped=grouped.capped, other_groups=grouped.beyond,
         # A record the conditions could not judge may match, in a group of its own, and so may one a stopped scan did

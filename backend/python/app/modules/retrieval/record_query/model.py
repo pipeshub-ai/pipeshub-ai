@@ -805,6 +805,8 @@ class Group(BaseModel):
     label: str
     count: int
     value: float | None = None
+    # Records of the group whose value of the aggregate's field is not known: ``value`` leaves them out, so is not exact.
+    value_unknown: int = 0
     # An added aggregate's value for the group (``extensions.AggregateExtension``).
     extension_value: Any = None
 
@@ -832,6 +834,9 @@ class RecordQueryResult(BaseModel):
     notes: list[str] = Field(default_factory=list)
     # Matched records that do not carry the aggregate's field, so are not in ``value``.
     value_missing: int = 0
+    # Matched records whose value of the aggregate's field is not known: they hold one ``value`` leaves out, so while
+    # any is, ``value`` is not exact.
+    value_unknown: int = 0
     groups: list[Group] = Field(default_factory=list)
     # More distinct keys than one query holds: the groups are the top among the keys held.
     groups_capped: bool = False

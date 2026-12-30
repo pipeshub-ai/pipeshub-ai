@@ -59,7 +59,10 @@ STRIPPED = (*CLAIM_MAPS, SOURCE_VERSION, *STORE_SET_FIELDS, *RESOLVED_VALUE_PROP
 MAX_CAS_RETRIES = 5
 
 #: Values one record holds for one key at most. A longer list is stored as the unreadable marker, never as its first
-#: part: the index keeps no more than this many terms per key, and the graph and the index must answer alike.
+#: part: the index keeps no more than this many terms per key, and the graph and the index must answer alike. Every
+#: writer of ``sourceAttributes`` goes through the connector kit or bounds its lists at this or fewer
+#: (``tests/unit/connectors/attributes/test_source_attribute_writers.py``): the resolver reads a longer list as unknown,
+#: while the stores' prune reads its text as a known miss, so another writer would make their counts disagree.
 MAX_STORED_VALUES = 100
 
 #: The one field of the unreadable marker. No value can hold it: a stored value is a scalar or a list of scalars.

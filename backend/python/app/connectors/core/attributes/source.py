@@ -92,7 +92,8 @@ class AttributeSource(ABC):
     @abstractmethod
     def plain_value(self, raw: Any) -> Any:  # noqa: ANN401
         """One stored value, a scalar, from one source value (a list field's item, or the field's whole value); None
-        when the field's whole value holds nothing.
+        only when the value holds nothing. Anything else this cannot read is an ``Unreadable``: the kit stores no key
+        for a None, so an unread value given as None would read as empty.
 
         ``Unreadable`` (a group where people are listed, say) refuses the field's whole value on the record: the kit
         stores the unreadable marker, never the other items. A list item read as None, or any value that is not a

@@ -492,21 +492,31 @@ def tally(query: RecordQuery, rows: Iterable[Row], *, keep_not_classified: int =
     return out
 
 
-def aggregate_value(query: RecordQuery, rows: list[Row]) -> tuple[float | None, int]:
-    """The aggregate over ``rows`` and how many rows lacked its field."""
+class AggregateValue(NamedTuple):
+    """An aggregate over some rows. ``missing``: rows that hold no value of its field. ``unknown``: rows whose value
+    is not known (an attribute read before the record last changed, or one the source could not give whole). Those
+    hold a value that is not in ``value``, so ``value`` is not exact while any is."""
+
+    value: float | None
+    missing: int = 0
+    unknown: int = 0
+
+
+def aggregate_value(query: RecordQuery, rows: list[Row]) -> AggregateValue:
     op = query.aggregate.op
     if op == "count":
-        return float(len(rows)), 0
+        return AggregateValue(float(len(rows)))
     if op not in BUILTIN_AGGREGATES:
         # An added aggregate is the extension's value (``extension_value``), not one number here.
-        return None, 0
-    values = [field_value(r, query.aggregate.field) for r in rows]
-    known = [float(v) for v in values if v is not None]
-    missing = len(values) - len(known)
+        return AggregateValue(None)
+    name = str(query.aggregate.field)
+    read = [r for r in rows if not (is_attribute_key(name) and attr.is_unknown(r, name))]
+    known = [float(v) for v in (field_value(r, name) for r in read) if v is not None]
+    missing, unknown = len(read) - len(known), len(rows) - len(read)
     if not known:
-        return None, missing
+        return AggregateValue(None, missing, unknown)
     result = {"sum": sum(known), "min": min(known), "max": max(known), "avg": sum(known) / len(known)}[op]
-    return result, missing
+    return AggregateValue(result, missing, unknown)
 
 
 def _group_label(value: object) -> str:
@@ -711,8 +721,10 @@ def _group(query: RecordQuery, key: str, label: str, rows: list[Row]) -> Group:
     added = registry().aggregates.get(op)
     if added is not None:
         return Group(key=key, label=label, count=len(rows), extension_value=added.compute(query, rows, grouped=True))
-    value, _ = aggregate_value(query, rows) if op != "count" else (None, 0)
-    return Group(key=key, label=label, count=len(rows), value=value)
+    if op == "count":
+        return Group(key=key, label=label, count=len(rows))
+    found = aggregate_value(query, rows)
+    return Group(key=key, label=label, count=len(rows), value=found.value, value_unknown=found.unknown)
 
 
 # The unassigned key of a record whose status maps to no state category, before its raw status.
@@ -742,5 +754,5 @@ def _without_values(query: RecordQuery, name: str, rows: list[Row]) -> list[Grou
 
 
 __all__ = ["ROLES_HELD", "ROLE_CARRIERS", "OTHER", "bounded_groups", "may_be_in_another_group", "other_group", "EDGE_ENTITY_TYPES", "CLASSIFICATION_FAILED", "NO_TEXT", "MENTIONS", "NO_STATE_CATEGORY", "NO_STATUS", "STATE_CATEGORY",
-           "is_work_item", "raw_status", "state_category", "NOT_CLASSIFIED", "NO_ORGANIZATION", "NOT_KEPT", "NO_VALUE", "VALUE_UNKNOWN", "WITHOUT_VALUE", "UNASSIGNED_LABELS", "unassigned", "ROLE_OF_EDGE", "Row", "Tally", "Verdict", "aggregate_value", "evaluate", "evaluate_all",
+           "is_work_item", "raw_status", "state_category", "NOT_CLASSIFIED", "NO_ORGANIZATION", "NOT_KEPT", "NO_VALUE", "VALUE_UNKNOWN", "WITHOUT_VALUE", "UNASSIGNED_LABELS", "unassigned", "ROLE_OF_EDGE", "Row", "Tally", "Verdict", "AggregateValue", "aggregate_value", "evaluate", "evaluate_all",
            "field_value", "groups", "settle", "stored_value", "tally"]

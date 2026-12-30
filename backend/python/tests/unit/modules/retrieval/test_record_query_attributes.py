@@ -729,3 +729,21 @@ async def test_in_missing_and_group_by_count_an_unreadable_value_apart(readable:
 def test_a_list_past_the_stored_bound_is_unknown_on_the_graph_path_too() -> None:
     row = attr.resolve_row(_row(1, {TEAMS: [f"t{i}" for i in range(MAX_STORED_VALUES + 1)]}), _binding(TEAMS))
     assert TEAMS in row[attr.UNKNOWN] and TEAMS not in row[attr.VALUES]
+
+
+@pytest.mark.parametrize("op", ["sum", "avg", "min", "max"])
+async def test_an_aggregate_counts_an_unreadable_value_apart_from_a_record_holding_none(
+    readable: set[str], op: str,
+) -> None:
+    rows = [_row(1, {POINTS: 3, SEVERITY: "High"}, claims_mode=True), _row(2, {POINTS: 5, SEVERITY: "High"}, claims_mode=True),
+            _row(3, {SEVERITY: "High"}, claims_mode=True), _row(4, None, claims_mode=True)]
+    rows[3]["sourceAttributes"] = encode_map({POINTS: unreadable(Unreadable.READ_FAILED), SEVERITY: "Low"})
+    readable.update(r["_key"] for r in rows)
+    result = await _run(FakeProvider(rows), q(aggregate={"op": op, "field": POINTS}, limit=0), POINTS, SEVERITY)
+    assert result.value == {"sum": 8.0, "avg": 4.0, "min": 3.0, "max": 5.0}[op]
+    # r003 holds no points; r004 holds a value that could not be read, which is not "does not carry".
+    assert (result.value_missing, result.value_unknown) == (1, 1)
+    grouped = await _run(FakeProvider(rows), q(aggregate={"op": op, "field": POINTS}, group_by={"field": SEVERITY},
+                                               limit=0), POINTS, SEVERITY)
+    by_key = {g.key: (g.count, g.value_unknown) for g in grouped.groups}
+    assert by_key == {"High": (3, 0), "Low": (1, 1)}

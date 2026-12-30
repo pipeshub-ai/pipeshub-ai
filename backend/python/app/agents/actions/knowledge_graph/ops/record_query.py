@@ -1058,6 +1058,25 @@ PARTIAL_ORDER_NOTE = (
 )
 
 
+# Why a record's value of a key whose values pass finished is not known: its stored value is stale, or the source gave
+# one that could not be read whole. One wording for both, since the answer never branches on which.
+UNKNOWN_ATTRIBUTE_VALUE = ("its stored value was read before the record last changed, or the source's value could not "
+                           "be read whole")
+STILL_BEING_READ = "the source's values for it are still being read"
+
+
+def _not_known(attributes: attr.AttributeBinding | None, key: str) -> str:
+    """"not known (why)". Only a key whose values pass has not finished is "not known yet": that pass will answer it."""
+    if attributes is None or attributes.answers(key):
+        return f"not known ({UNKNOWN_ATTRIBUTE_VALUE})"
+    return f"not known yet ({STILL_BEING_READ})"
+
+
+def _value_kind(kind: str, unknown: int) -> str:
+    """An aggregate's label: never exact while a record it covers holds a value not known."""
+    return "not exact" if unknown and kind == "exact" else kind
+
+
 def render(
     query: RecordQuery, result: RecordQueryResult, *, shortener: Any = None,  # noqa: ANN401
     cite_refs: Mapping[str, str] | None = None, scope_note: str = "", people: Mapping[str, str] | None = None,
@@ -1105,9 +1124,12 @@ def render(
     if query.aggregate.op != "count":
         op, name = query.aggregate.op, named(str(query.aggregate.field))
         if result.value is not None:
-            lines.append(f"{op} of {name}: {_number(result.value)} ({kind})")
+            lines.append(f"{op} of {name}: {_number(result.value)} ({_value_kind(kind, result.value_unknown)})")
         if result.value_missing:
             lines.append(f"Not in the {op}: {result.value_missing} matching records do not carry {name}.")
+        if result.value_unknown:
+            lines.append(f"Not in the {op}: {result.value_unknown} matching records whose {name} is "
+                         f"{_not_known(attributes, str(query.aggregate.field))}; each holds a value the {op} leaves out.")
     if added is not None and result.extension_value is not None and result.total:
         lines += added.render(result.extension_value, kind, grouped=False)
     if result.groups or result.unassigned or result.other:
@@ -1118,7 +1140,9 @@ def render(
         top = TOP_GROUPS_CAPPED if result.groups_capped else f"top {len(result.groups)}"
         lines.append(f"Groups by {label} ({top}, {kind} counts{several}):")
         lines += [f"- {g.label}: {'at least ' if result.approximate else ''}{g.count}"
-                  + (f", {query.aggregate.op} {_number(g.value)}" if g.value is not None else "") + f" ({kind})"
+                  + (f", {query.aggregate.op} {_number(g.value)}" if g.value is not None else "")
+                  + (f", {g.value_unknown} with {named(str(query.aggregate.field))} not known"
+                     if g.value_unknown else "") + f" ({_value_kind(kind, g.value_unknown)})"
                   + "".join(f", {line}" for line in (added.render(g.extension_value, kind, grouped=True)
                                                      if added is not None and g.extension_value is not None else []))
                   for g in [*result.groups, *result.unassigned, *([result.other] if result.other else [])]]
@@ -1134,9 +1158,7 @@ def render(
         not_known[STATE_CATEGORY] = state_unknown
     for key in bound:
         if result.unknown.get(key):
-            why = ("read before the record last changed" if attributes.answers(key)
-                   else "the source's values for it are still being read")
-            lines.append(f"Not counted: {result.unknown[key]} records whose {named(key)} is not known yet ({why}): "
+            lines.append(f"Not counted: {result.unknown[key]} records whose {named(key)} is {_not_known(attributes, key)}: "
                          "neither a match nor a miss.")
     if result.no_state_category:
         lines.append("No state category: " + ", ".join(
