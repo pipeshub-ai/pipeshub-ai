@@ -334,7 +334,7 @@ def _not_written(spec: RecordField, row: Row) -> bool:
     have yet."""
     if spec.name == CONTENT_STATE or (spec.missing_is_unknown and _of_types(spec, row) and not _folder(row)):
         return True
-    if _told_unknown(spec, stored_value(row, spec)):
+    if spec.unknown_values and _told_unknown(spec, stored_value(row, spec)):
         return True
     if (carried := carries(spec.name, row)) is not None:
         return carried is not Carries.NEVER
