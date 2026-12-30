@@ -316,10 +316,19 @@ def test_fit_to_budget_string_clip_is_incomplete() -> None:
 def test_fit_to_budget_cut_page_keeps_a_true_next() -> None:
     """A search page cut to fit continues at the first match left out, not at the tool's offset=100."""
     rows = [{"t": "x" * 100}] * 100
-    out = routes.fit_to_budget({"matches": rows, "total": 500,
+    out = routes.fit_to_budget({"mode": "text", "matches": rows, "total": 500,
                                 "next": "Showing matches 1-100 of 500. Continue with offset=100 (same arguments) "
                                         "for the rest."}, max_chars=4000)
     assert f"offset={len(out['matches'])} " in out["next"]
+
+
+def test_fit_to_budget_cut_semantic_matches_names_no_offset() -> None:
+    """search_semantic takes no offset: its cut matches get no `Continue with offset=` it cannot follow."""
+    rows = [{"file_path": f"f{i}.py", "summary": "x" * 100, "score": 0.5} for i in range(50)]
+    out = routes.fit_to_budget({"connector_id": "c", "matches": rows, "total": 50, "truncated": False,
+                                "complete": True}, max_chars=4000)
+    assert out["omitted_for_size"]["matches"] > 0 and out["complete"] is False
+    assert "offset=" not in (out.get("next") or "")
 
 
 async def test_impact_one_past_cap_has_next(monkeypatch, ready) -> None:

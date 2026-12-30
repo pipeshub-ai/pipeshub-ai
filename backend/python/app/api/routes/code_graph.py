@@ -320,7 +320,8 @@ def _fit(out: dict[str, Any], max_chars: int) -> dict[str, Any]:
                    key=lambda k: _size({k: out[k]}), reverse=True)
     if lists:
         key = lists[0]
-        paged = _PAGED.get(key)
+        # Only search_code (it names its `mode`) pages matches by offset; search_semantic takes none.
+        paged = _PAGED.get(key) if key != "matches" or "mode" in out else None
         fitted = paged(out, list(out[key]), max_chars) if paged else None
         if fitted is not None and _size(fitted) <= max_chars:
             return fitted
