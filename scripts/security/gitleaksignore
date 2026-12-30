@@ -8,3 +8,5 @@
 37f669afefdb6330e024347984411ba4331050ff:backend/config/secret_key_classification_fuzz.json:generic-api-key:10829
 # The same, from #8839. The gate scans every commit a pull request brings, so one that merges this commit in is told of it again.
 7cc3b0b37aea9d9437d932314611db0ba878ee44:backend/config/secret_key_classification_fuzz.json:generic-api-key:11333
+# The connectors-simulator commit the integration tests build the Zendesk simulator from: a commit id next to the word Zendesk.
+9a5389d0c1b1e22d09f686edf056b2f0d4645988:.github/workflows/integration-tests.yml:zendesk-secret-key:528
