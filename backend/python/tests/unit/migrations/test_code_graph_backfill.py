@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.connectors.sources.local_repo.connector import LocalRepoConnector
 from app.migrations import code_graph_backfill
 from app.migrations.code_graph_backfill import (
     MIGRATION_FLAG_PREFIX,
@@ -66,7 +67,7 @@ async def test_a_repo_without_blocks_or_with_old_blocks_is_stale() -> None:
     # The Local Repository files text as FILE: read for a bumped language's newly parsed files (CG32), by each
     # instance's id (PostgreSQL then reads the connector's index, not the org's records again).
     assert file_query == {"orgId": "org", "recordType": "FILE", "connectorId": "c-local", "indexingStatus": "COMPLETED"}
-    graph.get_org_apps.assert_awaited_once_with("org", active_only=False, app_type="LOCAL REPOSITORY",
+    graph.get_org_apps.assert_awaited_once_with("org", active_only=False, app_type=LocalRepoConnector._connector_metadata["name"],
                                                 raise_on_error=True)
 
 

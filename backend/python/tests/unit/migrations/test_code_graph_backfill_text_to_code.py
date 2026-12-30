@@ -4,6 +4,7 @@ GitHub and GitLab file every repository file as CODE_FILE; the Local Repository 
 files a source file it has no parser for as FILE, in the folder's own group. The records here are built the way each
 connector builds them, so a field-name or typing drift fails here.
 """
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -14,7 +15,12 @@ from app.connectors.sources.local_folder import scan
 from app.connectors.sources.local_folder.connector import FolderConnector
 from app.connectors.sources.local_repo.connector import LocalRepoConnector
 from app.migrations import code_graph_backfill
-from app.migrations.code_graph_backfill import find_stale_repos, run_code_graph_backfill
+from app.migrations.code_graph_backfill import (
+    _decoded_asked,
+    _merged_asked,
+    find_stale_repos,
+    run_code_graph_backfill,
+)
 from app.models.entities import CodeFileRecord, FileRecord
 from app.modules.code_graph import version
 from app.modules.code_graph.version import PARSER_VERSION
@@ -45,19 +51,25 @@ def new_languages(monkeypatch) -> None:
         else config_for_language(language)))
 
 
+# The Local Repository instance as the registry writes it: ``type`` is the name the connector class was registered
+# under (connector_registry.py instance_document), not its records' connectorName ("LOCAL REPOSITORY").
+_LOCAL_APP = {"_key": "c-local", "orgId": "org", "type": LocalRepoConnector._connector_metadata["name"]}
+
+
 class _Store:
     """Records, blocks and connector instances, filtered as every store filters them; records paged by key."""
 
-    def __init__(self, records: list[dict], blocks: list[dict]) -> None:
+    def __init__(self, records: list[dict], blocks: list[dict], apps: list[dict] | None = None) -> None:
         self.records, self.blocks, self.queries = records, blocks, []
+        self.apps = [_LOCAL_APP] if apps is None else apps
         self.fail_on: dict | None = None
         self.block_counts: list[dict] = []
         self.record_reads: list[dict] = []
 
     async def get_org_apps(self, org_id, *, active_only, app_type, raise_on_error) -> list[dict]:
         assert raise_on_error and not active_only
-        return [{"_key": c} for c in sorted({r["connectorId"] for r in self.records
-                                              if r["orgId"] == org_id and r["connectorName"] == app_type})]
+        # Every store compares the app doc's `type` exactly (Arango `app.type ==`, Neo4j `app.type =`, PG `doc->>'type' =`).
+        return [a for a in self.apps if a["orgId"] == org_id and a["type"] == app_type]
 
     async def get_documents_paginated(self, *, collection, limit, sort_field, after_key, raise_on_error, filters,
                                       return_fields) -> list[dict]:
@@ -151,7 +163,7 @@ async def test_github_and_gitlab_select_a_repo_whose_new_language_files_were_rea
     assert {r["recordType"] for r in records[:6]} == {"CODE_FILE"}
     blocks = [*_blocks("texty", "python"), *_blocks("converted", "python"), *_parsed(records[3], "sql"),
               *_blocks("plain", "python"), *_blocks("attached", "python")]
-    store = _Store(records, blocks)
+    store = _Store(records, blocks, apps=[])
     assert await _stale(store) == ["texty"]
     assert [q for q in store.queries if q["recordType"] == "FILE"] == [], "no Local Repository instance to read"
 
@@ -341,7 +353,7 @@ async def test_a_repo_asked_at_a_languages_version_is_not_asked_again_for_it(new
     config.set_config = AsyncMock(side_effect=set_config)
     bridge_cas(config)
     assert await run_code_graph_backfill(config, store, kafka, MagicMock(), pause_seconds=0) == 2
-    assert saved[code_graph_backfill.ASKED_KEY] == {f"sql.{_NEW}": ["folder:c-local", "repo"]}
+    assert _asked(saved) == {f"sql.{_NEW}": {"folder:c-local", "repo"}}
 
     # The re-index converted repo's file; big.sql stayed text. Another language's release: neither is asked for sql.
     store.blocks += _parsed(records[3], "sql")
@@ -353,23 +365,24 @@ async def test_a_repo_asked_at_a_languages_version_is_not_asked_again_for_it(new
     # sql's own version moves: its text file is looked at again (and repo's sql blocks are now old).
     monkeypatch.setitem(version.LANGUAGE_PARSER_VERSIONS, "sql", "2099.02.02")
     assert await run_code_graph_backfill(config, store, kafka, MagicMock(), pause_seconds=0) == 2
-    assert saved[code_graph_backfill.ASKED_KEY] == {"sql.2099.02.02": ["folder:c-local", "repo"]}, (
-        "the outgrown version is dropped")
+    assert _asked(saved) == {"sql.2099.02.02": {"folder:c-local", "repo"}}, "the outgrown version is dropped"
 
 
-async def test_an_unreadable_asked_list_skips_the_run(new_languages) -> None:
+async def test_an_unreadable_asked_list_skips_the_org(new_languages) -> None:
     store = _Store(_walked(LocalRepoConnector, ["main.py", "schema.sql"]), _blocks("folder:c-local", "python"))
     store.get_all_orgs = AsyncMock(return_value=[{"_key": "org"}])
     kafka, config = _run_doubles()
 
     async def get_config(key, **_) -> object:
-        if key == code_graph_backfill.ASKED_KEY:
+        if key.startswith(code_graph_backfill.ASKED_PREFIX):
             raise ConnectionError("etcd down")
         return {}
 
     config.get_config = AsyncMock(side_effect=get_config)
+    config.update_config = AsyncMock()
     assert await run_code_graph_backfill(config, store, kafka, MagicMock(), pause_seconds=0) == 0
     kafka.publish_event.assert_not_awaited()
+    config.update_config.assert_not_awaited(), "no flag set, and no list saved over the unread one"
 
 
 async def test_a_group_of_text_files_only_is_no_unbuilt_repo(new_languages) -> None:
@@ -379,3 +392,144 @@ async def test_a_group_of_text_files_only_is_no_unbuilt_repo(new_languages) -> N
     store = _Store(records, _blocks("folder:c-local:app-code-repository", "python"))
     assert await _stale(store, asked={f"sql.{_NEW}": {"folder:c-local"}}) == []
     assert await _stale(store, asked={f"sql.{_NEW}": {"other"}}) == ["folder:c-local"]
+
+
+def _asked(saved: dict, org: str = "org") -> dict[str, set[str]]:
+    return _decoded_asked(saved.get(f"{code_graph_backfill.ASKED_PREFIX}{org}"))
+
+
+def _config(saved: dict, fail_prefix: str | None = None) -> MagicMock:
+    config = MagicMock()
+
+    async def get_config(key, **_) -> object:
+        return saved.get(key)
+
+    async def set_config(key, value, **_) -> bool:
+        if fail_prefix and key.startswith(fail_prefix):
+            raise RuntimeError("etcdserver: request is too large")
+        saved[key] = value
+        return True
+
+    config.get_config = AsyncMock(side_effect=get_config)
+    config.set_config = AsyncMock(side_effect=set_config)
+    bridge_cas(config)
+    return config
+
+
+def _kafka() -> MagicMock:
+    kafka = MagicMock()
+    kafka.publish_event = AsyncMock()
+    return kafka
+
+
+async def test_R1_the_file_pass_finds_the_local_repository_instance_as_the_registry_stores_it(new_languages) -> None:
+    """Review G1: the FILE pass asked for app type "LOCAL REPOSITORY", which no app document has."""
+    records = _walked(LocalRepoConnector, ["main.py", "db/schema.sql"])
+    assert records[0]["connectorName"] == "LOCAL REPOSITORY" != _LOCAL_APP["type"] == "Local Repository"
+    assert await _stale(_Store(records, _blocks("folder:c-local", "python"))) == ["folder:c-local"]
+
+
+async def test_R2_a_failing_org_keeps_another_orgs_asked_list(new_languages) -> None:
+    """Review G3: org-b keeps failing, so every start runs again; org-a's never-converting repo is asked once."""
+    records = [{**r, "orgId": "org-a"} for r in (_repo_file("app/main.py", "repo", "GITHUB"),
+                                                 _repo_file("db/big.sql", "repo", "GITHUB"))]
+    store = _Store(records, [{**b, "orgId": "org-a"} for b in _blocks("repo", "python")], apps=[])
+    store.get_all_orgs = AsyncMock(return_value=[{"_key": "org-a"}, {"_key": "org-b"}])
+    store.fail_on = {"orgId": "org-b"}
+    saved: dict = {}
+    kafka, config = _kafka(), _config(saved)
+    for _start in range(3):
+        await run_code_graph_backfill(config, store, kafka, MagicMock(), pause_seconds=0)
+    assert kafka.publish_event.await_count == 1
+    assert _asked(saved, "org-a") == {f"sql.{_NEW}": {"repo"}} and _asked(saved, "org-b") == {}
+    assert f"{code_graph_backfill.MIGRATION_FLAG_PREFIX}{code_graph_backfill.backfill_version()}" not in saved
+
+
+async def test_R3_a_failed_save_of_the_asked_list_does_not_reask_at_every_start(new_languages) -> None:
+    """Review G2: a list that cannot be saved is not fatal; the flag is still set, so the repo is asked once."""
+    store = _Store([_repo_file("app/main.py", "repo", "GITHUB"), _repo_file("db/big.sql", "repo", "GITHUB")],
+                   _blocks("repo", "python"), apps=[])
+    store.get_all_orgs = AsyncMock(return_value=[{"_key": "org"}])
+    saved: dict = {}
+    kafka, config = _kafka(), _config(saved, fail_prefix=code_graph_backfill.ASKED_PREFIX)
+    for _start in range(3):
+        await run_code_graph_backfill(config, store, kafka, MagicMock(), pause_seconds=0)
+    assert kafka.publish_event.await_count == 1
+    assert saved[f"{code_graph_backfill.MIGRATION_FLAG_PREFIX}{code_graph_backfill.backfill_version()}"]["done"]
+
+
+async def test_R3_the_asked_list_of_10000_repos_x_4_languages_fits_one_key() -> None:
+    """Review G2: one org, one connector, 10,000 repos (36-char keys) each holding 4 bumped languages."""
+    groups = {f"{i:08d}-0000-4000-8000-000000000000" for i in range(10_000)}
+    tags = [f"lang{n}.2099.01.01" for n in range(4)]
+    value = _merged_asked(None, dict.fromkeys(tags, groups), dict.fromkeys(tags, groups))
+    assert len(json.dumps(value).encode()) < 1024 * 1024 < 1.5 * 1024 * 1024
+    assert _decoded_asked(value) == dict.fromkeys(tags, groups)
+    # 40,000 repos: capped under the limit, not refused by the store.
+    more = {f"{i:08d}-0000-4000-8000-000000000000" for i in range(40_000)}
+    capped = _merged_asked(value, dict.fromkeys(tags, more), dict.fromkeys(tags, more))
+    assert len(json.dumps(capped).encode()) <= code_graph_backfill._ASKED_MAX_BYTES < 1.5 * 1024 * 1024
+    assert 20_000 <= len(capped["groups"]) < 40_000
+
+
+async def test_R3_the_asked_list_drops_deleted_repos_and_outgrown_versions() -> None:
+    stored = _merged_asked(None, {"sql.1": {"kept", "deleted"}, "bash.1": {"kept"}},
+                           {"sql.1": {"kept", "deleted"}, "bash.1": {"kept"}})
+    assert _merged_asked(stored, {}, {"sql.1": {"kept"}, "bash.2": {"kept"}}) == {"tags": ["bash.2", "sql.1"],
+                                                                                   "groups": {"kept": 2}}
+    assert _merged_asked(stored, {}, {"sql.1": {"kept", "deleted"}, "bash.1": {"kept"}}) is code_graph_backfill.NO_CHANGE
+    assert _merged_asked(None, {}, {"sql.1": {"kept"}}) is code_graph_backfill.NO_CHANGE, "nothing to store: no write"
+
+
+async def test_R3_a_deleted_connectors_groups_leave_the_asked_list(new_languages) -> None:
+    store = _Store([*_walked(LocalRepoConnector, ["main.py", "big.sql"]), _repo_file("app/main.py", "repo", "GITHUB"),
+                    _repo_file("db/a.sql", "repo", "GITHUB")],
+                   [*_blocks("folder:c-local", "python"), *_blocks("repo", "python")])
+    store.get_all_orgs = AsyncMock(return_value=[{"_key": "org"}])
+    saved: dict = {}
+    config = _config(saved)
+    assert await run_code_graph_backfill(config, store, _kafka(), MagicMock(), pause_seconds=0) == 2
+    assert _asked(saved) == {f"sql.{_NEW}": {"folder:c-local", "repo"}}
+    store.records, store.apps = [r for r in store.records if r["connectorId"] != "c-local"], []
+    saved.pop(f"{code_graph_backfill.MIGRATION_FLAG_PREFIX}{code_graph_backfill.backfill_version()}")
+    assert await run_code_graph_backfill(config, store, _kafka(), MagicMock(), pause_seconds=0) == 0
+    assert _asked(saved) == {f"sql.{_NEW}": {"repo"}}
+
+
+async def test_R4_a_done_flag_reads_and_asks_nothing(new_languages) -> None:
+    """Kills Q15 (the done-flag early return removed): the repo is version-stale, not unbuilt."""
+    store = _Store([_repo_file("app/main.py", "repo", "GITHUB")],
+                   [{"orgId": "org", "recordGroupId": "repo", "language": "python", "parserVersion": "2000.1.1"}])
+    store.get_all_orgs = AsyncMock(return_value=[{"_key": "org"}])
+    saved = {f"{code_graph_backfill.MIGRATION_FLAG_PREFIX}{code_graph_backfill.backfill_version()}": {"done": True},
+             f"{code_graph_backfill.MIGRATION_FLAG_PREFIX}{PARSER_VERSION}": {"done": True}}
+    kafka = _kafka()
+    assert await run_code_graph_backfill(_config(saved), store, kafka, MagicMock(), pause_seconds=0) == 0
+    kafka.publish_event.assert_not_awaited()
+    assert store.queries == []
+
+
+async def test_R5_a_later_run_keeps_the_groups_an_earlier_run_asked(new_languages, monkeypatch) -> None:
+    """Kills Q05 (the merge drops the stored list)."""
+    store = _Store([_repo_file("app/main.py", "a", "GITHUB"), _repo_file("db/big.sql", "a", "GITHUB")],
+                   _blocks("a", "python"), apps=[])
+    store.get_all_orgs = AsyncMock(return_value=[{"_key": "org"}])
+    saved: dict = {}
+    kafka, config = _kafka(), _config(saved)
+    assert await run_code_graph_backfill(config, store, kafka, MagicMock(), pause_seconds=0) == 1
+    store.records += [_repo_file("app/main.py", "b", "GITHUB"), _repo_file("db/x.sql", "b", "GITHUB")]
+    store.blocks += _blocks("b", "python")
+    monkeypatch.setitem(version.LANGUAGE_PARSER_VERSIONS, "lua", _NEW)
+    assert await run_code_graph_backfill(config, store, kafka, MagicMock(), pause_seconds=0) == 1
+    assert _asked(saved)[f"sql.{_NEW}"] == {"a", "b"}
+
+
+async def test_R6_asked_for_one_language_still_selected_for_another(new_languages) -> None:
+    """Kills Q12 (continue -> break) and, with the save, Q04 (only the first language tagged)."""
+    store = _Store([_repo_file("app/main.py", "g", "GITHUB"), _repo_file("db/x.sql", "g", "GITHUB"),
+                    _repo_file("run.sh", "g", "GITHUB")], _blocks("g", "python"), apps=[])
+    assert await _stale(store, asked={f"bash.{_NEW}": {"g"}}) == ["g"], "its .sql is still text"
+    store.get_all_orgs = AsyncMock(return_value=[{"_key": "org"}])
+    saved: dict = {}
+    await run_code_graph_backfill(_config(saved), store, _kafka(), MagicMock(), pause_seconds=0)
+    assert _asked(saved) == {f"bash.{_NEW}": {"g"}, f"sql.{_NEW}": {"g"}}
