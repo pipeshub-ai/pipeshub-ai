@@ -233,7 +233,10 @@
         "content_state",
         "channel_type",
         "shared_channel",
-        "in_thread"
+        "in_thread",
+        "has_attachment",
+        "has_link",
+        "edited"
       ]
     },
     "Alias": {
