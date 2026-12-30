@@ -1257,6 +1257,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         # Once per run, not per user's pass: indexing may not have reached the earlier passes' rows yet.
         self._row_properties, self._row_properties_bytes = {}, 0
         try:
+            # Workspace mode lets whoever signed the connector in read as the Notion account they signed in with. Here that
+            # account's grants are one person's own pages, so the link goes before any pass writes one.
+            await self.data_entities_processor.unlink_authenticator(self.connector_id)
             datasource = await self._get_fresh_datasource()
             await self._assert_required_capabilities(datasource)
             await self._ensure_workspace_from_bot(refresh=True)
