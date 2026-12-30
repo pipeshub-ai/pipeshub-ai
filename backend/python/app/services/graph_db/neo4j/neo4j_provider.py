@@ -133,6 +133,9 @@ from app.config.constants.neo4j import (
 )
 from app.config.constants.service import DefaultEndpoints, config_node_constants
 from app.config.constants.service_accounts import cypher_not_a_service_account
+from app.connectors.core.base.data_processor.commenters import (
+    COMMENTERS_BACKFILLED_FIELD,
+)
 from app.core.org_context import (
     MissingOrgContext,
     current_org_id,
@@ -322,7 +325,10 @@ from app.services.graph_db.common.utils import (
     PATH_MAX_CANDIDATES,
     PERSON_ENTITY_TYPE,
     RECORD_UPDATE_DROPPED_FIELDS,
+    ROLE_CARRIERS_ADDED_EDGE_TYPES,
     ROLE_CARRIERS_CLAIM_TTL_MS,
+    ROLE_CARRIERS_PROBE_CLIENT_TIMEOUT_SECONDS,
+    ROLE_CARRIERS_PROBE_TIMEOUT_SECONDS,
     STATS_REASONED_STATUSES,
     TRASH_LIST_OTHER_ROOT_NAMES,
     TRASH_STATE_FIELDS,
@@ -358,6 +364,7 @@ from app.services.graph_db.common.utils import (
     select_canonical_chain_names,
     soft_delete_request_result,
     soft_delete_result,
+    superseded_role_carriers_version,
     trash_purge_row,
     uploaded_document_id,
     within_param,
@@ -31382,6 +31389,17 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         version = role_carriers_version()
         return {r["id"]: frozenset(r["carriers"]) if r["version"] == version else None for r in rows or []}
 
+    async def get_commenter_backfill_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
+        """See :meth:`IGraphDBProvider.get_commenter_backfill_stamps`."""
+        if not app_ids:
+            return {}
+        rows = await self.client.execute_query(
+            f"MATCH (a:App) WHERE a.id IN $app_ids AND {self._APP_OF_ORG} "
+            f"RETURN a.id AS id, a.{COMMENTERS_BACKFILLED_FIELD} AS stamp",
+            parameters={"app_ids": list(app_ids), "org_id": org_id},
+        )
+        return {r["id"]: r["stamp"] for r in rows or []}
+
     async def get_connector_declarations(self, org_id: str, app_ids: list[str]) -> dict[str, str | None]:
         """See :meth:`IGraphDBProvider.get_connector_declarations`."""
         if not app_ids:
@@ -31447,7 +31465,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                   OR coalesce(a.roleCarriersClaimUntil, 0) <= now) AS free
             FOREACH (_ IN CASE WHEN free AND NOT done THEN [1] ELSE [] END |
                 SET a.roleCarriersClaim = $owner, a.roleCarriersClaimUntil = now + $ttl)
-            RETURN done, free, CASE WHEN a.roleCarriersScan = $version THEN a.roleCarriersAfter END AS after
+            RETURN done, free, CASE WHEN a.roleCarriersScan = $version THEN a.roleCarriersAfter END AS after,
+                   a.roleCarriersVersion AS stored
             """,
             parameters={"app_id": app_id, "org_id": org_id, "owner": self._role_carrier_owner,
                         "version": version, "ttl": ROLE_CARRIERS_CLAIM_TTL_MS},
@@ -31458,6 +31477,10 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             return True
         if not claimed[0]["free"]:
             return None
+        if claimed[0].get("stored") == superseded_role_carriers_version() and claimed[0]["after"] is None:
+            carried = await self._carry_role_carriers_forward(org_id, app_id, version)
+            if carried is not None:
+                return carried
         rows = await self._execute_hinted(
             self._role_carrier_page(_ROLE_CARRIER_PAGE_HINT),
             self._role_carrier_page(""),
@@ -31497,6 +31520,47 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         if not written or not written[0]["mine"]:
             return None
         return done and bool(written[0]["forward"])
+
+    async def _carry_role_carriers_forward(self, org_id: str, app_id: str, version: str) -> bool | None:
+        """A connector exact under the set before ``ROLE_CARRIERS_ADDED_EDGE_TYPES``, made exact for ``version`` by one
+        bounded probe of the added types' edges on its records. True when carried; None when the probe did not finish
+        in time (the caller then pages it) or the claim was lost or the stored set changed meanwhile."""
+        try:
+            # The driver has no client-side read timeout; ``timeout`` is the server's.
+            probed = await asyncio.wait_for(self.client.execute_query(
+                """
+                MATCH (r:Record) WHERE r.connectorId = $app_id AND r.orgId = $org_id
+                MATCH (r)-[e:ENTITYRELATIONS]-(:User|Person) WHERE e.edgeType IN $added
+                RETURN collect(DISTINCT r.recordType + ':' + e.edgeType) AS carriers
+                """,
+                parameters={"app_id": app_id, "org_id": org_id, "added": list(ROLE_CARRIERS_ADDED_EDGE_TYPES)},
+                timeout=ROLE_CARRIERS_PROBE_TIMEOUT_SECONDS,
+            ), ROLE_CARRIERS_PROBE_CLIENT_TIMEOUT_SECONDS)
+        except Exception as exc:  # too large for one statement, or the store failed: the full backfill is always safe
+            # DEBUG: the caller pages the connector instead, so nothing is lost.
+            error_class.log_failure(self.logger, "graph.provider.failed", exc, level=logging.DEBUG,
+                                    include_error_text=False, op="_carry_role_carriers_forward", app_id=app_id)
+            return None
+        written = await self.client.execute_query(
+            f"""
+            MATCH (a:App {{id: $app_id}}) WHERE {self._APP_OF_ORG}
+            SET a._LOCK_ = true
+            REMOVE a._LOCK_
+            WITH a, timestamp() AS now
+            WITH a, (a.roleCarriersClaim = $owner AND coalesce(a.roleCarriersClaimUntil, 0) > now
+                     AND a.roleCarriersVersion = $superseded AND a.roleCarriersAfter IS NULL) AS mine
+            FOREACH (_ IN CASE WHEN mine THEN [1] ELSE [] END |
+                SET a += $props, a.roleCarriersVersion = $version, a.roleCarriersScan = $version,
+                    a.roleCarriersAfter = null, a.roleCarriersClaim = null, a.roleCarriersClaimUntil = null)
+            RETURN mine
+            """,
+            parameters={
+                "app_id": app_id, "org_id": org_id, "owner": self._role_carrier_owner, "version": version,
+                "superseded": superseded_role_carriers_version(),
+                "props": {f"{_ROLE_CARRIER_PREFIX}{c}": True for c in (probed or [{}])[0].get("carriers") or []},
+            },
+        )
+        return True if written and written[0]["mine"] else None
 
     @staticmethod
     def _record_query_linked(match: str, item: str, decides: str | None) -> str:
@@ -31579,7 +31643,12 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                   links: {links},
                   extractionStatus: rec.extractionStatus, indexingStatus: rec.indexingStatus,
                   hasIndexedCopy: rec.hasIndexedCopy,
-                  virtualRecordId: rec.virtualRecordId, contentRev: rec.contentRev, mimeType: rec.mimeType"""
+                  virtualRecordId: rec.virtualRecordId, contentRev: rec.contentRev, mimeType: rec.mimeType,
+                  commenterCount: rec.commenterCount,
+                  commenterEdges: COUNT {{
+                    MATCH (rec)-[ce:ENTITYRELATIONS]->(cp:User|Person)
+                    WHERE ce.edgeType = '{EntityRelations.COMMENTED_BY.value}' AND cp.orgId = $org_id
+                  }}"""
 
     def _record_query_entity_condition(self, entity_type: str, param: str) -> str | None:
         """Record ``rec`` is connected to the entity ``$<param>`` as

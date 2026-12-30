@@ -25,8 +25,9 @@ _TAG = re.compile(r"/\*\s*pipeshub:([\w.]+)\s*\*/")
 _ANSWERS: dict[str, dict[str, Any]] = {
     "graph.record_query_groups": {"id": "group"}, "graph.record_query_seed_groups": {"gid": "group", "id": "record"}, "graph.record_query_walk": {"id": "child", "parent": "root", "connector": "app"},
     "graph.record_query_by_ids": {"id": "record", "sort_ts": 1.0, "more": False}, "graph.record_query_in_org": {"id": "record", "sort_ts": 1.0, "more": False},
-    "graph.new_role_carriers": {"id": "app", "pairs": ["TICKET:ASSIGNED_TO"]}, "graph.claim_role_carriers": {"done": False, "free": True, "after": None},
+    "graph.new_role_carriers": {"id": "app", "pairs": ["TICKET:ASSIGNED_TO"]}, "graph.claim_role_carriers": {"done": False, "free": True, "after": None, "stored": None},
     "graph.page_role_carriers": {"pair": "TICKET:ASSIGNED_TO"}, "graph.advance_role_carriers": {"mine": True, "forward": True}, "kg.record_query_copied": {"sk": 1},
+    "graph.probe_role_carriers": {"pair": "TICKET:COMMENTED_BY"}, "graph.carry_role_carriers": {"mine": True}, "graph.get_commenter_backfill_stamps": {"id": "app", "doc": {}},
 }
 _NO_ROWS = ("graph.get_record_query_rows", "graph.get_role_carriers", "graph.add_role_carriers")
 
@@ -77,6 +78,8 @@ async def _send() -> dict[str, str]:
             with patch.object(pg, "records_after", AsyncMock(return_value=["record"])):      # another module's read
                 await store.backfill_role_carriers(ORG, "app", limit=1)
             await pg._note_role_carriers(unit, ORG, [{"rid": "record", "edge": "ASSIGNED_TO"}])
+            await store._carry_role_carriers_forward(ORG, "app", "version")
+            await store.get_commenter_backfill_stamps(ORG, ["app"])
     return sent
 
 

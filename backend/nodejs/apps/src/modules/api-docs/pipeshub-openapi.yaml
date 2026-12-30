@@ -14625,14 +14625,14 @@ components:
         roles:
           type: array
           minItems: 1
-          maxItems: 12
+          maxItems: 13
           description: |
             The roles the people may hold on a record, with no repeats. The server trims and
             lower-cases each role before checking it.
           items:
             title: PeopleFilterClauseRole
             type: string
-            enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved]
+            enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved, commenter]
         ids:
           type: array
           minItems: 1
@@ -14786,11 +14786,11 @@ components:
             properties:
               roles:
                 type: array
-                maxItems: 12
+                maxItems: 13
                 items:
                   title: AppliedFiltersRole
                   type: string
-                  enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved]
+                  enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved, commenter]
               ids:
                 type: array
                 maxItems: 20
@@ -21301,6 +21301,16 @@ components:
                       `defaultReasoningEffort`. Omitted when nothing valid is
                       stored; `none` is a legacy value that runs as `low`.
                     example: low
+                  customReasoningEffort:
+                    title: ModelCustomReasoningEffort
+                    type: string
+                    maxLength: 32
+                    description: >-
+                      The effort the admin typed for this model, sent to the
+                      provider as written. It applies like
+                      `defaultReasoningEffort` and is returned in its place;
+                      never both.
+                    example: xhigh
         usesOrgDefault:
           type: boolean
           description: |
@@ -25711,7 +25721,7 @@ components:
       additionalProperties: false
       description: |
         Success response from getAIModelsProviders. Returns the stored models
-        bucket map. Each entry's `configuration` includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, `servedOnGpu`, and the saved `identityForwarding*` settings (when stored). The service API key is never returned; a credential-bearing header template value reads as `****************`.
+        bucket map. Each entry's `configuration` includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `customReasoningEffort`, `rateLimit`, `servedOnGpu`, and the saved `identityForwarding*` settings (when stored). The service API key is never returned; a credential-bearing header template value reads as `****************`.
       required:
         - status
         - models
@@ -25757,7 +25767,7 @@ components:
       description: |
         Success response from getModelsByType. Returns stored provider entries
         for a single model type bucket (not the flattened available-models shape).
-        Each entry's `configuration` includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, `servedOnGpu`, and the saved `identityForwarding*` settings (when stored). The service API key is never returned; a credential-bearing header template value reads as `****************`.
+        Each entry's `configuration` includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `customReasoningEffort`, `rateLimit`, `servedOnGpu`, and the saved `identityForwarding*` settings (when stored). The service API key is never returned; a credential-bearing header template value reads as `****************`.
       required:
         - status
         - models
@@ -27086,7 +27096,7 @@ components:
         Provider-specific configuration stored on each AI model entry.
 
         **Read shape:** user-facing GET responses return only `model`,
-        `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, `servedOnGpu`, `authMethod`, and the
+        `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `customReasoningEffort`, `rateLimit`, `servedOnGpu`, `authMethod`, and the
         `identityForwarding*` settings (when stored). Values are copied as-is,
         except that the value of a credential-bearing header template (such as
         `Authorization`) is replaced by `****************`; send the placeholder
@@ -27224,7 +27234,22 @@ components:
             Reasoning effort for this model when a chat or agent request doesn't
             choose one. Applies only when `isReasoning` is true. Empty or absent
             means the platform default (`high`). `none` is accepted for
-            compatibility and treated as `low`.
+            compatibility and treated as `low`. On an update, sending this field,
+            also empty, removes a stored `customReasoningEffort`.
+        customReasoningEffort:
+          type: string
+          nullable: true
+          maxLength: 32
+          pattern: '^([A-Za-z0-9][A-Za-z0-9._-]*)?$'
+          description: |
+            Reasoning effort sent to the provider exactly as written, for a value
+            `defaultReasoningEffort` does not have, such as `xhigh`. Used like it:
+            only when a chat or agent request doesn't choose one and `isReasoning`
+            is true. Not together with a non-empty `defaultReasoningEffort`; on an
+            update a non-empty value replaces the stored one. `none` is refused.
+            Saving asks the provider, and is refused when the provider does not
+            take the value. Empty or absent means none is set.
+          example: xhigh
         rateLimit:
           type: object
           nullable: true
@@ -32627,7 +32652,7 @@ components:
         unused): any the stored configuration lacks is filled in on read.
 
         Each entry's `configuration` is cut down to the public allowlist
-        (`model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`,
+        (`model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `customReasoningEffort`, `rateLimit`,
         `servedOnGpu`, and the saved `identityForwarding*` settings), so provider credentials
         such as API keys, and the identity forwarding service API key, are never
         returned here. A credential-bearing header template value reads as
@@ -33579,7 +33604,7 @@ components:
             type: string
             minLength: 1
             maxLength: 32
-            enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved]
+            enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved, commenter]
           description: Roles to keep; every role when omitted.
         recordTypes:
           type: array
@@ -97037,7 +97062,7 @@ paths:
       summary: Get models by type
       description: |
         Get all configured models of a specific type (admin-only). Each entry's `configuration`
-        includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, `servedOnGpu`, and the
+        includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `customReasoningEffort`, `rateLimit`, `servedOnGpu`, and the
         saved `identityForwarding*` settings (when stored). Unless `reveal=true` is passed, the
         service API key is omitted and a credential-bearing header template value reads as
         `****************`. `message` is `Found {n} {modelType} models`, or
@@ -97120,6 +97145,8 @@ paths:
           `configuration.defaultReasoningEffort` (or, when that is unset, a
           top-level `defaultReasoningEffort`) holds a valid effort. It is left out
           when no default is stored.
+        - `customReasoningEffort` is included in its place when the admin typed an
+          effort of their own for the entry.
         - `locality: local` is included on every model of an entry the admin
           declared local (a model server on this deployment's private network).
           It is left out otherwise.
@@ -97270,6 +97297,16 @@ paths:
                             that runs as `low` (on a `locality: local` model it
                             runs as off).
                           example: low
+                        customReasoningEffort:
+                          type: string
+                          maxLength: 32
+                          description: >-
+                            The effort the admin typed for this model
+                            (`configuration.customReasoningEffort`), sent to the
+                            provider as written. It applies like
+                            `defaultReasoningEffort` and is returned in its
+                            place; never both.
+                          example: xhigh
                         locality:
                           type: string
                           enum: [local]
@@ -97745,7 +97782,7 @@ paths:
                         description: |
                           Non-secret settings that differ for this model, applied over the shared `configuration`.
                           Only the model's public settings apply (those reads return as stored, such as
-                          `defaultReasoningEffort` and `rateLimit`); credentials, the endpoint, `model` and `modelFriendlyName`
+                          `defaultReasoningEffort`, `customReasoningEffort` and `rateLimit`); credentials, the endpoint, `model` and `modelFriendlyName`
                           stay shared, and any other key is ignored. `contextLength` goes in the field of its own.
       responses:
         '200':
@@ -101419,7 +101456,7 @@ paths:
         as stored and without an envelope: `{}` when nothing has been
         configured, otherwise the model-type buckets plus `modelRoles`. Each
         entry's `configuration` includes `model`, `modelFriendlyName`,
-        `dimensions`, `defaultReasoningEffort`, `rateLimit`, `servedOnGpu`, and the saved
+        `dimensions`, `defaultReasoningEffort`, `customReasoningEffort`, `rateLimit`, `servedOnGpu`, and the saved
         `identityForwarding*` settings (when stored). Provider credentials (API
         keys and the like) and the service API key are never returned; a
         credential-bearing header template value reads as `****************`.
@@ -101583,7 +101620,7 @@ paths:
         Retrieve all configured AI model provider entries grouped by model type
         (admin-only). Returns the stored KV shape under `models`, not the flattened
         list from getAvailableModelsByType. Each entry's `configuration` includes
-        `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, `servedOnGpu`, and the
+        `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `customReasoningEffort`, `rateLimit`, `servedOnGpu`, and the
         saved `identityForwarding*` settings (when stored). The service API key is
         never returned; a credential-bearing header template value reads as
         `****************`.
@@ -114319,7 +114356,7 @@ paths:
       description: |
         The records the connectors link to a person by role (assignee, reporter,
         creator, author, owner, editor, reviewer, recipient, lead, mentioned,
-        involved) that the caller can read, newest first. `person` is a full name, an
+        involved, commenter) that the caller can read, newest first. `person` is a full name, an
         email, or `me`; several people with one name are listed to pick from by email.
         Served in every deployment.
       operationId: listRecordsByPerson

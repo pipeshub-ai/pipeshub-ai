@@ -11643,6 +11643,10 @@ class IGraphDBProvider(ABC):
           direction, ``relation`` the link's ``relationshipType``;
           ``extractionStatus``, ``indexingStatus``, ``virtualRecordId``,
           ``contentRev``, ``mimeType`` as stored;
+          ``commenterCount`` as stored (None when the record has none), and
+          ``commenterEdges``, the number of the record's ``COMMENTED_BY``
+          edges to a person of the org, counted in the store (``people`` is
+          capped, so it is never counted from there);
           ``entities``: ``[{type, id}]``, the entities of ``pushdown`` of a
           ``CLASSIFIED_ENTITY_TYPES`` type the record links to, since the
           scan also passes records not classified yet.
@@ -11666,6 +11670,18 @@ class IGraphDBProvider(ABC):
         removes one. Before that, and whenever the stored version is not the
         current one (a connector completed under other edge types), the value
         is None (not known); a connector with no node is left out.
+        """
+        pass
+
+    @abstractmethod
+    async def get_commenter_backfill_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
+        """The commenter backfill version each connector in ``app_ids`` stored on its node once the backfill passed
+        every record (``data_processor/commenters.py``, ``commentersBackfilled``), or None for one that has stored none.
+        A connector with no node in ``org_id`` is left out. Connector-level metadata only, filtered by ``orgId`` in the
+        store.
+
+        Raises:
+            Exception: on any query failure. The caller reads a failure as not stamped, which only adds a note.
         """
         pass
 

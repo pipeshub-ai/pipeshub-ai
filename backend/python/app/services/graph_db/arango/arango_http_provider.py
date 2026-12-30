@@ -61,6 +61,9 @@ from app.config.constants.neo4j import EDGE_COLLECTION_TO_RELATIONSHIP
 from app.config.constants.service import DefaultEndpoints, config_node_constants
 from app.config.constants.service_accounts import aql_not_a_service_account
 from app.config.custom_source_stores import CustomSourcesNotSupported, offered_on
+from app.connectors.core.base.data_processor.commenters import (
+    COMMENTERS_BACKFILLED_FIELD,
+)
 from app.connectors.sources.localKB.handlers.kh_merge import key_for, sort_order
 from app.core.db import writes_refused
 from app.core.org_context import (
@@ -359,7 +362,10 @@ from app.services.graph_db.common.utils import (
     NOBODYS_ORG,
     PERSON_ENTITY_TYPE,
     RECORD_UPDATE_DROPPED_FIELDS,
+    ROLE_CARRIERS_ADDED_EDGE_TYPES,
     ROLE_CARRIERS_CLAIM_TTL_MS,
+    ROLE_CARRIERS_PROBE_CLIENT_TIMEOUT_SECONDS,
+    ROLE_CARRIERS_PROBE_TIMEOUT_SECONDS,
     SOFT_DELETE_CHUNK,
     STATS_REASONED_STATUSES,
     TRASH_LIST_OTHER_ROOT_NAMES,
@@ -400,6 +406,7 @@ from app.services.graph_db.common.utils import (
     select_canonical_chain_names,
     soft_delete_request_result,
     soft_delete_result,
+    superseded_role_carriers_version,
     trash_purge_row,
     uploaded_document_id,
     waiting_marked,
@@ -28337,6 +28344,13 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                     LET people = {people}
                     LET organizations = {organizations}
                     LET links = {links}
+                    LET commenterEdges = LENGTH(
+                        FOR cp, ce IN 1..1 OUTBOUND r {relations}
+                            FILTER ce.edgeType == "{EntityRelations.COMMENTED_BY.value}"
+                                AND (IS_SAME_COLLECTION("{CollectionNames.USERS.value}", cp)
+                                     OR IS_SAME_COLLECTION("{CollectionNames.PEOPLE.value}", cp))
+                                AND cp.orgId == @org_id
+                            RETURN 1)
                     RETURN {{
                         "_key": r._key, "externalRecordId": r.externalRecordId,
                         "recordName": r.recordName, "recordType": r.recordType,
@@ -28367,6 +28381,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         "extractionStatus": r.extractionStatus, "indexingStatus": r.indexingStatus,
                         "hasIndexedCopy": r.hasIndexedCopy,
                         "virtualRecordId": r.virtualRecordId, "contentRev": r.contentRev, "mimeType": r.mimeType,
+                        "commenterCount": r.commenterCount, "commenterEdges": commenterEdges,
                         "entities": entities,{parent_ids}
                     }}"""
 
@@ -28889,6 +28904,19 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         version = role_carriers_version()
         return {r["id"]: frozenset(r["carriers"]) if r["version"] == version else None for r in rows or []}
 
+    async def get_commenter_backfill_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
+        """See :meth:`IGraphDBProvider.get_commenter_backfill_stamps`."""
+        if not app_ids:
+            return {}
+        rows = await self.http_client.execute_aql(
+            f"""
+            FOR a IN @@apps FILTER a._key IN @app_ids AND {self._APP_OF_ORG}
+                RETURN {{id: a._key, stamp: a.{COMMENTERS_BACKFILLED_FIELD}}}
+            """,
+            {"@apps": CollectionNames.APPS.value, "app_ids": list(app_ids), "org_id": org_id},
+        )
+        return {r["id"]: r["stamp"] for r in rows or []}
+
     async def get_connector_declarations(self, org_id: str, app_ids: list[str]) -> dict[str, str | None]:
         """See :meth:`IGraphDBProvider.get_connector_declarations`."""
         if not app_ids:
@@ -28935,7 +28963,31 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             AND (a.roleCarriersClaim == null OR a.roleCarriersClaim == @owner
                  OR NOT_NULL(a.roleCarriersClaimUntil, 0) <= DATE_NOW())
         UPDATE a WITH {{roleCarriersClaim: @owner, roleCarriersClaimUntil: DATE_NOW() + @ttl}} IN @@apps
-        RETURN {{after: OLD.roleCarriersScan == @version ? OLD.roleCarriersAfter : null}}
+        RETURN {{after: OLD.roleCarriersScan == @version ? OLD.roleCarriersAfter : null, stored: OLD.roleCarriersVersion}}
+    """
+    # One statement: the probe of the added types' edges on the connector's records, and the write of what it found,
+    # made only while the claim is still ours and the stored set is still the superseded one.
+    _CARRY_ROLE_CARRIERS_FORWARD = f"""
+    LET carriers = UNIQUE(
+        FOR r IN @@records
+            FILTER r.orgId == @org_id AND r.connectorId == @app_id
+            FOR v, e IN ANY r @@relations
+                FILTER e.edgeType IN @added AND (IS_SAME_COLLECTION(@users, v) OR IS_SAME_COLLECTION(@people, v))
+                RETURN CONCAT(r.recordType, ":", e.edgeType)
+    )
+    LET a = DOCUMENT(@@apps, @app_id)
+    FILTER a != null AND {_APP_OF_ORG}
+    LET mine = a.roleCarriersClaim == @owner AND NOT_NULL(a.roleCarriersClaimUntil, 0) > DATE_NOW()
+        AND a.roleCarriersVersion == @superseded AND a.roleCarriersAfter == null
+    LET written = (
+        FOR x IN (mine ? [a] : [])
+            UPDATE x WITH {{
+                roleCarriers: UNION_DISTINCT(x.roleCarriers || [], carriers), roleCarriersVersion: @version,
+                roleCarriersScan: @version, roleCarriersAfter: null, roleCarriersClaim: null, roleCarriersClaimUntil: null
+            }} IN @@apps
+            RETURN 1
+    )
+    RETURN {{mine}}
     """
     _ROLE_CARRIER_STATE = f"""
     FOR a IN @@apps FILTER a._key == @app_id AND {_APP_OF_ORG}
@@ -28959,6 +29011,10 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             )
             return None if state and not state[0]["done"] else True
         after = claimed[0]["after"]
+        if claimed[0].get("stored") == superseded_role_carriers_version() and not after:
+            carried = await self._carry_role_carriers_forward(org_id, app_id, version)
+            if carried is not None:
+                return carried
         # Two variants, like build_entity_index_source_page_aql, so the page reads the key range it needs.
         # The pairs and the cursor are written only if the claim is still ours when the write runs, and the cursor only
         # moves forward.
@@ -29012,6 +29068,28 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         if not rows[0]["mine"]:
             return None
         return bool(rows[0]["done"] and rows[0]["forward"])
+
+    async def _carry_role_carriers_forward(self, org_id: str, app_id: str, version: str) -> bool | None:
+        """See the Neo4j provider's: True when carried forward, None when the caller should page the connector."""
+        try:
+            rows = await self.http_client.execute_aql(
+                self._CARRY_ROLE_CARRIERS_FORWARD,
+                {
+                    "@records": CollectionNames.RECORDS.value, "@relations": CollectionNames.ENTITY_RELATIONS.value,
+                    "@apps": CollectionNames.APPS.value, "users": CollectionNames.USERS.value,
+                    "people": CollectionNames.PEOPLE.value, "org_id": org_id, "app_id": app_id,
+                    "owner": self._role_carrier_owner, "version": version,
+                    "superseded": superseded_role_carriers_version(), "added": list(ROLE_CARRIERS_ADDED_EDGE_TYPES),
+                },
+                max_runtime=ROLE_CARRIERS_PROBE_TIMEOUT_SECONDS,
+                client_timeout=ROLE_CARRIERS_PROBE_CLIENT_TIMEOUT_SECONDS,
+            )
+        except Exception as exc:  # too large for one statement, or the store failed: the full backfill is always safe
+            # DEBUG: the caller pages the connector instead, so nothing is lost.
+            error_class.log_failure(self.logger, "graph.provider.failed", exc, level=logging.DEBUG,
+                                    include_error_text=False, op="_carry_role_carriers_forward", app_id=app_id)
+            return None
+        return True if rows and rows[0]["mine"] else None
 
     async def get_record_query_rows(
         self,

@@ -18,11 +18,17 @@ mail would become a node. Bcc recipients are never linked.
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from email.utils import getaddresses, parseaddr
 from typing import TYPE_CHECKING, Protocol
 
 from app.config.constants.arangodb import CollectionNames, EntityOrigin, EntityRelations
+from app.connectors.core.base.data_processor.commenters import (
+    COMMENTER_COUNT_FIELD,
+    MAX_COMMENTERS_PER_RECORD,
+    writes_commenters,
+)
 from app.connectors.core.interfaces.connector.identity import (
     legacy_source_key,
     person_source_key,
@@ -37,13 +43,14 @@ from app.models.entities import (
     TicketRecord,
 )
 from app.schema.node_validator import SchemaValidationError
+from app.utils.error_class import log_failure
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection
     from logging import Logger
 
-    from app.models.entities import Record, User
+    from app.models.entities import Commenter, Record, User
 
 # Edges per record. A mail to an all-hands list would otherwise write one
 # edge per member; past this the record links the first ones only.
@@ -69,6 +76,7 @@ _NEW_EDGE_TYPES = frozenset({
     EntityRelations.AUTHORED_BY.value, EntityRelations.ADDRESSED_TO.value,
     EntityRelations.REVIEWED_BY.value, EntityRelations.OWNED_BY.value,
     EntityRelations.LAST_MODIFIED_BY.value, EntityRelations.SHARED_WITH.value,
+    EntityRelations.COMMENTED_BY.value,
 })
 
 _ARANGO_SCHEMA_VIOLATION = 1620
@@ -215,6 +223,37 @@ def _deal_links(deal: DealRecord) -> list[PersonLink]:
     return [PersonLink(EntityRelations.OWNED_BY, source_id=deal.owner_id, source_timestamp=deal.source_updated_at)]
 
 
+def commenters_read(record: Record) -> list[Commenter] | None:
+    """The distinct identifiable commenters of ``record``, in the connector's order, each with their latest comment
+    time; None when they are not written this time: the connector did not read them all, or it is not one of
+    ``COMMENTER_WRITERS``."""
+    if record.commenters is None or not writes_commenters(record.connector_name):
+        return None
+    seen: dict[tuple[str, str], Commenter] = {}
+    for person in record.commenters:
+        if not person.identifiable:
+            continue
+        first = seen.setdefault(_identity_of(person), person)
+        latest = max((t for t in (first.last_commented_at, person.last_commented_at) if t is not None), default=None)
+        if latest != first.last_commented_at:
+            seen[_identity_of(person)] = first.model_copy(update={"last_commented_at": latest})
+    return list(seen.values())
+
+
+def _identity_of(person: Commenter) -> tuple[str, str]:
+    return _PersonResolver.identity(PersonLink(EntityRelations.COMMENTED_BY, person.email, person.source_id))
+
+
+def _commenter_links(record: Record) -> list[PersonLink]:
+    commenters = commenters_read(record) or []
+    return [
+        PersonLink(EntityRelations.COMMENTED_BY, email=person.email, source_id=person.source_id,
+                   source_timestamp=person.last_commented_at, display_name=person.display_name,
+                   is_account_id=person.is_account_id)
+        for person in commenters[:MAX_COMMENTERS_PER_RECORD]
+    ]
+
+
 def _source_people_links(record: Record) -> list[PersonLink]:
     """Links from the base record's SourcePerson fields (any record type)."""
     created = record.source_created_at
@@ -231,6 +270,9 @@ def _source_people_links(record: Record) -> list[PersonLink]:
         for role, person, timestamp in named
         if person is not None and person.identifiable
     ]
+    # After the named roles and before the sharees: the cap on a record's edges drops commenters before anyone it
+    # names by role.
+    links.extend(_commenter_links(record))
     # Last, so the cap on a record's edges drops them before anyone it names by role.
     owned = {_PersonResolver.identity(link) for link in links if link.edge_type is EntityRelations.OWNED_BY}
     links.extend(
@@ -411,17 +453,22 @@ async def link_record_people(
         return 0
     # None means the connector did not read the shares this time: keep the stored ones, as for any role
     # the connector could not tell.
+    # Commenters not written this time keep theirs the same way, and so does the record's commenterCount.
+    commenters = None if EntityRelations.COMMENTED_BY.value in record.people_unknown else commenters_read(record)
     keep = list(dict.fromkeys([
         *record.people_unknown, *([EntityRelations.SHARED_WITH.value] if record.shared_with is None else []),
+        *([EntityRelations.COMMENTED_BY.value] if commenters is None else []),
     ]))
     links = [link for link in person_links(record) if link.edge_type.value not in keep]
-    if not links and not may_have_edges and not isinstance(record, LINKED_RECORD_TYPES):
+    if not links and not may_have_edges and not isinstance(record, LINKED_RECORD_TYPES) and commenters is None:
         return 0
     propagate = must_propagate or (lambda _exc: False)
     resolver = _PersonResolver(record, store, propagate)
     if links:
         await resolver.prefetch(links)
     seen: set[tuple[str, str, str]] = set()
+    # Each commenter identity that reached a COMMENTED_BY edge, its own or (two accounts of one person) another's.
+    commenter_targets: dict[tuple[str, str], tuple[str, str]] = {}
     held: set[EntityRelations] = set()
     second_in_one_person_role = 0
     edges: list[dict] = []
@@ -436,6 +483,8 @@ async def link_record_people(
             logger.debug("Record %s names more than %d people; looked up the first", record.id, MAX_PERSON_LOOKUPS)
             break
         target = await resolver.resolve(link)
+        if target is not None and link.edge_type is EntityRelations.COMMENTED_BY:
+            commenter_targets[resolver.identity(link)] = target
         if target is None or (*target, link.edge_type.value) in seen:
             continue
         if link.edge_type in SINGLE_PERSON_EDGES:
@@ -482,10 +531,46 @@ async def link_record_people(
             "Record %s: %d person edges not written: %s", record.id, len(edges) - len(established), type(exc).__name__,
         )
         # An empty replace would clear the links this failure is meant to keep.
-        if not established:
-            return 0
-        await store.replace_record_entity_relations(
-            record.id, collections, origin, established, keep_edge_types=keep,
-        )
+        if established:
+            await store.replace_record_entity_relations(
+                record.id, collections, origin, established, keep_edge_types=keep,
+            )
+        if commenters is not None:
+            await _write_commenter_count(record, store, logger, propagate, commenters, commenter_targets,
+                                         written=established)
         return len(established)
+    if commenters is not None:
+        await _write_commenter_count(record, store, logger, propagate, commenters, commenter_targets, written=edges)
     return len(edges)
+
+
+def commenter_count(
+    commenters: list[Commenter], linked: dict[tuple[str, str], tuple[str, str]], *, unlinked: int = 0,
+) -> int:
+    """``commenterCount``: the distinct people the commenters resolved to and were linked as, plus one for each
+    commenter who was not linked (past a cap, another org's member, a person that could not be written) and each the
+    connector counted but does not link (``unlinked``). Equal to the record's COMMENTED_BY edges exactly when every
+    commenter read is linked."""
+    people = {linked[identity] for identity in map(_identity_of, commenters) if identity in linked}
+    missed = sum(1 for identity in map(_identity_of, commenters) if identity not in linked)
+    return len(people) + missed + unlinked
+
+
+async def _write_commenter_count(
+    record: Record, store: PeopleStore, logger: Logger, propagate: Callable[[Exception], bool],
+    commenters: list[Commenter], targets: dict[tuple[str, str], tuple[str, str]], *, written: list[dict],
+) -> None:
+    """Store ``commenterCount`` beside the edges just written. A store that refuses the field (an older pod's
+    schema during a rolling deploy) leaves the stored count as it was: the next write repairs it."""
+    kept = {tuple(str(e["_to"]).split("/", 1)) for e in written if e["edgeType"] == EntityRelations.COMMENTED_BY.value}
+    linked = {identity: target for identity, target in targets.items() if target in kept}
+    count = commenter_count(commenters, linked, unlinked=record.commenters_unlinked)
+    try:
+        await store.batch_update_nodes(
+            [{"id": record.id, COMMENTER_COUNT_FIELD: count}], CollectionNames.RECORDS.value,
+        )
+    except Exception as exc:
+        if propagate(exc) or is_programming_error(exc) or store.is_transient_error(exc) is True or not _rejects_edge_type(exc):
+            raise
+        log_failure(logger, "record_people.commenter_count_not_written", exc, level=logging.WARNING,
+                    include_error_text=False, record_id=record.id)
