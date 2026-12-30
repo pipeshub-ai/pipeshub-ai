@@ -41,6 +41,10 @@ KNOWN_ABSENT = frozenset({
     # fallback (dart, kotlin, swift) names the callee instead.
     ("kotlin", "field", "body"),
     *((lang, "field", "function") for lang in ("dart", "groovy", "java", "kotlin", "lua", "ruby", "swift")),
+    # Symbols-only languages (CG32): no call types, so the callee field is never read; Ada's package body is found
+    # by body_fallback_child_types, and a SQL table or view has no body to tile.
+    *((lang, "field", "function") for lang in ("ada", "bash")),
+    ("ada", "field", "body"), ("sql", "field", "body"),
 })
 
 

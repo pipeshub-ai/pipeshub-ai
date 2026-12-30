@@ -595,10 +595,97 @@ _LUA = LanguageConfig(
 )
 
 
+# Symbols-only languages (T3, CG32): definitions and an outline, no call types, so no facts.
+_BASH = LanguageConfig(
+    name="bash",
+    ts_module="tree_sitter_bash",
+    ts_language_fn="language",
+    extensions=frozenset({"sh", "bash", "zsh"}),
+    function_types=frozenset({"function_definition"}),
+    docstring_style=_LINE_DOC,
+    doc_line_prefixes=("#",),
+)
+
+_SQL = LanguageConfig(
+    name="sql",
+    ts_module="tree_sitter_sql",
+    ts_language_fn="language",
+    extensions=frozenset({"sql"}),
+    # Tables and views are the schema's types; a statement wraps each definition.
+    struct_types=frozenset({"create_table", "create_view", "create_materialized_view"}),
+    function_types=frozenset({"create_function", "create_procedure"}),
+    transparent_types=frozenset({"statement"}),
+    name_fallback_child_types=("object_reference",),
+    docstring_style=_LINE_DOC,
+    doc_line_prefixes=("--",),
+)
+
+_OCAML_DEFINITIONS = {
+    "function_types": frozenset({"let_binding", "value_specification"}),
+    "module_types": frozenset({"module_binding"}),
+    "type_alias_types": frozenset({"type_binding"}),
+    # `let`, `type` and `module` lend their range to the binding they wrap, which supplies the name. Only the first
+    # of `let a = .. and b = ..` is named (the bindings share one block).
+    "decorator_wrapper_types": frozenset({"value_definition", "type_definition", "module_definition"}),
+    "import_types": frozenset({"open_module"}),
+    "name_fallback_child_types": ("value_name", "module_name", "type_constructor"),
+    # A signature's (`sig .. end`) members, in an interface file.
+    "body_fallback_child_types": ("signature",),
+}
+
+_OCAML = LanguageConfig(
+    name="ocaml",
+    ts_module="tree_sitter_ocaml",
+    ts_language_fn="language_ocaml",
+    extensions=frozenset({"ml"}),
+    **_OCAML_DEFINITIONS,
+)
+
+# An interface file has a grammar entry point of its own.
+_OCAML_INTERFACE = LanguageConfig(
+    name="ocaml_interface",
+    ts_module="tree_sitter_ocaml",
+    ts_language_fn="language_ocaml_interface",
+    extensions=frozenset({"mli"}),
+    **{**_OCAML_DEFINITIONS, "import_types": frozenset({"open_module_signature"})},
+)
+
+_PERL = LanguageConfig(
+    name="perl",
+    ts_module="tree_sitter_perl",
+    ts_language_fn="language",
+    extensions=frozenset({"pl", "pm"}),
+    function_types=frozenset({"subroutine_declaration_statement"}),
+    # `package A;` is a statement, not a block around what follows, so its subs stay top-level.
+    module_types=frozenset({"package_statement"}),
+    import_types=frozenset({"use_statement"}),
+    docstring_style=_LINE_DOC,
+    doc_line_prefixes=("#",),
+)
+
+_ADA = LanguageConfig(
+    name="ada",
+    ts_module="tree_sitter_ada",
+    ts_language_fn="language",
+    extensions=frozenset({"adb", "ads"}),
+    module_types=frozenset({"package_body"}),
+    function_types=frozenset({"subprogram_body", "subprogram_declaration"}),
+    type_alias_types=frozenset({"full_type_declaration"}),
+    # A spec's declarations are children of `package_declaration` with no body node, so they are read top-level.
+    transparent_types=frozenset({"compilation_unit", "package_declaration"}),
+    import_types=frozenset({"with_clause", "use_clause"}),
+    name_fallback_child_types=("identifier", "selected_component"),
+    body_fallback_child_types=("non_empty_declarative_part",),
+    docstring_style=_LINE_DOC,
+    doc_line_prefixes=("--",),
+)
+
+
 _ALL_CONFIGS = (
     _PYTHON, _JAVASCRIPT, _TYPESCRIPT, _TSX,
     _C, _CPP, _CSHARP, _JAVA, _KOTLIN, _SCALA, _GROOVY,
     _GO, _RUST, _RUBY, _PHP, _SWIFT, _DART, _LUA,
+    _BASH, _SQL, _OCAML, _OCAML_INTERFACE, _PERL, _ADA,
 )
 
 LANGUAGES: dict[str, LanguageConfig] = {cfg.name: cfg for cfg in _ALL_CONFIGS}

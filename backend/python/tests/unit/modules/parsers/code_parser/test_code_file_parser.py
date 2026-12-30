@@ -129,7 +129,7 @@ def test_imports_get_their_own_block():
 
 
 def test_unknown_language_returns_empty_container():
-    container = CodeFileParser().parse_to_blocks(b"SELECT 1", "q.sql", "db/q.sql", None)
+    container = CodeFileParser().parse_to_blocks(b"x = 1", "q.hcl", "infra/q.hcl", None)  # no config
     assert container.blocks == []
     assert container.block_groups == []
 

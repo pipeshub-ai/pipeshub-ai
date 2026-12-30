@@ -540,13 +540,14 @@ def test_the_extension_filter_offers_the_repository_text_types_after_the_indexab
     fields = LocalRepoConnector._connector_metadata["config"]["filters"]["sync"]["schema"]["fields"]
     options = next(f for f in fields if f["name"] == "file_extensions")["options"]
     ids = [o.id for o in options]
-    repository_text = ["vue", "svelte", "pl", "pm", "r", "ex", "exs", "erl", "hs", "clj", "cljs", "zsh", "fish", "ps1",
-                       "scss", "sass", "less", "proto", "graphql", "gql", "tf", "tfvars", "css", "sql",
+    # pl, pm, zsh and sql are offered with the indexable types since they have grammars (CG32 S2).
+    repository_text = ["vue", "svelte", "r", "ex", "exs", "erl", "hs", "clj", "cljs", "fish", "ps1",
+                       "scss", "sass", "less", "proto", "graphql", "gql", "tf", "tfvars", "css",
                        "m", "mm", "gn", "gni", "mojom", "test-mojom", "idl", "webidl", "pdl", "grdp"]
     start = ids.index("vue")
-    assert ids[start:start + 34] == repository_text
-    assert ids[start - 1] == "pptm" and ids[start + 34] == file_types.EXCLUDE_ONLY_EXTENSIONS[0]
-    assert len(ids) == len(set(ids)) == 151
+    assert ids[start:start + 30] == repository_text
+    assert ids[start - 1] == "pptm" and ids[start + 30] == file_types.EXCLUDE_ONLY_EXTENSIONS[0]
+    assert len(ids) == len(set(ids)) == 155
     assert {o.id: o.label for o in options}["tfvars"] == ".tfvars"
 
 

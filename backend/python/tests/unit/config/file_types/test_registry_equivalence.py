@@ -36,6 +36,11 @@ _GRAMMARS = ("pyi", "mts", "cts", "scala", "groovy", "gradle", "lua")
 _CYTHON = ("pyx", "pxd")
 # Source with no grammar, read as line spans (reason line-span-code): repository code with the code parser's format.
 _LINE_SPAN = ("m", "mm", "gn", "gni", "mojom", "test-mojom", "idl", "webidl", "pdl", "grdp")
+# Symbols-only grammars (CG32 S2, reason symbols-languages): read as text before.
+_SYMBOLS = ("sql", "pl", "pm", "zsh", "ml", "mli", "adb", "ads")
+# The sh type: its format was txt while Bash had no config, for its extensions and its mimes.
+_SHELL = ("sh", "bash")
+_SHELL_MIMES = ("application/x-sh", "text/x-sh", "text/x-shellscript")
 _RTF = ("application/rtf", "text/rtf", "application/x-rtf")
 _NEW_MIMES = (
     "application/vnd.ms-outlook", "message/rfc822", "application/vnd.oasis.opendocument.text", *_RTF,
@@ -53,20 +58,21 @@ _PPTM_MIME = "application/vnd.ms-powerpoint.presentation.macroEnabled.12"
 # What each list gains: the new types, the code grammars, the xlsm hint, the reconciled spreadsheets.
 _ADDED: dict[str, object] = {
     "gate_mimes": (*_NEW_MIMES, *_TEXT_MIMES, _PPTM_MIME, *_RASTER_MIMES),
-    "gate_extensions": (*_NEW, *_GRAMMARS, "markdown", *_CYTHON, *_RASTER),
+    "gate_extensions": (*_NEW, *_GRAMMARS, "markdown", *_CYTHON, *_RASTER, *_SYMBOLS),
     "_MIME_TO_FORMAT": {
         "application/vnd.ms-outlook": "msg", "message/rfc822": "eml", "application/vnd.oasis.opendocument.text": "odt",
         **dict.fromkeys(_RTF, "rtf"), "application/vnd.ms-excel.sheet.macroEnabled.12": "xlsx",
         "application/vnd.ms-word.document.macroEnabled.12": "docm",
         _TEMPLATE_MIMES[0]: "dotx", _TEMPLATE_MIMES[1]: "potx", "text/x-log": "log", "text/x-cfg": "cfg",
-        _PPTM_MIME: "pptx", **_RASTER_MIMES,
+        _PPTM_MIME: "pptx", **_RASTER_MIMES, **dict.fromkeys(_SHELL_MIMES, "code"),
     },
     "_EXT_TO_FORMAT": {
         **{k: k for k in _NEW}, "xlsm": "xlsx", "pptm": "pptx", "code_lines": "code", "markdown": "md", **dict.fromkeys(_LINE_SPAN, "txt"),
-        **dict.fromkeys(_CYTHON, "code"), **_RASTER,
+        **dict.fromkeys(_CYTHON, "code"), **_RASTER, **dict.fromkeys((*_SYMBOLS, *_SHELL), "code"),
     },
-    "SUPPORTED_CODE_FILE_EXTENSIONS": (*_LINE_SPAN, "markdown", *_CYTHON),
-    "CODE_FILE_EXTENSION_VALUES": _CYTHON,
+    # The rest of _SYMBOLS were repository text, already in the list.
+    "SUPPORTED_CODE_FILE_EXTENSIONS": (*_LINE_SPAN, "markdown", *_CYTHON, "ml", "mli", "adb", "ads"),
+    "CODE_FILE_EXTENSION_VALUES": (*_CYTHON, *_SYMBOLS),
     "FILE_MIME_TYPES": {".markdown": "text/markdown", ".bmp": "image/bmp", ".tiff": "image/tiff", ".tif": "image/tiff"},
     "docling_name_ext": {"markdown": ".md"},
     "legacy_parser_extensions": ("markdown", *_RASTER),
@@ -140,7 +146,7 @@ def _main_value_for_spelling(table: dict[str, str], mime: str) -> str | None:
 def test_the_tier_lists_are_reproduced_by_the_fall_through() -> None:
     by_ext = {e: file_types.by_extension(e).tier for e in file_types._BY_EXTENSION}  # type: ignore[union-attr]
     heavy_new = {"odt", "rtf", "xlsm", "docm", "dotx", "potx", "pptm", *_RASTER}
-    light_new = {"msg", "eml", "log", "cfg", "markdown"}
+    light_new = {"msg", "eml", "log", "cfg", "markdown", "zsh"}  # zsh: an extension of the sh type (CG32 S2)
     assert _sorted(e for e, t in by_ext.items() if t == "heavy") == sorted({*_MAIN["HEAVY_EXTENSIONS"], *heavy_new})
     assert _sorted(e for e, t in by_ext.items() if t == "light") == sorted({*_MAIN["LIGHT_EXTENSIONS"], *light_new})
     main_by_mime = {
@@ -155,7 +161,7 @@ def test_the_tier_lists_are_reproduced_by_the_fall_through() -> None:
 
 def test_the_kind_lists_are_reproduced_by_the_fall_through() -> None:
     by_ext = {e: ft.kind for e, ft in file_types._BY_EXTENSION.items() if ft.kind}
-    new = {e: by_ext[e] for e in (*_NEW, "markdown") if e != "xlsm"}
+    new = {e: by_ext[e] for e in (*_NEW, "markdown", "zsh") if e != "xlsm"}
     assert dict(sorted(by_ext.items())) == dict(sorted({**_MAIN["kind_by_extension"], **new}.items()))
     new_mimes = {m.lower() for m in (*_NEW_MIMES, *_TEXT_MIMES, _PPTM_MIME)}
     for mime, ft in file_types._KIND_BY_MIME.items():
@@ -177,6 +183,8 @@ def test_the_node_table_is_main_s_without_the_upper_case_duplicates() -> None:
         "p7m": "application/pkcs7-mime",
         "tif": "image/tiff",
         "eml": "message/rfc822",
+        # Zsh is an extension of the sh type, read with the Bash grammar (CG32 S2).
+        "zsh": "application/x-sh",
     }
     assert file_types.node_upload_table() == dict(sorted({**main, **added}.items()))
     dropped = {k for k in _MAIN["node_extension_to_mime"] if k != k.lower()}

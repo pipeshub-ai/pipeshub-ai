@@ -264,7 +264,7 @@ async def test_an_uploaded_minified_script_is_still_sent_to_the_parsing_service(
     processor.process_code_document.assert_not_called()
 
 
-@pytest.mark.parametrize("name", ["deploy.sh", "Makefile"])
+@pytest.mark.parametrize("name", ["deploy.fish", "Makefile"])
 @patch.dict(os.environ, {"USE_PARSING_SERVICE": "true"})
 async def test_a_script_no_grammar_reads_is_not_sent_to_the_parsing_service(name: str) -> None:
     """It would read the script as Markdown, and download the pictures its text mentions."""
@@ -273,7 +273,7 @@ async def test_a_script_no_grammar_reads_is_not_sent_to_the_parsing_service(name
     _as_code_file(ep, "text/plain")
     event = _repository_event(name, "text/plain", b"# ![x](https://pictures.example/a.png)\n")
     event["payload"]["connectorName"] = ""
-    ep.graph_provider.get_document.return_value.update(connectorName="", indexingNote=indexed_as_text_note("sh"))
+    ep.graph_provider.get_document.return_value.update(connectorName="", indexingNote=indexed_as_text_note("fish"))
     processor.process_code_document = MagicMock(side_effect=lambda **_: _completed())
     ep.update_record_fields = AsyncMock()
 
@@ -285,7 +285,7 @@ async def test_a_script_no_grammar_reads_is_not_sent_to_the_parsing_service(name
     assert {"indexingNote": None} in [c.args[1] for c in ep.update_record_fields.await_args_list]
 
 
-@pytest.mark.parametrize("name", ["main.py"])
+@pytest.mark.parametrize("name", ["main.py", "deploy.sh"])
 @patch.dict(os.environ, {"USE_PARSING_SERVICE": "true"})
 async def test_source_and_small_text_files_are_sent_unchanged(name: str) -> None:
     processor = _legacy_processor()

@@ -130,13 +130,11 @@ def test_resolve_maps_code_mime_and_extension_to_txt() -> None:
     registry.register("txt", ParserProvider.DEFAULT, parser)
     registry.set_default("txt", ParserProvider.DEFAULT)
 
-    assert registry.resolve("text/x-sh", "") is parser
-    assert registry.resolve("text/x-shellscript", "") is parser
     assert registry.resolve("text/css", "") is parser
     assert registry.resolve("", "css") is parser
     assert registry.resolve("", "scss") is parser
     assert registry.resolve("", "vue") is parser
-    assert registry.resolve("", "sql") is parser
+    assert registry.resolve("", "tf") is parser
 
 
 def test_resolve_maps_grammar_backed_code_to_code_parser() -> None:
@@ -153,6 +151,10 @@ def test_resolve_maps_grammar_backed_code_to_code_parser() -> None:
     assert registry.resolve("text/javascript", "") is parser
     assert registry.resolve("text/x-python-script", "") is parser
     assert registry.resolve("text/x-script.python", "") is parser
+    # Bash and SQL have grammars since CG32 S2.
+    assert registry.resolve("text/x-sh", "") is parser
+    assert registry.resolve("text/x-shellscript", "") is parser
+    assert registry.resolve("", "sql") is parser
 
 
 def test_supported_code_file_extensions_normalize() -> None:

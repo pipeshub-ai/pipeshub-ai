@@ -104,7 +104,7 @@ def test_minified_or_generator_marked_source_is_skipped_whatever_its_name(
 
 def test_directory_names_alone_do_not_skip_a_file() -> None:
     # The connector that syncs bin/ and vendor/ decided to; only names are judged here.
-    plan = plan_repository("deploy.sh", "bin/deploy.sh", "sh", b"echo hi\n")
+    plan = plan_repository("deploy.fish", "bin/deploy.fish", "fish", b"echo hi\n")
     assert plan.route is CodeFileRoute.TEXT
 
 
@@ -116,17 +116,25 @@ def test_line_delimited_json_is_reported_as_unsupported(name: str) -> None:
     assert name.rsplit(".", 1)[-1] in plan.skip_reason
 
 
-@pytest.mark.parametrize("name", ["deploy.sh", "schema.sql", "styles.css", "main.tf", "NOTES.txt"])
+@pytest.mark.parametrize("name", ["deploy.fish", "schema.graphql", "styles.css", "main.tf", "NOTES.txt"])
 def test_other_text_falls_back_to_text_parsing(name: str) -> None:
     plan = plan_repository(name, None, None, b"plain text\n")
     assert plan.route is CodeFileRoute.TEXT
     assert plan.parser is None
 
 
-def test_text_at_the_limit_is_read_and_one_byte_more_is_not() -> None:
-    assert plan_repository("dump.sql", None, None, b"x" * LIMIT).route is CodeFileRoute.TEXT
+@pytest.mark.parametrize(("name", "parser"), [("deploy.sh", "bash"), ("init.zsh", "bash"), ("schema.sql", "sql"),
+                                              ("Cart.pm", "perl"), ("list.mli", "ocaml_interface"), ("a.ads", "ada")])
+def test_a_symbols_only_language_is_read_as_code(name: str, parser: str) -> None:
+    """Text before CG32 S2 (no config): now its grammar's code."""
+    plan = plan_repository(name, None, None, b"plain text\n")
+    assert (plan.route, plan.parser) == (CodeFileRoute.CODE, parser)
 
-    plan = plan_repository("dump.sql", None, None, b"x" * (LIMIT + 1))
+
+def test_text_at_the_limit_is_read_and_one_byte_more_is_not() -> None:
+    assert plan_repository("dump.txt", None, None, b"x" * LIMIT).route is CodeFileRoute.TEXT
+
+    plan = plan_repository("dump.txt", None, None, b"x" * (LIMIT + 1))
     assert plan.route is CodeFileRoute.SKIP
     assert plan.skip_cause is SkipCause.TOO_LARGE
     assert "CODE_FILE_MAX_SIZE_MB" in plan.skip_reason
@@ -139,7 +147,7 @@ def test_source_over_the_limit_is_skipped_before_it_is_parsed() -> None:
 
 
 def test_binary_content_under_a_text_name_is_skipped() -> None:
-    plan = plan_repository("blob.sql", None, None, b"\x7fELF\x00\x01\x02" + b"\x00" * 64)
+    plan = plan_repository("blob.txt", None, None, b"\x7fELF\x00\x01\x02" + b"\x00" * 64)
     assert plan.route is CodeFileRoute.SKIP
     assert plan.skip_cause is SkipCause.BINARY
     assert plan.skip_reason == BINARY_FILE_SKIPPED
@@ -165,11 +173,11 @@ def test_an_uploaded_minified_script_is_still_parsed_as_source(name: str) -> Non
 
 
 def test_an_uploaded_text_file_has_no_size_limit() -> None:
-    assert plan_upload("deploy.sh", b"echo hi\n" * LIMIT).route is CodeFileRoute.TEXT
+    assert plan_upload("deploy.fish", b"echo hi\n" * LIMIT).route is CodeFileRoute.TEXT
 
 
 def test_an_uploaded_file_is_not_checked_for_binary_content_or_data_dumps() -> None:
-    assert plan_upload("odd.sh", b"\x00\x01\x02").route is CodeFileRoute.TEXT
+    assert plan_upload("odd.fish", b"\x00\x01\x02").route is CodeFileRoute.TEXT
     assert plan_upload("events.ndjson", b"{}\n").route is CodeFileRoute.TEXT
 
 
@@ -182,7 +190,7 @@ def test_uploaded_source_over_the_limit_is_still_refused_as_before() -> None:
 
 def test_the_reason_for_a_repository_file_names_a_step_that_exists() -> None:
     # A "File Type Not Supported" record has no Reindex action of its own.
-    result = plan_repository("dump.sql", None, None, b"x" * (LIMIT + 1))
+    result = plan_repository("dump.txt", None, None, b"x" * (LIMIT + 1))
     assert result.skip_reason.endswith("and then choose Index all on the repository.")
 
 

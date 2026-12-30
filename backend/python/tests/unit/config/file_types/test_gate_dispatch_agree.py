@@ -213,12 +213,12 @@ def test_the_off_switch_names_the_type_that_reads_the_file(case: Case, reader: s
     [
         ("css", "text/css", Route.CODE),
         ("tf", _OCTET, Route.CODE),
-        ("sql", "application/sql", Route.CODE),
         ("hs", None, Route.CODE),
         # An extension with a reader of its own is read by it, so the gate names nothing.
         ("md", "text/markdown", None),
         ("pdf", _OCTET, None),
         ("py", _TEXT, None),
+        ("sql", "application/sql", None),  # a grammar extension since CG32 S2
     ],
 )
 def test_the_gate_names_code_only_for_repository_text(ext: str, mime: str | None, expected: Route | None) -> None:

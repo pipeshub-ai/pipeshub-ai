@@ -45,6 +45,8 @@ GOLDEN: dict[str, tuple[str, str]] = {
     "py": (CODE, "code:python"), "c": (CODE, "code:c"), "php": (CODE, "code:php"),
     "hpp": (CODE, "code:cpp"), "cpp": (CODE, "code:cpp"), "mjs": (CODE, "code:javascript"),
     "cs": (CODE, "code:csharp"), "swift": (CODE, "code:swift"), "rb": (CODE, "code:ruby"),
+    # symbols-only grammars (CG32 S2): text before
+    "sql": (CODE, "code:sql"), "pl": (CODE, "code:perl"), "sh": (CODE, "code:bash"),
     # source with no grammar: still a CODE_FILE, read as line spans
     "mm": (CODE, "code:objective-cpp"), "m": (CODE, "code:objective-c"),
     "gn": (CODE, "code:gn"), "gni": (CODE, "code:gn"),
@@ -53,13 +55,13 @@ GOLDEN: dict[str, tuple[str, str]] = {
     "proto": (CODE, "code:protobuf"), "pdl": (CODE, "code:pdl"), "grdp": (CODE, "code:grdp"),
     # text the OS table guessed a type for that the indexer cannot read
     "xml": (FILE, "txt"), "css": (FILE, "txt"), "toml": (FILE, "txt"), "patch": (FILE, "txt"),
-    "diff": (FILE, "txt"), "sql": (FILE, "txt"), "grd": (FILE, "txt"), "pl": (FILE, "txt"),
+    "diff": (FILE, "txt"), "grd": (FILE, "txt"),
     "bat": (FILE, "txt"), "rst": (FILE, "txt"), "scss": (FILE, "txt"),
     # text that was already read as text
     "txt": (FILE, "txt"), "sha1": (FILE, "txt"), "xtb": (FILE, "txt"), "xht": (FILE, "html"),
     "headers": (FILE, "txt"), "icon": (FILE, "txt"), "glif": (FILE, "txt"), "data": (FILE, "txt"),
     "xhtml": (FILE, "html"), "chromium": (FILE, "txt"), "snap": (FILE, "txt"), "test": (FILE, "txt"),
-    "sh": (FILE, "code"), "golden": (FILE, "txt"), "in": (FILE, "txt"), "info": (FILE, "txt"),
+    "golden": (FILE, "txt"), "in": (FILE, "txt"), "info": (FILE, "txt"),
     "orig": (FILE, "txt"), "tmpl": (FILE, "txt"), "stderr": (FILE, "txt"), "out": (FILE, "txt"),
     "filter": (FILE, "txt"), "bzl": (FILE, "txt"), "onc": (FILE, "txt"), "pbtxt": (FILE, "txt"),
     "ini": (FILE, "txt"), "star": (FILE, "txt"), "template": (FILE, "txt"), "expected": (FILE, "txt"),

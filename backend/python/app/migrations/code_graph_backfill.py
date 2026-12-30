@@ -88,6 +88,8 @@ class StaleRepo(NamedTuple):
     current_blocks: int
     # The bumped languages whose files the group holds: a re-index of the group re-reads all of them.
     languages: tuple[str, ...] = ()
+    # Set when the group was picked for a file of this language that was read as text (its blocks are all current).
+    text_language: str = ""
 
 
 def _bumped_languages() -> list[tuple[str, str]]:
@@ -265,7 +267,8 @@ async def find_stale_repos(graph_provider: IGraphDBProvider, org_id: str, *,
                 continue
             keys = [key for ext in sorted(text_exts[language] & files.keys()) for key in files[ext]]
             if await _holds_text(graph_provider, scope, language, keys):
-                stale.append(StaleRepo(group_org, connector_id, connector_name, group, blocks, current, languages))
+                stale.append(StaleRepo(group_org, connector_id, connector_name, group, blocks, current, languages,
+                                       language))
                 break
     return stale
 
@@ -335,8 +338,12 @@ async def run_code_graph_backfill(
                 asked += 1
                 for language in repo.languages:
                     asked_now.setdefault(_asked_tag(language, own_of[language]), set()).add(repo.record_group_id)
-                logger.info("Code graph backfill: re-indexing %s (%d of %d blocks at %s)",
-                            repo.record_group_id, repo.current_blocks, repo.blocks, target)
+                if repo.text_language:
+                    logger.info("Code graph backfill: re-indexing %s (a %s file was read as text, at %s)",
+                                repo.record_group_id, repo.text_language, target)
+                else:
+                    logger.info("Code graph backfill: re-indexing %s (%d of %d blocks stale, at %s)",
+                                repo.record_group_id, repo.blocks - repo.current_blocks, repo.blocks, target)
         finally:
             # Whatever another org does, and also after a failed publish: the groups asked so far are kept.
             if own_of:

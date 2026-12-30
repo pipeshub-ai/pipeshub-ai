@@ -80,8 +80,13 @@ PARSER_VERSION = "2026.12.13"
 # same-named parameter); `x := F()` / `x := pkg.F()` give `=F()` / `=pkg.F()`, which the builder types from F's
 # declared first result, recorded in the type table as `F()`; a local bound with no usable type is `=` (never the
 # imported package of that name).
-LANGUAGE_PARSER_VERSIONS: dict[str, str] = {"java": "2026.12.24", "kotlin": "2026.12.29", "ruby": "2026.12.29",
-                                            "go": "2026.12.31"}
+# bash, sql, ocaml, ocaml_interface, perl, ada 2027.01.02: new symbols-only languages; their files were text before,
+# so the backfill's text-to-code rule asks for the repos holding them.
+_SYMBOLS_ONLY_2027_01_02 = "2027.01.02"
+LANGUAGE_PARSER_VERSIONS: dict[str, str] = {
+    "java": "2026.12.24", "kotlin": "2026.12.29", "ruby": "2026.12.29", "go": "2026.12.31",
+    **dict.fromkeys(("bash", "sql", "ocaml", "ocaml_interface", "perl", "ada"), _SYMBOLS_ONLY_2027_01_02),
+}
 
 
 def parse_version(value: str) -> tuple[int, int, int]:

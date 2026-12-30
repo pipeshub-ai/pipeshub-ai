@@ -25,7 +25,7 @@ from app.edition import extra_file_types
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
 
-REGISTRY_VERSION: Final = 9
+REGISTRY_VERSION: Final = 10
 # An extension an existing type gained after it was first indexable, with the version that did: the re-queue runs
 # again for it so a record the gate refused before is taken back, with no change to the type's own routing.
 EXTENSION_ADDED_IN: Final = {
@@ -36,6 +36,8 @@ EXTENSION_ADDED_IN: Final = {
     "p7m": 6,
     # Cython, read with the Python grammar.
     **dict.fromkeys(("pyx", "pxd"), 7),
+    # Zsh, read with the Bash grammar (CG32).
+    "zsh": 10,
 }
 TEXT_PLAIN_MIME: Final = "text/plain"
 LINE_SPAN_SERVICE_EXTENSION: Final = "code_lines"
@@ -362,11 +364,12 @@ def _code(key: str, mimes: tuple[str, ...] = (), *, extensions: tuple[str, ...] 
 
 
 def _grammar(key: str, mimes: tuple[str, ...] = (), *, repo_code: bool = True,
-             extensions: tuple[str, ...] | None = None) -> FileType:
+             extensions: tuple[str, ...] | None = None, since: int = 2, upload: bool = False,
+             plain_text: bool = False) -> FileType:
     """A grammar the code parser has; the gate takes it by extension only."""
     return _offer(
         key=key, format="code", extensions=extensions or (key,), mimes=mimes, grammar=True, repo_code=repo_code,
-        route=Route.CODE, since=2,
+        route=Route.CODE, since=since, upload=upload, plain_text=plain_text,
     )
 
 
@@ -552,8 +555,8 @@ FILE_TYPES: tuple[FileType, ...] = (
     _code("swift", ("text/x-swift",)),
     _code("kt", ("text/x-kotlin",), extensions=("kt", "kts")),
     _code("dart", ("application/dart",)),
-    _code("sh", ("application/x-sh", "text/x-sh", "text/x-shellscript"), extensions=("sh", "bash"),
-          fmt="txt"),
+    # Read with the Bash grammar (CG32 S2); its parsing-service format was txt while no config existed.
+    _code("sh", ("application/x-sh", "text/x-sh", "text/x-shellscript"), extensions=("sh", "bash", "zsh")),
     _grammar("pyi", extensions=("pyi", "pyx", "pxd")),
     _grammar("mts", repo_code=False),
     _grammar("cts", repo_code=False),
@@ -561,6 +564,12 @@ FILE_TYPES: tuple[FileType, ...] = (
     _grammar("groovy", ("text/x-groovy",)),
     _grammar("gradle"),
     _grammar("lua", ("text/x-lua",)),
+    # Symbols-only grammars (CG32): read as text before, by the code parser now. sql and pl keep the text/plain a
+    # connector stored for them, so a stored record's mime does not change (text/plain reads as code by extension).
+    _grammar("sql", ("application/sql",), since=10, upload=True, plain_text=True),
+    _grammar("pl", extensions=("pl", "pm"), since=10, plain_text=True),
+    _grammar("ml", extensions=("ml", "mli"), since=10),
+    _grammar("adb", extensions=("adb", "ads"), since=10),
     _offer(key="htm", format="html", extensions=("htm",), alias_mime="text/html", tier="light",
            kind="text", route=Route.HTML, route_since=2, repo_code=True, file_mime_map=True, upload=True),
     FileType(key="blocks", format="blocks", extensions=("blocks",), mimes=("application/blocks",),
@@ -653,12 +662,11 @@ FILE_TYPES: tuple[FileType, ...] = (
     _exclude("aac", "audio/aac"),
     _exclude("ogg", "application/ogg"),
     # Repository sources read as text; offered by the repository extension filter only.
-    *(_repo_text(k) for k in ("vue", "svelte", "pl", "pm", "r", "ex", "exs", "erl", "hs", "clj", "cljs",
-                              "zsh", "fish", "ps1", "scss", "sass", "less")),
+    *(_repo_text(k) for k in ("vue", "svelte", "r", "ex", "exs", "erl", "hs", "clj", "cljs",
+                              "fish", "ps1", "scss", "sass", "less")),
     _repo_text("proto", code_language="protobuf"),
     *(_repo_text(k) for k in ("graphql", "gql", "tf", "tfvars")),
     _repo_text("css", "text/css", packs_source_lines=True),
-    _repo_text("sql", "application/sql"),
     # Source with no tree-sitter grammar: a CODE_FILE read as line spans.
     _repo_text("objc", code_language="objective-c", extensions=("m",)),
     _repo_text("objcpp", code_language="objective-cpp", extensions=("mm",)),
