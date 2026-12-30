@@ -494,6 +494,12 @@ class TestReasoningEffortKwargs:
                 base_url="https://vllm.internal.corp/v1", model_name=model_name,
             ) == {"reasoning_effort": sent}
 
+    def test_qwen38_on_a_host_that_only_ends_like_groqs_is_not_groq(self) -> None:
+        assert _reasoning_effort_kwargs(
+            "high", {"isReasoning": True}, provider="openAICompatible",
+            base_url="https://llm.notgroq.com/v1", model_name="qwen/qwen3.8-27b",
+        ) == {"reasoning_effort": "xhigh"}
+
     def test_qwen38_clamps_max_to_high_on_other_hosts(self) -> None:
         """Groq documents none/default/low/medium/high for it, and a newer Qwen's own values are not known."""
         for provider, base_url, model_name in (

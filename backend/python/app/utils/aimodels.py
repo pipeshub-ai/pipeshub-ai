@@ -1825,7 +1825,8 @@ def _is_qwen_38_or_later(model_name: str | None) -> bool:
 
 def _qwen_38_effort_map(provider: str, model_name: str | None, base_url: str | None) -> dict[str, str]:
     """The efforts to try first: the open weights' for Qwen 3.8 on an OpenAI-compatible server other than Groq's."""
-    on_groq = (urlsplit(base_url or "").hostname or "").endswith("groq.com")
+    host = urlsplit(base_url or "").hostname or ""
+    on_groq = host == "groq.com" or host.endswith(".groq.com")
     if provider == LLMProvider.OPENAI_COMPATIBLE.value and not on_groq and _parse_qwen_version(model_name) == (3, 8):
         return _QWEN_38_WEIGHTS_EFFORT_MAP
     return _QWEN_38_EFFORT_MAP

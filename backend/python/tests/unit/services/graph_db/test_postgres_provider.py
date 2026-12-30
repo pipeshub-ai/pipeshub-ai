@@ -475,3 +475,40 @@ async def test_a_group_page_ending_at_an_id_too_long_for_a_cursor_is_read_by_the
         assert await provider.get_records_by_status("o", "c", None, limit=5, record_group_id="g1", after_key="a") == [{"id": "c"}]
     assert [name for name, _ in calls] == ["get_records_by_status_in_group", "get_records_by_status", "listed_records"]
     assert "a" in calls[1][1]      # from the caller's own cursor, so nothing read so far is lost
+
+
+class TestCodeFilePrefixScope:
+    """A scoped code-file prefix read in the bound org goes through the vetted graph.code_files_by_prefix (CG05); any other is the plain
+    statement, where a None filter matches an absent or a null field."""
+
+    @staticmethod
+    async def _sent(filters: dict) -> tuple[str, tuple]:
+        from app.core.org_context import OrgContext, bind
+
+        provider = PostgresGraphProvider.__new__(PostgresGraphProvider)
+        provider.logger = logging.getLogger("t")
+        seen: dict = {}
+
+        async def q(fn, transaction, write=False):  # noqa: ANN202
+            tx = MagicMock()
+            tx.fetch = AsyncMock(side_effect=lambda sql, *args: seen.update(sql=sql, args=args) or [])
+            return await fn(tx)
+
+        provider._q = q
+        with bind(OrgContext("org-1", None, "job", "job:test", "t")):
+            await provider.get_nodes_by_field_prefix("codeFiles", "filePath", "src/", filters=filters, limit=500, return_fields=["_key", "filePath"])
+        return seen["sql"], seen["args"]
+
+    @pytest.mark.asyncio
+    async def test_the_connector_and_the_group_are_read_by_the_vetted_function(self) -> None:
+        sql, args = await self._sent({"orgId": "org-1", "connectorId": "c"})
+        assert "graph.code_files_by_prefix" in sql and args == ("c", "", "src/", 500)
+        sql, args = await self._sent({"orgId": "org-1", "connectorId": "c", "recordGroupId": "g"})
+        assert "graph.code_files_by_prefix" in sql and args == ("c", "g", "src/", 500)
+
+    @pytest.mark.asyncio
+    async def test_another_orgs_filter_and_a_none_filter_take_the_plain_statement(self) -> None:
+        assert "code_files_by_prefix" not in (await self._sent({"orgId": "org-2", "connectorId": "c"}))[0]       # answers nothing
+        sql, _ = await self._sent({"orgId": "org-1", "connectorId": None})
+        assert "code_files_by_prefix" not in sql
+        assert "CASE WHEN f.v = 'null' THEN coalesce(n.doc->f.k, 'null'::jsonb) <> 'null'::jsonb" in sql
