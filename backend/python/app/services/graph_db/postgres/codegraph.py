@@ -430,7 +430,7 @@ class CodeGraphMixin(PgBase):
         scope = _prefix_scope(collection, field_name, prefix, filters, org, limit)
         try:
             if scope is not None:
-                # graph_0046: a prefix within the connector (and record group), by its index; under row-level security a plain statement cannot seek it.
+                # graph_0059: a prefix within the connector (and record group), by its index; under row-level security a plain statement cannot seek it.
                 rows = await self._q(lambda tx: tx.fetch(
                     "/* pipeshub:graph.code_files_by_prefix */ SELECT node_id, doc FROM graph.code_files_by_prefix($1, $2, $3, $4)", *scope, prefix, limit), transaction)
             elif (collection, field_name) == ("codeFiles", "filePath"):      # the indexed form: the range the text_pattern_ops index serves
