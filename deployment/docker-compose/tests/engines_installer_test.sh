@@ -2030,6 +2030,30 @@ eq "an upgrade on arm64 goes on" "$RC" "0"
 contains "with engines off" "$(app_env)" "HARNESS_ENGINE_RUNS=false"
 contains "and says why" "$OUT" "this release builds the engine images for x86_64 only"
 lacks "and does not send the user to a command that cannot work" "$OUT" "finish with ./install.sh --enable-engines"
+new_install arm-launch-gvisor repo
+upgrade_ready
+printf '#!/bin/sh\ncase "$1" in -m) echo aarch64 ;; *) echo Linux ;; esac\n' >"$BIN/uname"
+chmod +x "$BIN/uname"
+RUN_ENV=(DOCKER_ARCH=aarch64 'RUNTIMES_JSON={"runc":{"path":"runc"}}')
+run_install --upgrade --enable-engines --no-pull --yes
+eq "an upgrade on arm64 without gVisor goes on" "$RC" "0"
+contains "without installing it for engines that cannot run" "$OUT" "gVisor not installed (non-interactive)"
+lacks "or its packages" "$OUT" "system package manager"
+RUN_ENV=(DOCKER_ARCH=aarch64)
+(
+  eval "$(extract_fn engines_gvisor_request "$INSTALLER")"
+  engines_arch_ready() { CHECKED="${1:-image}"; $ARCH_OK; }
+  request() { # args: requested arch_ok for_engines [build] -> FLAG_INSTALL_GVISOR ENGINES_HOST_OK
+    ENGINES_REQUESTED=$1; ARCH_OK=$2; GVISOR_FOR_ENGINES=$3; FLAG_INSTALL_GVISOR=true; ENGINES_HOST_OK=true
+    engines_gvisor_request "${4:-}"
+    echo "$FLAG_INSTALL_GVISOR $ENGINES_HOST_OK"
+  }
+  eq "engines that can run keep their gVisor install" "$(request true true true)" "true true"
+  eq "engines that cannot lose it" "$(request true false true)" "false false"
+  eq "but not one asked for by itself" "$(request true false false)" "true false"
+  eq "a run without engines is left alone" "$(request false false false)" "true true"
+  request true true true build >/dev/null; eq "a local build is checked against the checkout" "$CHECKED" "build"
+)
 new_install arm-claude repo
 cc_versions "$CC_NEW"
 run_install --add-claude-code

@@ -49,13 +49,31 @@ def _online_indexes() -> dict[str, dict[str, Any]]:
 
 def test_the_index_of_records_not_classified_yet_is_spelled_as_the_statement_spells_it() -> None:
     # The planner takes a partial index only for a condition it can prove to imply the predicate: the same values, in a list of the same kind.
-    ix = _online_indexes()["nodes_record_unclassified"]
+    ix = _online_indexes()["nodes_record_unclassified_c"]
     kind, status = ix["where"].split(" AND ", 1)
-    assert (kind, ix["table"], ix["cols"]) == ("coll = 'records'", "graph.nodes", "org_id, id")
+    assert (kind, ix["table"], ix["cols"]) == ("coll = 'records'", "graph.nodes", "org_id, (id COLLATE ucs_basic)")
     assert status.replace("doc->>", "r.doc->>") == pg._UNDECIDED
     none, *values = re.findall(r"'([A-Z_]+)'", status)
     assert none in values and tuple(values) == CLASSIFICATION_UNDECIDED      # a record with no status is not classified either
     assert pg._UNDECIDED in pg._UNDECIDED_SEED and "r.coll = 'records'" in pg._UNDECIDED_SEED
+
+
+def test_the_seed_of_records_not_classified_yet_asks_for_an_order_only_its_index_gives() -> None:
+    # The primary key (org_id, coll, id) also gives the records of an organisation in id order: asked for that order, the planner may read every record of the organisation
+    # and filter (a PostgreSQL 17 run did, with the statistics of a first sync). ucs_basic order is given by no index whose predicate the seed's conditions imply but its own.
+    assert re.search(r"ORDER BY r\.id COLLATE ucs_basic LIMIT \$2\s*$", pg._UNDECIDED_SEED), pg._UNDECIDED_SEED
+    same_order = {name for name, ix in _online_indexes().items() if ix["table"] == "graph.nodes" and ix["cols"] == "org_id, (id COLLATE ucs_basic)"}
+    assert same_order == {"nodes_record_unclassified_c", "nodes_record_refresh_intent"}
+    assert "refreshIntentId' IS NOT NULL" in _online_indexes()["nodes_record_refresh_intent"]["where"]      # a condition the seed does not state
+
+
+def test_the_index_the_seed_no_longer_reads_is_dropped() -> None:
+    drops = []
+    for path in REVISIONS.glob("*.py"):
+        for node in ast.parse(path.read_text(encoding="utf-8")).body:
+            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "ONLINE_DROPS" for t in node.targets):
+                drops += ast.literal_eval(node.value)
+    assert "graph.nodes_record_unclassified" in drops
 
 
 # A value of each condition a query can push, none of which may reach a statement's text.

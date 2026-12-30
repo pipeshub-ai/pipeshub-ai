@@ -36,7 +36,7 @@ from app.agents.actions.code_graph.repos import (
     repo_not_found_message,
     suggest_code_repos,
 )
-from app.agents.actions.code_graph.results import with_repo_commit
+from app.agents.actions.code_graph.results import UNAVAILABLE_KEY, with_repo_commit
 from app.agents.actions.knowledge_graph.listing_citations import (
     LISTING_CITATIONS_OFF_KEY,
 )
@@ -413,6 +413,8 @@ async def _run(request: Request, body: RepoRef, record_id: str | None, call: Too
         return _response({"error": "graph unavailable"}, 503)
     if isinstance(result, dict):
         result.pop(PUBLIC_ERROR_KEY, None)  # the agent's marker for a card-safe error; not part of this API
+        if result.pop(UNAVAILABLE_KEY, None):
+            return JSONResponse(result, status_code=503, headers={"Retry-After": "5"})
     if isinstance(result, dict) and "error" not in result:
         result.setdefault("repo", repo.name)
         with_repo_commit(result, repo.synced_commit)
