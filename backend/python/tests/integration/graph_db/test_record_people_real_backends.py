@@ -503,6 +503,61 @@ async def test_a_file_links_its_author_and_last_editor_even_when_they_are_not_me
         ]
 
 
+async def test_a_pull_request_named_by_account_id_links_its_people(backend) -> None:
+    """A source that shows no emails (GitHub) names a pull request's people by account id: the author, an assignee
+    and a requested reviewer reach person nodes by that id, a bot is never linked, and a second run writes the same
+    edges to the same nodes."""
+    from app.connectors.core.base.data_processor.record_people import link_record_people
+    from app.models.entities import PullRequestRecord, SourcePerson
+
+    provider, org = backend
+    await provider.ensure_schema()
+    await _seed(provider, org)
+    author = SourcePerson(source_id="701", display_name="octo-author")
+    record = PullRequestRecord(
+        id=f"{org}-pr", org_id=org, external_record_id="10/pull/5", record_name="Add the export",
+        origin=OriginTypes.CONNECTOR, connector_name=Connectors.GITHUB, connector_id=f"{org}-conn",
+        record_type=RecordType.PULL_REQUEST, version=1, source_created_at=1000, source_updated_at=2000,
+        author_person=author, authored_by=author,
+        assignee_people=[SourcePerson(source_id="704", display_name="octo-assignee")],
+        reviewer_people=[SourcePerson(source_id="702", display_name="octo-reviewer"),
+                         SourcePerson(source_id="49699333", display_name="a-bot", is_service_account=True)],
+    )
+    await provider.batch_upsert_records([record])
+    store = GraphDataStore(logger, provider)
+
+    async def _targets() -> list[tuple[str, str, str]]:
+        from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+
+        if isinstance(provider, Neo4jProvider):
+            rows = await provider.client.execute_query(
+                "MATCH (:Record {id: $id})-[r]->(n) WHERE r.edgeType IS NOT NULL "
+                "RETURN labels(n)[0] AS kind, n.sourceKey AS who, r.edgeType AS t",
+                parameters={"id": record.id},
+            )
+            return sorted((r["kind"], r["who"], r["t"]) for r in rows)
+        rows = await provider.http_client.execute_aql(
+            "FOR e IN entityRelations FILTER e._from == @f LET n = DOCUMENT(e._to) "
+            "RETURN [PARSE_IDENTIFIER(e._to).collection, n.sourceKey, e.edgeType]",
+            {"f": f"records/{record.id}"},
+        )
+        return sorted(tuple(r) for r in rows)
+
+    seen: list[tuple[str, str, str]] | None = None
+    for _ in range(2):
+        async with store.transaction() as tx:
+            assert await link_record_people(record, tx, logger) == 4
+        got = [("Person" if k in ("person", "Person") else k, who, t) for k, who, t in await _targets()]
+        assert sorted(t for _, _, t in got) == ["ASSIGNED_TO", "AUTHORED_BY", "CREATED_BY", "REVIEWED_BY"]
+        assert all(kind == "Person" and who for kind, who, _ in got)
+        by_role = {t: who for _, who, t in got}
+        assert by_role["AUTHORED_BY"] == by_role["CREATED_BY"]
+        assert len({by_role["CREATED_BY"], by_role["ASSIGNED_TO"], by_role["REVIEWED_BY"]}) == 3
+        assert not any("49699333" in who for _, who, _ in got)
+        assert seen in (None, got)
+        seen = got
+
+
 async def test_an_author_who_signs_up_keeps_their_documents(backend) -> None:
     """A person promoted to a user (they joined) takes the records naming
     them along; the person node goes, and no edge is left pointing at it."""
