@@ -175,6 +175,7 @@ HOLDER_RECHECK_SYNC_POINT_KEY = "drive_holder_recheck"
 # The kind of a listed check that a drive's round of questions left (`_ask_who_still_opens`): it keeps the round's rule.
 ASKED_AS_IN_ROUND = "round"
 # Before the person of a listed check whose own grant could not be written, with the failed runs in a row: "=0=person".
+# With no person: the people of the groups a moved item lost, where the answer that is missing may stay missing.
 OWED_GRANT = "="
 # Items filed nowhere until their folder is known again: id -> its drive and who else to read it as (`_owe_place`).
 PLACES_OWED_SYNC_POINT_KEY = "drive_places_owed"
@@ -236,6 +237,16 @@ class _EmptyPermissionList(RuntimeError):
 
 class _RemovalUndecided(RuntimeError):
     """Whether anyone but the user who lost a file can still open it is not known yet."""
+
+
+class _LostGroupUndecided(_RemovalUndecided):
+    """All grants of a moved item are settled; whether a member of a group it lost can open it may stay unknown."""
+
+
+def _may_never_answer(error: Exception) -> bool:
+    """A 403 of an unknown reason, or one that turns Drive off: it may clear, but asking again may as well answer the same."""
+    return isinstance(error, HttpError) and (
+        is_unrecognised_403(error) or bool(drive_error_reasons(error) & APP_WIDE_403_REASONS))
 
 
 def _email_domain(email: str | None) -> str:
@@ -1756,11 +1767,12 @@ class GoogleDriveWorkspacePermissionsMixin:
                     answered.add(entry)
             except Exception as e:
                 self.logger.warning(f"Still not known who can open item {file_id}: {_failure_summary(e)}")
-                if owed_to:  # it only ever adds a grant, so it need not wait for good: a read of the item's list gives it too
+                # These only ever add a grant, so they need not wait for good: a read of the item's list gives it too.
+                if owed_to or isinstance(e, _LostGroupUndecided):
                     answered.discard(f"{file_id}::moved")  # this try may have listed it anew, with a group that went
                     answered.add(entry)
                     if runs + 1 < MAX_HELD_RUNS:
-                        again.add(f"{file_id}:{OWED_GRANT}{runs + 1}{OWED_GRANT}{owed_to}:moved")
+                        again.add(f"{file_id}:{OWED_GRANT}{runs + 1}{OWED_GRANT}{owed_to or ''}:moved")
         if answered:
             await self._change_owed_checks(owed=again, answered=answered)
 
@@ -1971,9 +1983,9 @@ class GoogleDriveWorkspacePermissionsMixin:
         ``before_losing`` was told of them; their people who open it then hold a read grant of their own. One such grant
         that can't be written is listed for a later run, whose ``owed_to`` is asked as well, though nothing stored names
         them any more: only "it is open" then gives them a read grant. ``lost_groups`` went in an earlier try: their people
-        are asked too, and get a grant of their own when they open the item. What is found is stored, and then it raises,
-        so they are asked again, while such a group's people cannot be listed or Google's answer about one of them may
-        still change.
+        are asked too, and get a grant of their own when they open the item. No missing answer about them keeps the rest from
+        being settled: what is found is stored, and then it raises, so they are asked again, for MAX_HELD_RUNS runs where
+        such a group's people cannot be listed or what Google says about one of them may never change.
 
         shortcut: one files.get per person and item, HOLDER_CHECKS at a time, and a client kept per person for the run;
         batch them per person if a large group on many such items makes this full sync too slow."""
@@ -1998,19 +2010,30 @@ class GoogleDriveWorkspacePermissionsMixin:
         known_people = named.union(*(p for p in people.values() if p))
         counted = known_people | ({owed_to} if owed_to else set())
         everyone = set(counted)
-        unlisted = False
+        unlisted = unloaded = False
+        lost_failure: Exception | None = None  # about a lost group or its people alone: no stored grant depends on it
         for group_id in set(lost_groups) - set(people):
-            if _is_audience_group(group_id):
-                everyone.update(*self._audience_people(group_id))
-                known = group_id in self._audience_members  # not when its write failed in this run
-            else:
-                await self._synced_group_members(group_id)
-                members = self._group_people.get(group_id)
-                everyone |= members or set()
-                known = members is not None
-            # One that is no longer stored was deleted at the source (`_remove_deleted_groups`): it holds nobody.
-            unlisted |= not known and await processor.get_user_group_by_external_id(
-                self.connector_id, group_id, raise_on_error=True) is not None
+            try:
+                if _is_audience_group(group_id):
+                    everyone.update(*self._audience_people(group_id))
+                    known = group_id in self._audience_members  # not when its write failed in this run
+                else:
+                    await self._synced_group_members(group_id)
+                    members = self._group_people.get(group_id)
+                    everyone |= members or set()
+                    known = members is not None
+                # One that is no longer stored was deleted at the source (`_remove_deleted_groups`): it holds nobody.
+                if not known and await processor.get_user_group_by_external_id(
+                    self.connector_id, group_id, raise_on_error=True) is not None:
+                    unloaded |= _is_audience_group(group_id)
+                    unlisted |= not _is_audience_group(group_id)
+            except ReindexSuperseded:
+                raise
+            except Exception as e:
+                if _may_never_answer(e):
+                    unlisted = True
+                else:
+                    lost_failure = lost_failure or e
         opened = {reader} & everyone
         ask = sorted(e for e in everyone - opened if e in synced and e in by_email)
 
@@ -2021,7 +2044,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                 # Refused for this person (Drive is off for them, say), or no such account: asking again answers the same.
                 if (isinstance(e, HttpError) and is_unrecognised_403(e)) or (
                     classify_access_problem(e, personal=False, impersonating_admin=False) is AccessProblem.USER_UNAVAILABLE
-                ):
+                ) or (email not in counted and _may_never_answer(e)):
                     return "unavailable"
                 raise
 
@@ -2085,7 +2108,12 @@ class GoogleDriveWorkspacePermissionsMixin:
             answers = await asyncio.gather(*(state_of(e) for e in batch), return_exceptions=True)
             states.update((e, a) for e, a in zip(batch, answers, strict=True) if isinstance(a, str))
             # The others are asked all the same: one who never answers must not keep the grants of those after them.
-            failure = failure or next((a for a in answers if isinstance(a, BaseException)), None)
+            for email, answer in zip(batch, answers, strict=True):
+                if isinstance(answer, BaseException):  # one in ``counted`` may be why a stored grant stays
+                    if email in counted:
+                        failure = failure or answer
+                    else:
+                        lost_failure = lost_failure or answer
         opened |= {e for e, state in states.items() if state == "open" or (state == "trashed" and (e in known_people or e not in counted))}
         if failure:
             await drop_answered()
@@ -2122,8 +2150,12 @@ class GoogleDriveWorkspacePermissionsMixin:
             raise
         if gone := (len(group_roles) - len(kept_groups)) + len(set(person_roles) - opened):
             self.logger.debug(f"{gone} stored grant(s) on {record.record_name} were not confirmed and were removed")
-        if unlisted or "unavailable" in {state for e, state in states.items() if e not in counted}:
+        if lost_failure:
+            raise lost_failure
+        if unloaded:  # our own write failed in this run
             raise _RemovalUndecided(f"Whether a member of a group {record.record_name} lost can open it is unknown")
+        if unlisted or "unavailable" in {state for e, state in states.items() if e not in counted}:
+            raise _LostGroupUndecided(f"Whether a member of a group {record.record_name} lost can open it is unknown")
         return bool(reader) or "open" in states.values()
 
     async def _queue_limited_subtree(self, drive_id: str, folder_id: str) -> None:

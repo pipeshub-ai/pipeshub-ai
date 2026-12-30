@@ -624,6 +624,95 @@ async def test_a_lost_group_waits_while_its_people_or_an_answer_are_not_known(
     assert (DAVE in _people(ws, "f")) == (unknown != "the group is deleted") and not _owed(ws)
 
 
+@pytest.mark.parametrize("answer", ["none", "one that may last", "the group cannot be listed any more"])
+async def test_what_is_known_about_a_moved_item_is_stored_while_an_answer_about_a_lost_group_is_missing(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, answer: str,
+) -> None:
+    """The file is opened by who reads its new drive. Dave, of the group that goes first, gives no answer; the second group
+    cannot be listed and the partner cannot be asked. Dave is asked while an answer may come, and for MAX_HELD_RUNS runs
+    where it may never do."""
+    ws, other = drives, "other@example.com"  # noqa: F811
+    ws.world.add_user(DAVE)
+    ws.records.active_users.append(User(id="u-dave", email=DAVE, is_active=True))
+    ws.world.add_group(TEAM, [CAROL, DAVE])
+    ws.world.add_group(other, [CAROL])
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[
+        *({"type": "group", "role": "reader", "emailAddress": g} for g in (TEAM, other)), reader(PARTNER)])
+    await ws.sync()
+    assert {TEAM, other} <= set(_groups(ws, "f")) and PARTNER in _people(ws, "f")
+    ws.world.files["f"].perms[:] = [reader(DAVE)]  # before the move: Dave's feed says nothing of it
+    _to(ws, "f", "sd-2", "sd-2")
+    for change in ws.world.log:
+        change.affected.discard(DAVE)
+    members, unread = type(ws.connector)._synced_group_members, {other}
+
+    async def some_unread(self: object, group: str) -> set[str] | None:
+        if group in unread:
+            self._group_people[group] = None
+            return None
+        return await members(self, group)
+
+    monkeypatch.setattr(type(ws.connector), "_synced_group_members", some_unread)
+    monkeypatch.setattr(ws.records, "get_user_group_by_external_id", AsyncMock(return_value=Mock()), raising=False)
+    ws.http.fail("GET", "/drive/v3/files/f", *((403, "domainPolicy") if answer == "one that may last" else (500, "backendError")),
+                 when=lambda r: r.identity == DAVE)
+    for run in range(1, MAX_HELD_RUNS + 2):
+        await ws.sync()
+        assert not {TEAM, other} & set(_groups(ws, "f")) and not {CAROL, DAVE, PARTNER} & _people(ws, "f")
+        assert _owed(ws) or (run >= MAX_HELD_RUNS and answer != "none")
+        if answer == "the group cannot be listed any more":
+            unread.add(TEAM)
+    assert bool(_owed(ws)) == (answer == "none")
+    if answer == "none":
+        ws.http.clear_faults()
+        await ws.sync()
+        assert DAVE in _people(ws, "f") and not _owed(ws)
+
+
+@pytest.mark.parametrize(("answer", "lasts"), [
+    ("the list fails", False), ("the list is refused for a reason not known", True), ("the group cannot be looked up", False),
+])
+async def test_what_is_known_about_a_moved_item_is_stored_while_a_lost_group_cannot_be_listed(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, answer: str, lasts: bool,
+) -> None:
+    """Bob gives no answer in the first run, so only the group whose member Carol cannot open the item goes. Once he answers,
+    all is settled though that group's list gives none; it is read for MAX_HELD_RUNS runs where it may never do."""
+    ws, other, members = drives, "other@example.com", "/admin/directory/v1/groups/{}/members"  # noqa: F811
+    ws.world.add_user(DAVE)
+    ws.records.active_users.append(User(id="u-dave", email=DAVE, is_active=True))
+    ws.world.add_group(TEAM, [CAROL, DAVE])
+    ws.world.add_group(other, [CAROL])
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[
+        *({"type": "group", "role": "reader", "emailAddress": g} for g in (TEAM, other)), reader(PARTNER)])
+    await ws.sync()
+    ws.world.files["f"].perms[:] = [reader(DAVE)]  # before the move: Dave's feed says nothing of it
+    _to(ws, "f", "sd-2", "sd-2")
+    for change in ws.world.log:
+        change.affected.discard(DAVE)
+    ws.http.fail("GET", members.format(other), 403, "forbidden")
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity in (BOB, DAVE))
+    await ws.sync()
+    assert set(_groups(ws, "f")) == {other} and PARTNER in _people(ws, "f") and _owed(ws)
+
+    ws.http.clear_faults()
+    ws.http.fail("GET", members.format(other), 403, "forbidden")
+    ws.http.fail("GET", members.format(TEAM), *{
+        "the list fails": (500, "backendError"), "the group cannot be looked up": (403, "forbidden")}.get(answer, (403, "somethingNew")))
+    look_up = AsyncMock(return_value=Mock())
+    if answer == "the group cannot be looked up":
+        look_up.side_effect = RuntimeError("database unavailable")
+    monkeypatch.setattr(ws.records, "get_user_group_by_external_id", look_up, raising=False)
+    for run in range(1, MAX_HELD_RUNS + 3):
+        await ws.sync()
+        assert not _groups(ws, "f") and not {CAROL, DAVE, PARTNER} & _people(ws, "f")
+        assert bool(_owed(ws)) == (not lasts or run < MAX_HELD_RUNS), run
+    if not lasts:
+        ws.http.clear_faults()
+        look_up.side_effect = None
+        await ws.sync()
+        assert DAVE in _people(ws, "f") and not _owed(ws)
+
+
 @pytest.mark.parametrize("stored", [True, False])
 async def test_a_lost_audience_waits_while_its_people_are_not_loaded(
     drives: Workspace, monkeypatch: pytest.MonkeyPatch, stored: bool,
