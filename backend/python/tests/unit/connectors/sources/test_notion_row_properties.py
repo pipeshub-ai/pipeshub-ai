@@ -20,6 +20,7 @@ from app.connectors.sources.notion.block_parser import property_items_fetcher
 from app.connectors.sources.notion.connector import NotionConnector
 from app.connectors.sources.notion.per_user import UserConnection, acting_as
 from app.connectors.sources.notion.row_properties import (
+    PAGE_FORMAT,
     ROW_FORMAT,
     row_mark_of,
     shown_columns,
@@ -415,10 +416,13 @@ class TestWorkspaceModeIsUnchanged:
         assert notion.requests["page"] == 0
 
 
-class TestOnlyRowsAndTablesAreMarked:
-    async def test_an_ordinary_page_keeps_its_revision(self) -> None:
+class TestTheMarkSaysWhatWasRead:
+    async def test_an_ordinary_page_has_its_own_mark_and_needs_no_read_for_values(self) -> None:
         notion = _Notion(_page(parent="page_id"))
-        assert row_mark_of(await _saved_revision(_connector(notion), notion.page)) is None
+        connector = _connector(notion)
+        revision = await _saved_revision(connector, notion.page)
+        assert row_mark_of(revision) == PAGE_FORMAT
+        assert await _stream(connector, revision) == [] and notion.requests["page"] == 0
 
     async def test_a_table_keeps_its_row_marker_beside_the_mark(self) -> None:
         connector = _connector(_Notion())
@@ -482,11 +486,12 @@ class TestRecordsAlreadyIndexed:
                _stored(_EDITED, RecordType.DATASOURCE, _DS_ID, "r-3")]
 
         saved = dict(await self._reconcile(notion, old, listed))
-        assert set(saved) == {_PAGE_ID, _DS_ID}, "an ordinary page says nothing new"
+        assert set(saved) == {_PAGE_ID, "plain", _DS_ID}
         assert all(row_mark_of(revision) for revision in saved.values())
-        assert not notion.requests, "read from the listing alone"
+        assert not notion.requests["page"], "the values come from the listing"
 
-        current = [_stored(saved[_PAGE_ID]), old[1], _stored(saved[_DS_ID], RecordType.DATASOURCE, _DS_ID, "r-3")]
+        current = [_stored(saved[_PAGE_ID]), _stored(saved["plain"], external_id="plain", record_id="r-2"),
+                   _stored(saved[_DS_ID], RecordType.DATASOURCE, _DS_ID, "r-3")]
         assert await self._reconcile(notion, current, listed) == []
 
     async def test_a_row_promoted_from_a_placeholder_is_marked(self) -> None:
@@ -534,6 +539,12 @@ class TestTheMark:
         assert await connector._records_for_search_object(notion.page, "page", recheck_comments=True) is None
         rows = await connector._records_for_search_object(notion.page, "page")
         assert rows[0][0].external_revision_id == marked
+
+    async def test_nor_is_its_blocks_walked_again_on_every_pass(self) -> None:
+        notion = _Notion(_page(parent="page_id"))
+        stored = [_stored(f"{_EDITED}|view:{ROW_FORMAT}")]
+        assert await TestRecordsAlreadyIndexed()._reconcile(notion, stored, {"page": {_PAGE_ID: notion.page}}) == []
+        assert not notion.requests
 
     async def test_its_stream_still_reads_the_page_for_the_values(self) -> None:
         """A comment changed for the reader who is not told it is a row: the values are not dropped from the copy."""

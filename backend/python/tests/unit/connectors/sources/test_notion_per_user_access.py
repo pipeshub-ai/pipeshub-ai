@@ -7,16 +7,18 @@ user's access away; nothing a failed or partial read saw takes anyone else's acc
 
 import asyncio
 import contextlib
+import copy
+import json
 import logging
 import random
 from collections.abc import Iterator, Sequence
 from types import SimpleNamespace
-from unittest.mock import ANY, AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, call, patch
 
 import pytest
 from fastapi import HTTPException
 
-from app.config.constants.arangodb import PermissionModel
+from app.config.constants.arangodb import Connectors, OriginTypes, PermissionModel
 from app.connectors.core.base.error.stream_errors import SOURCE_REFUSAL_HEADER
 from app.connectors.core.base.user_access import (
     ACCESS_MODE_PER_USER,
@@ -37,6 +39,7 @@ from app.connectors.core.sync.run_context import (
     note_unread_parts,
     unread_parts,
 )
+from app.connectors.sources.notion.block_parser import NotionBlockParser
 from app.connectors.sources.notion.connector import _READ_REFUSALS, NotionConnector
 from app.connectors.sources.notion.per_user import (
     NotionAccessError,
@@ -48,7 +51,7 @@ from app.connectors.sources.notion.per_user import (
     verify_token,
 )
 from app.ee.permission_sync.notion_per_user import with_user_grant
-from app.models.entities import Record, RecordGroup, RecordType
+from app.models.entities import Record, RecordGroup, RecordType, WebpageRecord
 from app.models.permission import EntityType, PermissionType
 from app.services.graph_db.common.typed_record import typed_record
 from app.services.graph_db.conditions import holds
@@ -104,9 +107,11 @@ def _connector(scope: str = "team") -> NotionConnector:
         "withdraw_user_from_connector", "on_new_app_users", "get_all_app_users", "withdraw_app_user_access",
         "get_user_by_user_id", "reindex_existing_records", "on_new_records", "on_record_deleted",
         "get_users_with_permission_to_node", "get_record_by_external_id", "drop_indexed_copies", "queue_waiting_records",
+        "get_placeholder_records", "hide_placeholder",
     ):
         setattr(dep, name, AsyncMock())
     dep.get_all_app_users.return_value = []
+    dep.get_placeholder_records.return_value = []
     dep.skips_permission_writes = AsyncMock(return_value=False)  # licensed: the per-user grant is read
     connector = NotionConnector(
         logger=MagicMock(), data_entities_processor=dep, data_store_provider=MagicMock(),
@@ -2528,3 +2533,285 @@ async def test_filters_that_cannot_be_read_are_not_read_as_no_filters() -> None:
     connector.config_service = MagicMock(get_config=AsyncMock(side_effect=ConnectionError("config store")))
     with pytest.raises(FilterSettingsUnavailableError):
         await connector._load_filters()
+
+
+# ---------------------------------------------------------------- titles of other pages
+
+_SECRET = "Secret-Plan"
+_EDITED = "2026-01-02T03:04:00.000Z"
+
+
+def _mention(kind: str, title: str = _SECRET) -> dict:
+    href = f"https://www.notion.so/{title}-0af1"
+    target = {"href": href, "title": title} if kind == "link_mention" else {"id": "0af1"}
+    return {"type": "mention", "mention": {"type": kind, kind: target}, "plain_text": title, "href": href}
+
+
+def _typed(value: str, href: str | None = None) -> dict:
+    return {"type": "text", "plain_text": value, "text": {"content": value}, "href": href}
+
+
+def _block(block_id: str, kind: str, body: dict, *, has_children: bool = False) -> dict:
+    return {"object": "block", "id": block_id, "type": kind, kind: body, "has_children": has_children}
+
+
+def _paragraph(block_id: str, *items: dict, has_children: bool = False) -> dict:
+    return _block(block_id, "paragraph", {"rich_text": list(items)}, has_children=has_children)
+
+
+def _ok(payload: dict) -> SimpleNamespace:
+    return SimpleNamespace(success=True, status_code=200, error=None, data=SimpleNamespace(json=lambda: payload))
+
+
+class _Workspace:
+    """What one reader's token gets back: fresh objects on every call, as from HTTP."""
+
+    def __init__(self, children: dict | None = None, comments: dict | None = None, blocks: dict | None = None) -> None:
+        self.children, self.comments, self.blocks = children or {}, comments or {}, blocks or {}
+        self.api = MagicMock()
+        self.api.retrieve_block_children = AsyncMock(side_effect=lambda block_id, **_: _ok(
+            {"results": copy.deepcopy(self.children.get(block_id, []))}))
+        self.api.retrieve_comments = AsyncMock(side_effect=lambda block_id, **_: _ok(
+            {"results": copy.deepcopy(self.comments.get(block_id, []))}))
+        self.api.retrieve_block = AsyncMock(side_effect=lambda block_id: _ok(copy.deepcopy(self.blocks[block_id])))
+        self.api.retrieve_page = AsyncMock(return_value=_ok({"parent": {"type": "workspace"}}))
+        self.api.retrieve_database = AsyncMock(return_value=_ok({}))
+
+
+def _reader(notion: _Workspace, *, per_user: bool = True, stored: dict | None = None) -> NotionConnector:
+    connector = _connector()
+    connector._per_user = per_user
+    connector.data_source = notion.api
+    connector._get_fresh_datasource = AsyncMock(return_value=notion.api)
+    dep = connector.data_entities_processor
+    dep.get_record_by_external_id.side_effect = lambda *a, **kw: (stored or {}).get(a[-1] if a else kw["external_record_id"])
+    dep.get_user_by_source_id = AsyncMock(return_value=None)
+    return connector
+
+
+async def _streamed(connector: NotionConnector, revision: str = _EDITED) -> dict:
+    record = SimpleNamespace(
+        id="r-p", external_record_id="page", record_type=RecordType.WEBPAGE, record_name="Page",
+        weburl="https://notion.so/page", external_revision_id=revision)
+    response = await connector._stream_record_once(record)
+    return json.loads(b"".join([chunk async for chunk in response.body_iterator]))
+
+
+def _restricted_page(kind: str = "page") -> dict:
+    """A page that names another page in every way its body can: a sub-page and a database three levels down,
+    and a mention in a paragraph, a table cell and a caption."""
+    return {
+        "page": [
+            _block("t", "toggle", {"rich_text": [_typed("Toggle")]}, has_children=True),
+            _block("tbl", "table", {"table_width": 1, "has_column_header": False}, has_children=True),
+            _block("code", "code", {"rich_text": [_typed("x")], "caption": [_mention(kind)], "language": "python"}),
+        ],
+        "t": [_block("cols", "column_list", {}, has_children=True)],
+        "cols": [_block("col", "column", {}, has_children=True)],
+        "col": [
+            _paragraph("p", _typed("See "), _mention(kind)),
+            _block("sub", "child_page", {"title": _SECRET}),
+            _block("db", "child_database", {"title": _SECRET}),
+        ],
+        "tbl": [_block("row", "table_row", {"cells": [[_mention(kind)]]})],
+    }
+
+
+class TestOtherPagesTitles:
+    @pytest.mark.parametrize("kind", ["page", "database", "data_source", "link_mention"])
+    async def test_no_other_title_is_in_the_stored_page(self, kind: str) -> None:
+        """T1, T2: the bytes that are indexed."""
+        body = json.dumps(await _streamed(_reader(_Workspace(_restricted_page(kind)))))
+        assert _SECRET not in body
+        assert "Sub-page" in body and "Database" in body and "another page" in body
+
+    @pytest.mark.parametrize("cached", [False, True], ids=["read at stream", "kept by the sync"])
+    async def test_a_comment_keeps_no_title(self, cached: bool) -> None:
+        comment = {"id": "c1", "discussion_id": "d1", "last_edited_time": _EDITED, "rich_text": [_mention("page")],
+                   "created_by": {"id": "n-1"}}
+        notion = _Workspace({"page": [_paragraph("p", _typed("Text"))]}, {"page": [comment], "p": [comment]})
+        connector = _reader(notion)
+        if cached:
+            _, comments = await connector._fetch_page_attachments_and_comments("page")
+            connector._sync_comments["page"] = (_EDITED, comments)
+            notion.api.retrieve_comments.reset_mock()
+        body = json.dumps(await _streamed(connector))
+        assert cached is not bool(notion.api.retrieve_comments.await_count)
+        assert "another page" in body and _SECRET not in body
+
+    async def test_the_text_a_comment_quotes_keeps_no_title(self) -> None:
+        notion = _Workspace(blocks={"q": _paragraph("q", _typed("On "), _mention("page"))})
+        connector = _reader(notion)
+        parser = NotionBlockParser(connector.logger, connector.config_service)
+        assert await connector._extract_block_text_content("q", parser) == "On another page"
+
+    async def test_a_data_source_description_keeps_no_title(self) -> None:
+        notion = _Workspace()
+        notion.api.retrieve_data_source_by_id = AsyncMock(return_value=_ok(
+            {"title": [_mention("page")], "description": [_mention("database")], "properties": {}}))
+        connector = _reader(notion)
+        parsed = await connector._fetch_data_source_as_blocks("ds", NotionBlockParser(connector.logger, connector.config_service))
+        assert _SECRET not in parsed.model_dump_json()
+
+    @pytest.mark.parametrize(("object_type", "obj"), [
+        ("page", {"properties": {"Name": {"type": "title", "title": [_typed("About "), _mention("page")]}}}),
+        ("data_source", {"title": [_typed("About "), _mention("page")]}),
+    ], ids=["page", "data source"])
+    async def test_a_record_name_keeps_no_mentioned_title(self, object_type: str, obj: dict) -> None:
+        """T2: the name is shared by everyone who holds the record."""
+        record = await _reader(_Workspace())._transform_to_webpage_record(
+            {"id": "x", "parent": {"type": "workspace"}, **obj}, object_type)
+        assert record.record_name == "About another page"
+
+    async def test_a_reference_copies_no_name_and_creates_nothing(self) -> None:
+        """T3: links go only to records already stored, under the label Notion's blocks now have."""
+        notion = _Workspace({"page": [
+            _block("stored", "child_page", {"title": _SECRET}),
+            _block("unsynced", "child_page", {"title": _SECRET}),
+            _block("stub", "child_page", {"title": _SECRET}),
+            _block("l1", "link_to_page", {"type": "page_id", "page_id": "elsewhere"}),
+            _block("l2", "link_to_page", {"type": "database_id", "database_id": "dbid"}),
+            _block("db", "child_database", {"title": _SECRET}),
+        ]})
+        stored = {
+            name: SimpleNamespace(id=f"r-{name}", record_name=_SECRET, is_placeholder=name == "stub")
+            for name in ("stored", "elsewhere", "stub")
+        }
+        connector = _reader(notion, stored=stored)
+        body = await _streamed(connector)
+        assert _SECRET not in json.dumps(body)
+        links = {
+            b["source_id"]: [c["child_id"] for c in (b.get("table_row_metadata") or {}).get("children_records") or []]
+            for b in body["blocks"]
+        }
+        assert links == {"stored": ["r-stored"], "unsynced": [], "stub": [], "elsewhere": ["r-elsewhere"],
+                         "dbid": [], "db": []}
+        connector.data_entities_processor.on_new_records.assert_not_awaited()
+        notion.api.retrieve_database.assert_not_awaited()
+        notion.api.retrieve_page.assert_awaited_once_with("page")  # the page's own row check, no other page
+
+    async def test_two_readers_store_the_same_copy(self) -> None:
+        """T5: one reader is given titles, the other is not."""
+        async def copy_for(title: str) -> tuple:
+            children = _restricted_page()
+            for block in (children["col"][1], children["col"][2]):
+                block[block["type"]]["title"] = title
+            children["col"][0] = _paragraph("p", _typed("See "), _mention("page", title))
+            comment = {"id": "c1", "last_edited_time": _EDITED, "rich_text": [_mention("page", title)]}
+            connector = _reader(_Workspace(children, {"p": [comment]}))
+            _, comments = await connector._fetch_page_attachments_and_comments("page")
+            body = await _streamed(connector)
+            return [(b.get("data"), b.get("source_name")) for b in body["blocks"]], comments
+
+        assert await copy_for(_SECRET) == await copy_for("Untitled")
+
+    async def test_people_dates_and_typed_text_are_kept(self) -> None:
+        """T6."""
+        items = [_typed("typed", "https://www.notion.so/typed-1"),
+                 {"type": "mention", "mention": {"type": "user", "user": {}}, "plain_text": "@Ann"},
+                 {"type": "mention", "mention": {"type": "date", "date": {}}, "plain_text": "2026-05-01"},
+                 _mention("link_mention", "Release notes")]
+        items[-1]["href"] = items[-1]["mention"]["link_mention"]["href"] = "https://example.com/notes"
+        body = json.dumps(await _streamed(_reader(_Workspace({"page": [_paragraph("p", *items)]}))))
+        for kept in ("typed", "https://www.notion.so/typed-1", "@Ann", "2026-05-01", "Release notes", "https://example.com/notes"):
+            assert kept in body
+
+    async def test_workspace_mode_is_unchanged(self) -> None:
+        """T7: one audience reads through the connector's credential, so names stay."""
+        notion = _Workspace({"page": [_paragraph("p", _mention("page")), _block("sub", "child_page", {"title": _SECRET})]})
+        connector = _reader(notion, per_user=False)
+        body = json.dumps(await _streamed(connector))
+        assert body.count(_SECRET) >= 2
+        connector.data_entities_processor.on_new_records.assert_awaited_once()
+
+    @pytest.mark.parametrize("per_user", [True, False], ids=["per user", "workspace"])
+    async def test_a_copy_of_a_synced_block_gives_the_page_no_files_or_comments(self, per_user: bool) -> None:
+        """Its content is another page's, whose audience may differ."""
+        notion = _Workspace({
+            "page": [
+                _block("copy", "synced_block", {"synced_from": {"type": "block_id", "block_id": "orig"}}, has_children=True),
+                _block("own", "synced_block", {"synced_from": None}, has_children=True),
+            ],
+            "copy": [_block("f-theirs", "file", {}), _paragraph("theirs", _typed("Layoffs"))],
+            "own": [_block("f-own", "file", {})],
+        }, {"theirs": [{"id": "c1"}]})
+        attachments, block_ids = await _reader(notion, per_user=per_user)._fetch_attachment_blocks_and_block_ids_recursive("page")
+        expected = ["f-own"] if per_user else ["f-theirs", "f-own"]
+        assert [b["id"] for b in attachments] == expected
+        assert ("theirs" in block_ids) is not per_user
+
+
+class TestPlaceholdersInPerUserMode:
+    async def test_each_run_renames_them_and_stops_them_inheriting(self) -> None:
+        """T4: one made while streaming carries the title one reader saw and inherits from the linking page."""
+        connector, dep = TestWorkspaceGroup()._connector(TestWorkspaceGroup._group(PermissionModel.RECORD_LEVEL))
+        stub = SimpleNamespace(id="r-s", external_record_id="0af1c2d3-e4", record_name=_SECRET)
+        dep.get_placeholder_records.return_value = [stub]
+        await connector._prepare_per_user_workspace()
+        dep.hide_placeholder.assert_awaited_once_with(stub, "Page 0af1c2d3")
+
+    async def test_a_stub_that_cannot_be_hidden_fails_the_run(self) -> None:
+        connector, dep = TestWorkspaceGroup()._connector(None)
+        dep.get_placeholder_records.return_value = [SimpleNamespace(id="r-s", external_record_id="x", record_name="n")]
+        dep.hide_placeholder.side_effect = ConnectionError("graph")
+        with pytest.raises(ConnectionError):
+            await connector._prepare_per_user_workspace()
+
+    @pytest.mark.parametrize("licensed", [True, False])
+    async def test_the_processor_writes_the_name_and_drops_the_inherit_edge(self, licensed: bool) -> None:
+        processor, tx, _ = _dropping_processor(_processor_class(), {})
+        processor.skips_permission_writes = AsyncMock(return_value=not licensed)
+        tx.get_edges_from_node = AsyncMock(return_value=[{"_to": "records/parent"}])
+        tx.delete_inherit_permissions_relation_record = AsyncMock()
+        await processor.hide_placeholder(SimpleNamespace(id="r-s", connector_id="c1", record_name=_SECRET), "Page 1")
+        tx.batch_update_nodes.assert_awaited_once_with([{"id": "r-s", "recordName": "Page 1"}], "records")
+        assert tx.delete_inherit_permissions_relation_record.await_args_list == (
+            [call("r-s", "parent")] if licensed else [])
+
+
+class TestPagesStoredBeforeAreReplaced:
+    async def test_the_next_listing_reads_a_page_again_and_saves_it_as_changed_content(self) -> None:
+        """T8, D-05: the copy holding another page's title is replaced, once, though the page was not edited."""
+        obj = {"id": "page", "object": "page", "last_edited_time": _EDITED, "url": "https://notion.so/page",
+               "parent": {"type": "workspace"},
+               "properties": {"Name": {"type": "title", "title": [_typed("About "), _mention("page")]}}}
+        old = WebpageRecord(
+            id="r-p", record_name=f"About {_SECRET}", record_type=RecordType.WEBPAGE, external_record_id="page",
+            external_revision_id=_EDITED, version=3, origin=OriginTypes.CONNECTOR,
+            connector_name=Connectors.NOTION, connector_id="notion-1")
+        # The file was stored from a synced copy of another page's block.
+        notion = _Workspace({
+            "page": [_block("sub", "child_page", {"title": _SECRET}),
+                     _block("copy", "synced_block", {"synced_from": {"block_id": "orig"}}, has_children=True)],
+            "copy": [_block("f-theirs", "file", {"file": {"url": "https://files/x.pdf"}, "name": "x.pdf"})],
+        })
+        connector = _reader(notion, stored={"page": old})
+        dep = connector.data_entities_processor
+        dep.on_record_content_update = AsyncMock()
+        dep.get_records_by_parent = AsyncMock(return_value=[
+            SimpleNamespace(id="r-file", external_record_id="f-theirs", record_type=RecordType.FILE)])
+        dep.full_sync_running = MagicMock(return_value=False)
+        dep.get_users_with_permission_to_node.return_value = [SimpleNamespace(user_id="u1")]
+        dep.get_user_granted_records.return_value = [{"id": "r-p", "externalRecordId": "page"}]
+        connector._list_visible_objects = AsyncMock(side_effect=lambda kind: {"page": obj} if kind == "page" else {})
+        connector._recheck_page_comments = AsyncMock()
+        current = {"page": old}
+        dep.get_records_by_record_type.side_effect = lambda _c, kind: (
+            list(current.values()) if kind == RecordType.WEBPAGE else [])
+
+        with acting_as(_connection()):
+            await connector._reconcile_user_view(_connection(), SimpleNamespace(id="user-node"))
+        replaced = dep.on_record_content_update.await_args.args[0]
+        assert replaced.record_name == "About another page"
+        assert replaced.external_revision_id != old.external_revision_id and replaced.version == 4
+        dep.on_record_deleted.assert_awaited_once_with("r-file")  # the blocks were walked again
+        assert _SECRET not in json.dumps(await _streamed(connector, replaced.external_revision_id))
+
+        current["page"] = replaced
+        dep.get_record_by_external_id.side_effect = lambda *a, **_: current.get(a[-1])
+        notion.api.retrieve_block_children.reset_mock()
+        dep.on_record_content_update.reset_mock()
+        with acting_as(_connection()):
+            await connector._reconcile_user_view(_connection(), SimpleNamespace(id="user-node"))
+        dep.on_record_content_update.assert_not_awaited()
+        notion.api.retrieve_block_children.assert_not_awaited()

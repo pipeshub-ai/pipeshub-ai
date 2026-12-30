@@ -157,6 +157,7 @@ TX_OWNERS: dict[tuple[str, str], tuple[str, str]] = {
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.on_records_detached_from_parent"): (RETRY, "itself"),
     # after a crash: the feed whose "removed" entry led to it, or the undecided list, which moves on only after this write
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.forget_record_place"): (RETRY, "itself"),
+    ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.hide_placeholder"): (RETRY, "itself"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor._detach_live_children"): (RETRY, "itself"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.batch_upsert_records"): (RETRY, "itself"),
     ("connectors/core/base/data_store/graph_data_store.py", "GraphTransactionStore.restore_records"): (DELEGATE, "the caller of the transaction store"),
