@@ -194,6 +194,9 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType, read_role
 from app.modules.code_graph import deleted_files
+from app.modules.code_graph.build_state import (
+    sync_point_key_for as code_build_state_key,
+)
 from app.modules.indexing import embed_resume, refresh_intent
 from app.modules.indexing.connector_off_events import INDEXED_REVISION_FIELD
 from app.modules.indexing.parse_now_marker import PARSE_NOW_STATUS
@@ -9945,6 +9948,12 @@ class DataSourceEntitiesProcessor:
             else:
                 async with self.data_store_provider.transaction() as tx_store:
                     await tx_store.delete_nodes_and_edges(group_ids, CollectionNames.RECORD_GROUPS.value)
+            # A repository's code-graph build state is keyed by its group: left behind, the scheduled rebuild asks for it
+            # again and again. Also with the trash on (a restore asks for a build again); the build runner forgets one a
+            # running build writes back.
+            async with self.data_store_provider.transaction() as tx_store:
+                for group_id in group_ids:
+                    await tx_store.delete_sync_point(code_build_state_key(group_id))
             # A connector's record delete leaves the access cache to the end of its
             # sync; a group taken away at the source drops it now.
             await self._access_changed([connector_id])

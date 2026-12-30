@@ -644,6 +644,14 @@ class GitSync:
         logger.warning("github.git_sync.cache_dropped kind=%s detail=%s", failure.kind, failure.detail)
         await asyncio.to_thread(CacheAccess(self.cache_root, _HEARTBEATS).drop_repo, key)
 
+    async def evict(self, repo_id: int | str) -> None:
+        """A repository taken out of the connector: its local copy goes now, not when it ages out. One in use is left to the
+        age sweep. Never raises: the repository is already gone from the graph."""
+        try:
+            await asyncio.to_thread(CacheAccess(self.cache_root, _HEARTBEATS).drop_repo, self.key_of(repo_id))
+        except Exception as e:
+            log_failure(logger, "github.git_sync.cache_evict_failed", e, level=logging.WARNING, include_error_text=False)
+
     async def _save_learned(self, key: RepoKey) -> None:
         """Saves the account's rates and ``key``'s stalled-sync count alone (the sync that just ran is the only one it knows)."""
         kv = getattr(self.c, "config_service", None)

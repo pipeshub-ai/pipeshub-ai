@@ -41,8 +41,10 @@ class FakeSyncPoints:
         self.connectors: dict[str, str | None] = {}
         # Whether the repo has files still indexing (what ``group_has_unfinished_records`` asks).
         self.unfinished = False
-        # Record group documents by key (what the build reads ``lastSyncedCommit`` from).
+        # Record group documents by key (what the build reads ``lastSyncedCommit`` from); any other key is a live group
+        # with no fields, unless it is in ``gone_groups``.
         self.record_groups: dict[str, dict] = {}
+        self.gone_groups: set[str] = set()
 
     async def has_nodes_by_filters(self, collection, filters=None, in_filters=None, transaction=None) -> bool:
         assert collection == CollectionNames.RECORDS.value
@@ -55,7 +57,9 @@ class FakeSyncPoints:
 
     async def get_document(self, document_key, collection, transaction=None, *, raise_on_error=False) -> dict | None:
         if collection == CollectionNames.RECORD_GROUPS.value:
-            return self.record_groups.get(document_key)
+            if document_key in self.gone_groups:
+                return None
+            return self.record_groups.get(document_key, {"_key": document_key})
         assert collection == CollectionNames.APPS.value
         status = self.connectors.get(document_key, "IDLE")
         return None if status is None else {"_key": document_key, "status": status}

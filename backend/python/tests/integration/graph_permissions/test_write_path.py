@@ -39,6 +39,7 @@ from app.models.entities import (
     WebpageRecord,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.modules.code_graph.build_state import BuildStateStore, sync_point_key_for
 
 from .processor_harness import build_processor
 from .write_path_support import (
@@ -846,7 +847,18 @@ async def test_a_deleted_group_takes_its_child_groups_and_their_records(backend)
                         group_external=other_group.external_group_id)
     await processor.on_new_records([(bystander, [])])
 
+    builds = BuildStateStore(backend.provider)
+    for owner in (group, nested, other_group):
+        await builds.mark_requested(ORG, connector_id, owner.id, 1)
+
     assert await processor.on_record_group_deleted(group.external_group_id, connector_id)
+
+    # A repository's code-graph build state goes with its group (CG35): left behind, it is asked to build forever.
+    async def build_state(owner: RecordGroup) -> dict | None:
+        return await backend.provider.get_sync_point(
+            sync_point_key_for(owner.id), CollectionNames.SYNC_POINTS.value, raise_on_error=True)
+    assert await build_state(group) is None and await build_state(nested) is None
+    assert await build_state(other_group) is not None
 
     records, groups = CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value
     for label, record in (("parent", parent), ("child", child), ("nested page", nested_page)):

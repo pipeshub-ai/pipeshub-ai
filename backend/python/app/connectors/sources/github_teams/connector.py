@@ -288,6 +288,7 @@ class GitHubTeamsConnector(BaseConnector):
         self.users = UsersSync(self)
         self.projects = ProjectsSync(self)
         self.repos = ReposSync(self)
+        self.repo_scope.on_repo_removed = self.repos.git.evict
         self.issues = IssuesSync(self)
         self.milestones = MilestonesSync(self)
         self.pull_requests = PullRequestsSync(self)

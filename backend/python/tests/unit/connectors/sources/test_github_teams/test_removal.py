@@ -153,6 +153,12 @@ class TestRepoScopeReconciler:
         await subject.remove_empty_orgs({9})
         p.on_record_group_deleted.assert_awaited_once_with("org-8", "conn")
 
+    async def test_a_removed_repository_drops_its_local_git_copy_and_a_kept_one_does_not(self) -> None:
+        subject, _, _, _ = self._subject([{"externalGroupId": "1"}, {"externalGroupId": "2"}])
+        subject.on_repo_removed = AsyncMock()
+        assert await subject.remove_out_of_scope({2}) is True
+        subject.on_repo_removed.assert_awaited_once_with("1")
+
     async def test_a_repository_still_served_is_kept_with_its_org_group(self) -> None:
         subject, p, remover, _ = self._subject([{"externalGroupId": "1"}, {"externalGroupId": "org-8"}])
         assert await subject.remove_out_of_scope(set(), AsyncMock(return_value=True)) is False
@@ -1129,3 +1135,18 @@ async def test_run_sync_raises_the_platforms_incomplete_error_when_a_repo_failed
                 patch.object(cls, "notify", AsyncMock(), create=True), \
                 pytest.raises(IncompleteSyncError):
             await cls.run_sync(c)
+
+
+async def test_evicting_a_repository_removes_its_local_copy_only(tmp_path) -> None:
+    """A repository taken out of the connector drops its git copy at once, not when it ages out; another stays."""
+    from app.connectors.core.base.content_cache import layout
+    from app.connectors.sources.github_teams.git_sync import GitSync
+
+    c = SimpleNamespace(data_entities_processor=SimpleNamespace(org_id="org"), connector_id="conn")
+    git = GitSync(SimpleNamespace(c=c), cache_root=tmp_path / "cache", scratch_root=tmp_path / "scratch", environ={})
+    gone, kept = layout.repo_dir(git.cache_root, git.key_of(1)), layout.repo_dir(git.cache_root, git.key_of(2))
+    for d in (gone, kept):
+        (d / "repo").mkdir(parents=True)
+    await git.evict("1")
+    assert not gone.exists() and kept.exists()
+    await git.evict("3")  # never cached: nothing to do, nothing raised

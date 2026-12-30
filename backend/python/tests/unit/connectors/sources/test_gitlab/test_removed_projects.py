@@ -36,6 +36,7 @@ def _connector(stored_groups: list[dict]) -> MagicMock:
     c.data_entities_processor.get_record_group_by_external_id = AsyncMock(return_value=SimpleNamespace(id="g"))
     c.data_entities_processor.on_record_group_deleted = AsyncMock(return_value=True)
     c.runtime.ds_call = AsyncMock(return_value=SimpleNamespace(success=False, data=None, status_code=404, error="404"))
+    c.repos.git.evict = AsyncMock()
     return c
 
 
@@ -48,6 +49,15 @@ async def test_a_remembered_project_is_removed_with_its_checkpoints() -> None:
     # The code-scheme keep-point survives a platform full sync, so a removed project has to delete it itself.
     deleted = [call.args[0] for call in c.record_sync_point.delete_sync_point.await_args_list]
     assert "gitlab-code-scheme/7" in deleted
+    c.repos.git.evict.assert_awaited_once_with(7)  # its local git copy goes with it, not when it ages out
+
+
+async def test_a_project_whose_removal_failed_keeps_its_git_copy() -> None:
+    c = _connector([])
+    c.record_sync_point.read_sync_point = AsyncMock(return_value={"project_id": 7})
+    c.data_entities_processor.on_record_group_deleted = AsyncMock(return_value=False)
+    await RemovedProjects(c).moved_or_remove("acme/web")
+    c.repos.git.evict.assert_not_awaited()
 
 
 async def test_a_project_renamed_or_transferred_is_found_by_its_id_and_kept() -> None:

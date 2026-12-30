@@ -949,6 +949,13 @@ class GitLabGit:
         _REFUSED_IN_PROCESS.discard((str(self.cache_root), key))
         return True
 
+    async def evict(self, project_id: int | str) -> None:
+        """A project taken out of the connector: its local copy goes now, not when it ages out. One in use is left to the
+        age sweep. Never raises (``_drop`` logs its own failure)."""
+        key = self.key_of(int(project_id))
+        self.release_held(key)
+        await self._drop(key)
+
     async def enabled(self) -> bool:
         """False under the kill switch or when a startup probe fails: git then fails closed to the API path."""
         if self.mode == "api":
