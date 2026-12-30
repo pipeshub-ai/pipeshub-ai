@@ -416,7 +416,7 @@ class TestNormalizeCitationsAndChunks:
 
     def test_table_block_empty_children_uses_parent(self):
         """TABLE block with no children: parent URL is not indexed, so no citation is built.
-        The unresolved markdown link remains in the text unchanged."""
+        Its link leaves the text: it would be drawn as another citation's badge."""
         parent_url = _url(REC1, 4)
         table_doc = {
             "virtual_record_id": REC1,
@@ -430,9 +430,8 @@ class TestNormalizeCitationsAndChunks:
         }
         answer = f"See [1]({parent_url})."
         result_text, citations = normalize_citations_and_chunks(answer, [table_doc])
-        # No citation is produced; the unresolved link is left in the text as-is.
         assert citations == []
-        assert f"[1]({parent_url})" in result_text
+        assert result_text == "See."
 
     def test_url_not_in_docs_falls_back_to_records(self):
         """URL not in flattened results but matches a record in records list."""
@@ -1797,8 +1796,8 @@ class TestNormalizeCitationsExtra:
     """Additional tests raising branch coverage in normalize_citations_and_chunks."""
 
     def test_url_mapped_to_doc_with_empty_content_skipped(self):
-        """When stringified content is falsy the citation is skipped, but the
-        unresolved markdown link is left in the text unchanged."""
+        """When stringified content is falsy the citation is skipped, and its
+        link leaves the text: it would be drawn as another citation's badge."""
         url = _url(REC1, 0)
         docs = [{
             "virtual_record_id": REC1,
@@ -1811,8 +1810,7 @@ class TestNormalizeCitationsExtra:
         answer = f"See [1]({url})."
         result_text, citations = normalize_citations_and_chunks(answer, docs)
         assert citations == []
-        # Unresolved link stays as-is in the text
-        assert f"[1]({url})" in result_text
+        assert result_text == "See."
 
     def test_record_fallback_table_row_with_empty_text_skipped(self):
         """Cover line 327 — TABLE_ROW block whose text is empty is skipped."""
@@ -2321,6 +2319,40 @@ class TestRecordLandingPageCitations:
         result_text, citations = normalize(answer, [], records=[], web_records=web)
         assert result_text == f"Owned by the sales team. The larch is a conifer [1]({wiki}). See [the site](https://example.com/q)."
         assert [c["chunkIndex"] for c in citations] == [1]
+
+    @staticmethod
+    def _two_blocks() -> dict:
+        return {"id": REC1, "virtual_record_id": "vr-1", "block_containers": {"blocks": [
+            {"type": "text", "data": "Refunds are paid within 14 days."}, {"type": "text", "data": "Fees are not refunded."}]}}
+
+    @pytest.mark.parametrize("normalize", [normalize_citations_and_chunks, normalize_citations_and_chunks_for_agent])
+    @pytest.mark.parametrize(("answer", "expected"), [
+        # Repeated from an earlier answer with its old number, which is now another source's.
+        ("Fees are kept [1]({gone}). Paid in 14 days [2]({held}).", "Fees are kept. Paid in 14 days [1]({held})."),
+        ("Paid in 14 days [1]({held}), fees are kept [2]({gone}) [3]({held2}).",
+         "Paid in 14 days [1]({held}), fees are kept [2]({held2})."),
+        # Words of the sentence stay, without the link; also of a link the person had pasted.
+        ("As [the refund policy]({gone}) says, it is paid in 14 days [1]({held}).",
+         "As the refund policy says, it is paid in 14 days [1]({held})."),
+        # A block past the end of a record in hand is no source either.
+        ("Fees are kept [1]({past}). Paid in 14 days [2]({held}).", "Fees are kept. Paid in 14 days [1]({held})."),
+        # Links to other sites are not citations of a record.
+        ("Paid in 14 days [1]({held}). See [the site](https://example.com/q).",
+         "Paid in 14 days [1]({held}). See [the site](https://example.com/q)."),
+    ])
+    def test_a_block_link_no_citation_could_be_made_for_keeps_no_link(self, normalize, answer, expected) -> None:
+        """Left in the text, such a link is drawn as a badge with its own number, which another citation holds by then."""
+        urls = {"gone": _url(REC2, 1), "past": _url(REC1, 9), "held": _url(REC1, 0), "held2": _url(REC1, 1)}
+        text, citations = normalize(answer.format(**urls), [], records=[self._two_blocks()])
+        assert text == expected.format(**urls)
+        assert [c["chunkIndex"] for c in citations] == list(range(1, len(citations) + 1))
+        # What a live refresh does with the text it already normalized changes nothing more.
+        assert normalize(text, [], records=[self._two_blocks()])[0] == text
+
+    @pytest.mark.parametrize("normalize", [normalize_citations_and_chunks, normalize_citations_and_chunks_for_agent])
+    def test_an_answer_whose_every_block_link_goes_keeps_its_sentences(self, normalize) -> None:
+        answer = f"Fees are kept [1]({_url(REC1, 0)}). Paid in 14 days ([source]({_url(REC2, 3)}))."
+        assert normalize(answer, [], records=[]) == ("Fees are kept. Paid in 14 days.", [])
 
 
 class _TruthyButEmptyStr:

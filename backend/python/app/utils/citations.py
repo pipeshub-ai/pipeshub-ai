@@ -902,7 +902,7 @@ def _renumber_citation_links(
     A name of the source itself (looked up in ``citations``) that is no part of the
     sentence does not stay loose in it (``_source_label_as_shown``).
 
-    A link to a record page no citation could be made for (``uncited``) is not one the
+    A link to a record or a block of one that no citation could be made for (``uncited``) is not one the
     answer can show: its URL goes and its descriptive text stays, as for a dead ref.
     Left as a link, a reader draws it as a badge with some other citation's number.
     """
@@ -1583,7 +1583,7 @@ def _normalize_markdown_link_citations(
         new_citation_num += 1
         return True
 
-    # Links to a record page no citation could be made for: their URLs go from the text.
+    # Links to a record, or to a block of one, that no citation could be made for: their URLs go from the text.
     uncited: set[str] = set()
     for url in unique_urls:
         handled, new_citation_num = _try_append_web_citation(
@@ -1608,6 +1608,7 @@ def _normalize_markdown_link_citations(
                 content = _safe_stringify_content(value=content)
 
             if not content:
+                uncited.add(url)
                 continue
 
             new_citations.append({
@@ -1665,6 +1666,7 @@ def _normalize_markdown_link_citations(
                             break
 
                 if not _matched:
+                    uncited.add(url)
                     logger.warning(
                         "[KB-CITE] normalize(chat): DROPPED citation | url=%s record_id=%s block_index=%s records_len=%d vrid_map_len=%d",
                         url, record_id, block_index,
@@ -1777,7 +1779,7 @@ def _normalize_markdown_link_citations_for_agent(
     new_citation_num = 1
     web_page_index = _build_web_record_page_index(web_records)
     minted_web_pages = _minted_web_pages(ref_to_url, virtual_record_id_to_result)
-    # Links to a record page no citation could be made for: their URLs go from the text.
+    # Links to a record, or to a block of one, that no citation could be made for: their URLs go from the text.
     uncited: set[str] = set()
 
     for url in unique_urls:
@@ -1825,6 +1827,7 @@ def _normalize_markdown_link_citations_for_agent(
                 content = _safe_stringify_content(value=content)
 
             if not content:
+                uncited.add(url)
                 continue
 
             new_citations.append({
@@ -1946,6 +1949,7 @@ def _normalize_markdown_link_citations_for_agent(
                                 new_citation_num += 1
                             break
                 if url not in url_to_citation_num:
+                    uncited.add(url)
                     logger.warning(
                         "[KB-CITE] normalize(agent): DROPPED citation | url=%s record_id=%s block_index=%s records_len=%d vrid_map_len=%d",
                         url, record_id, block_index,

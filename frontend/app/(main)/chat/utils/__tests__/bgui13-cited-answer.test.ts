@@ -90,6 +90,26 @@ describe('BGUI-13: the chat answer\'s own links get a source', () => {
   });
 });
 
+describe('a numbered link to a record its number does not cite', () => {
+  const OTHER = 'https://app.test/record/rec-gone/preview#blockIndex=1';
+  const OWN = 'https://app.test/record/rec-q3/preview#blockIndex=2';
+
+  it('is no badge of the record that holds the number now: it goes, and the others keep theirs', () => {
+    const out = citedAnswer(`Fees are kept [1](${OTHER}). Revenue grew [1](${OWN}).`, maps(record(1)));
+    expect(out.text).toBe('Fees are kept. Revenue grew [1].');
+  });
+
+  it('tells two records of one title apart', () => {
+    const out = citedAnswer(`A [1](${OTHER}) and B [2](https://app.test/record/rec-b/preview#blockIndex=0).`, maps(record(1), record(2, 'rec-b')));
+    expect(out.text).toBe('A and B [2].');
+  });
+
+  it('while the answer streams it is not drawn as that record either; a number still without a citation keeps its place', () => {
+    const out = citedAnswer(`Fees [1](${OTHER}) and tax [2](${OTHER}) end.`, maps(record(1)), { streaming: true });
+    expect(out.text).toBe('Fees and tax [2] end.');
+  });
+});
+
 describe('BGUI-13: while the answer streams', () => {
   it('BGUI13-U9: a numbered link still being written is held back, not shown as a raw URL', () => {
     const out = citedAnswer('RCB won [1](https://www.iplt20.com/news/art', emptyCitationMaps(), { streaming: true });
