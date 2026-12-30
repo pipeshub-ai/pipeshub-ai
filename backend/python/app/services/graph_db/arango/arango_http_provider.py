@@ -27302,6 +27302,9 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             FILTER u != null
             FOR ref IN @refs
                 {window}
+                // AQL's FOR over a range (0..N) is a deterministic generator that always yields values in ascending
+                // order, and LIMIT on a FOR loop is a stream cutoff, so each subquery below takes the first @limit
+                // rows of its kind in window order without an inner SORT.
                 LET positions = LENGTH(win) > 0 ? 0..(LENGTH(win) - 1) : []
                 // Rows an app-level grant admits, and the rows that need the role check, are two subqueries beside each
                 // other. The role subquery sits one subquery deep, not two: ArangoDB's planning time grows with how

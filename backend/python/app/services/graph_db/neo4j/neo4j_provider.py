@@ -30376,6 +30376,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 WITH win
                 UNWIND range(0, size(win) - 1) AS pos
                 WITH win[pos] AS rec, pos
+                ORDER BY pos
                 LIMIT $limit
                 RETURN collect({{pos: pos, row: {projection}}}) AS hits
               }}"""
@@ -30385,6 +30386,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 WITH win, u
                 UNWIND range(0, size(win) - 1) AS pos
                 WITH win[pos] AS rec, pos, u
+                ORDER BY pos
                 CALL {{
                   WITH rec, u
                   WITH rec WHERE rec.connectorId IN $app_level_connector_ids
@@ -30397,6 +30399,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                   RETURN true AS granted
                 }}
                 WITH rec, pos
+                ORDER BY pos
                 LIMIT $limit
                 RETURN collect({{pos: pos, row: {projection}}}) AS hits
               }}"""
