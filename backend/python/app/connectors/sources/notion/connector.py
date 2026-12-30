@@ -527,20 +527,26 @@ class UnconvertibleImageError(Exception):
         .with_scheduled_config(True, 60)
         .with_sync_support(True)
         .with_agent_support(True)
+        .with_sync_field_group("access", "Access")
         .add_sync_custom_field(CustomField(
             name=ACCESS_MODE_FIELD,
+            group="access",
+            hide_optional_marker=True,
             display_name="Who can see synced pages",
             description=(
-                "Each user: every user connects their own Notion account and sees only the pages "
-                "Notion shows them. Everyone in the workspace: every page shared with the integration "
-                "is visible to every workspace member."
+                "Notion workspace members in your organization: people whose email matches a Notion workspace "
+                "member can search every page this connector can read. Notion guests are not included. "
+                "Only people who connect their Notion account: each person finds only the pages they share "
+                "from that account, and people who have not connected find nothing. After a change, search "
+                "results update at the next sync. Switching to connected people only can stop pages opening "
+                "right away."
             ),
             field_type="SELECT",
             default_value=ACCESS_MODE_WORKSPACE,
             options=[ACCESS_MODE_WORKSPACE, ACCESS_MODE_PER_USER],
             option_labels={
-                ACCESS_MODE_WORKSPACE: "Everyone in the workspace",
-                ACCESS_MODE_PER_USER: "Each user, through their own Notion account",
+                ACCESS_MODE_WORKSPACE: "Notion workspace members in your organization",
+                ACCESS_MODE_PER_USER: "Only people who connect their Notion account",
             },
         ))
         .add_filter_field(CommonFields.enable_manual_sync_filter())
