@@ -15,6 +15,9 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import for_org
+from app.services.graph_db.arango.arango_http_provider import (
+    _CODE_FILE_PREFIX_SEEK_FIELDS,
+)
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
@@ -39,6 +42,14 @@ async def store(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
     except Exception as exc:
         backend_unavailable(request.param, exc)
     try:
+        # connect_* skips the schema on a store that has its constraints already (one set up by an older build): the plans read here need the scope's indexes.
+        if request.param == "neo4j":
+            for statement in (q for q in g._generate_performance_indexes() if "code_file_org_connector" in q):
+                await g.client.execute_query(statement)
+            await g.client.execute_query("CALL db.awaitIndexes(300)")
+        else:
+            for fields in _CODE_FILE_PREFIX_SEEK_FIELDS.values():
+                await g.http_client.ensure_persistent_index(FILES, fields)
         yield request.param, g
     finally:
         with contextlib.suppress(Exception):
