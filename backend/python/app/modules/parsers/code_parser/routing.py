@@ -17,8 +17,10 @@ from app.config import file_types
 from app.config.constants.arangodb import ExtensionTypes
 from app.modules.parsers.code_parser import engine
 from app.modules.parsers.code_parser.file_role import (
+    has_generator_header,
     is_generated_content,
     is_generated_file_name,
+    is_minified_content,
 )
 from app.modules.parsers.code_parser.lang_config import config_for_extension
 from app.modules.parsers.code_parser.secret_scan import MAX_SCAN_BYTES
@@ -63,6 +65,10 @@ class CodeFilePlan:
     skip_cause: SkipCause | None = None
     # Stored on the record and shown to people, so written for them.
     skip_reason: str | None = None
+    # CODE: a generated file the connector indexes for code navigation only (parsed and linked, not embedded or classified).
+    symbols_only: bool = False
+    # SKIP GENERATED of a file that would be symbols-only were generated code kept: the caller may ask the switch and plan again.
+    generated_candidate: bool = False
 
 
 _DELIMITED = {
@@ -117,6 +123,8 @@ def plan_code_file(
     *,
     repository_file: bool,
     repository_connector: bool = False,
+    generated_ok: bool = False,
+    generated_role: bool = False,
 ) -> CodeFilePlan:
     """Pick the reader for one file on the code path, or the reason to skip it.
 
@@ -133,23 +141,35 @@ def plan_code_file(
     *repository_connector* is True for any file of a repository connector, including one its connector files as a plain ``FILE``
     (a pushed repository): an LFS pointer is a stand-in for the file, not its content, and is refused for those as it is for
     a ``CODE_FILE``. Nothing else in the plan depends on it.
+
+    A repository file with a generator header, or whose connector gave it the generated role (*generated_role*), is skipped
+    as generated unless *generated_ok*; then a file with a grammar is planned CODE with ``symbols_only``. A minified body and
+    a lock file, bundle, map or snapshot name are skipped either way.
     """
     path = file_path or record_name
     if (repository_file or repository_connector) and len(content) <= _LFS_POINTER_MAX_BYTES \
             and content.startswith(_LFS_POINTER_PREFIX):
         return _skip(SkipCause.LFS_POINTER, LFS_POINTER_SKIPPED)
-    if repository_file and (
-        is_generated_file_name(record_name) or is_generated_file_name(path)
-        or is_generated_content(content, record_name, path, f".{_declared_extension(extension)}")
-    ):
-        return _skip(SkipCause.GENERATED, GENERATED_FILE_SKIPPED)
-
     declared = _declared_extension(extension)
     # The file's own name decides before the extension the record declares.
     candidates = (_extension(record_name), _extension(path), declared)
     grammar = next(
         ((ext, cfg) for ext in candidates if ext and (cfg := config_for_extension(ext))), None
     )
+    symbols_only = False
+    if repository_file and (
+        is_generated_file_name(record_name) or is_generated_file_name(path)
+        or is_minified_content(content, record_name, path, f".{declared}")
+    ):
+        return _skip(SkipCause.GENERATED, GENERATED_FILE_SKIPPED)
+    if repository_file and (generated_role or has_generator_header(content)):
+        if not (generated_ok and grammar):
+            # A file with no grammar has no symbols to keep: it is skipped as generated whatever the switch.
+            return CodeFilePlan(
+                CodeFileRoute.SKIP, skip_cause=SkipCause.GENERATED, skip_reason=GENERATED_FILE_SKIPPED,
+                generated_candidate=grammar is not None,
+            )
+        symbols_only = True
 
     size = len(content)
     limit = engine.MAX_FILE_SIZE_BYTES
@@ -158,7 +178,7 @@ def plan_code_file(
         if size > limit:
             return _skip(SkipCause.TOO_LARGE, too_large)
         grammar_extension, cfg = grammar
-        return CodeFilePlan(CodeFileRoute.CODE, parser=cfg.name, extension=grammar_extension)
+        return CodeFilePlan(CodeFileRoute.CODE, parser=cfg.name, extension=grammar_extension, symbols_only=symbols_only)
 
     lines = next(
         ((e, lang) for e in candidates if e and (lang := file_types.CODE_LANGUAGE_BY_EXTENSION.get(e))), None

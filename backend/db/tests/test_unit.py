@@ -134,7 +134,7 @@ def test_newest_tag_is_the_semver_newest_and_the_ci_step_asks_the_module():
     assert run.stdout == "v1.4.0-alpha.beta\n"
     workflow = locations.BACKEND_DIR.parent / ".github" / "workflows" / "db-migrations.yml"
     if workflow.is_file():
-        step = next(s for job in yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"].values() for s in job["steps"]
+        step = next(s for job in yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"].values() for s in job.get("steps", ())
                     if "--check-release" in s.get("run", ""))
         assert "--newest-tag" in step["run"] and "sort -V" not in step["run"]
 

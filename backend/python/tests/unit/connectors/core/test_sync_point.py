@@ -17,6 +17,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.connectors.core.base.data_store.graph_data_store import (
+    GraphDataStore,
+    is_write_conflict,
+)
 from app.connectors.core.base.sync_point.sync_point import (
     FailedItems,
     SyncDataPointType,
@@ -304,6 +308,30 @@ class TestCreateSyncPoint:
 
         result = await sp.create_sync_point("key", {"plain": "data"})
         assert result["plain"] == "data"
+
+    @pytest.mark.asyncio
+    async def test_a_write_that_lost_to_another_writer_runs_again_in_a_transaction_of_its_own(self) -> None:
+        """Two first writers of one point conflict on ArangoDB, and the loser's transaction is gone with its write."""
+        provider, tx_store = _make_data_store_provider()
+        provider.__class__ = GraphDataStore
+        provider.is_transient_error = is_write_conflict
+        tx_store.update_sync_point.side_effect = [RuntimeError('{"code":409,"errorNum":1200}'), None]
+        sp = _make_sync_point(data_store_provider=provider)
+
+        with patch("app.connectors.core.base.data_store.graph_data_store.asyncio.sleep", new=AsyncMock()):
+            await sp.update_sync_point("key", {"plain": "data"})
+        assert tx_store.update_sync_point.await_count == provider.transaction.call_count == 2
+
+    @pytest.mark.asyncio
+    async def test_any_other_failed_write_is_raised_at_once(self) -> None:
+        provider, tx_store = _make_data_store_provider()
+        provider.__class__ = GraphDataStore
+        provider.is_transient_error = is_write_conflict
+        provider.is_transaction_timeout = lambda *_, **__: False
+        tx_store.update_sync_point.side_effect = RuntimeError("the store refused it")
+        with pytest.raises(RuntimeError, match="refused"):
+            await _make_sync_point(data_store_provider=provider).create_sync_point("key", {"plain": "data"})
+        tx_store.update_sync_point.assert_awaited_once()
 
 
 # ===========================================================================

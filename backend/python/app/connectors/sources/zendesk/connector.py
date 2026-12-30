@@ -35,6 +35,7 @@ from app.connectors.core.attributes.kit import (
     AttributeKit,
     DefinitionsPass,
     DefinitionsUnreadable,
+    finish_despite_cancel,
     read_definitions,
 )
 from app.connectors.core.base.connector.connector_service import (
@@ -409,8 +410,10 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         # This run's custom field definitions (`_load_ticket_fields`); none until they are read.
         self._ticket_fields = DefinitionsPass(())
         self._ticket_fields_read = False
-        # Whether this run's field walk registered the fields or restricted the stored ones.
+        # Whether this run's field walk finished registering the fields or restricting the stored ones.
         self._ticket_fields_settled = False
+        # The catalog generation this run started over: it restricts only that one (``AttributeKit.restrict_stored``).
+        self._ticket_fields_generation: str | None = None
         self._ticket_values_unwritten = False
         # Tickets still set aside (pendingTicketIds) when the last ticket run ended: their values were never read.
         self._ticket_ids_pending = False
@@ -491,14 +494,17 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         self._skipped_this_sync = []
         self._read_everything = True
         self._ticket_fields_settled = False
+        self._ticket_fields_generation = None
         try:
             try:
+                await self._read_ticket_fields_generation()
                 await self._run_sync()
             finally:
                 if not self._ticket_fields_settled:
-                    # Stopped before the field walk: Zendesk may have hidden a field since, and the values stored
-                    # tickets hold for it would keep reaching their readers under the old visibility.
-                    await self._restrict_unconfirmed_ticket_fields()
+                    # Stopped before the field walk finished: Zendesk may have hidden a field since, and the values
+                    # stored tickets hold for it would keep reaching their readers under the old visibility. Drained
+                    # even through a second cancel: its store write must end before the lease is released.
+                    await finish_despite_cancel(self._restrict_unconfirmed_ticket_fields())
         except ZendeskAuthError as e:
             # A non-admin account's sign-in still works, so it does not count towards turning sync off.
             if isinstance(e, ZendeskNotAdminError) or not await switched_off_after_rejection(self, e):
@@ -960,7 +966,9 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         self._ticket_fields = DefinitionsPass(())
         self._ticket_fields_read = False
         self._ticket_values_unwritten = False
-        self._ticket_fields_settled = True
+        if self._ticket_fields_generation is None:
+            # The run-start read failed; the lease is still this run's, so the walk can read it before it may restrict.
+            await self._read_ticket_fields_generation()
         try:
             datasource = await self._get_fresh_datasource()
             fields, complete = await self._fetch_paginated_list_checked(
@@ -988,18 +996,38 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             return
         self._ticket_fields = found
         self._ticket_fields_read = True
+        self._ticket_fields_settled = True
         log_event(self.logger, "zendesk.ticket_fields.registered", connector_id=self.connector_id,
                   definitions=len(found.definitions), fetched=len(found.fetched), restricted=found.restricted,
                   left_out=found.left_out, refused=found.refused)
 
+    async def _read_ticket_fields_generation(self) -> None:
+        try:
+            self._ticket_fields_generation = await self._ticket_field_kit().scope_generation(
+                self.config_service, self.data_entities_processor.org_id)
+        except Exception as e:
+            # Not a reason to stop the sync: only an unfinished field walk needs it, and then restricts nothing.
+            error_class.log_failure(self.logger, "zendesk.ticket_fields.generation_unread", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id)
+
     async def _restrict_unconfirmed_ticket_fields(self) -> None:
         """Every stored ticket field restricted, after a walk that did not confirm what Zendesk shows end users now."""
+        if self._ticket_fields_generation is None:
+            # Restricting over whatever is stored now could close the scope a run that took over has just confirmed.
+            log_event(self.logger, "zendesk.ticket_fields.restrict_skipped", level=logging.WARNING,
+                      connector_id=self.connector_id)
+            self._ticket_fields_settled = True
+            return
         try:
-            await self._ticket_field_kit().restrict_stored(self.config_service, self.data_entities_processor.org_id)
+            await self._ticket_field_kit().restrict_stored(self.config_service, self.data_entities_processor.org_id,
+                                                           only_over=self._ticket_fields_generation)
         except Exception as e:
             # Tickets still sync; the next run restricts again or registers what Zendesk shows.
             error_class.log_failure(self.logger, "zendesk.ticket_fields.restrict_failed", e, level=logging.WARNING,
                                     include_error_text=False, connector_id=self.connector_id)
+        # Reached by a save that returned or failed, never by a cancel: that leaves it to run_sync's finally. A failed
+        # one is not repeated in this run; the next run restricts again.
+        self._ticket_fields_settled = True
 
     def _set_ticket_values(self, record: TicketRecord, ticket_data: dict[str, Any],
                            existing: Record | None, updated_at: int | None) -> None:

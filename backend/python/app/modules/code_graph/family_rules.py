@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
-from app.modules.code_graph.resolvers import c_family, csharp, php, rust
+from app.modules.code_graph.resolvers import c_family, csharp, jvm, php, rust
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
@@ -94,7 +94,8 @@ class FamilyRules:
     # for `class:oatpp.base.Environment`), not only as `Type.method` (C/C++).
     out_of_line_under_namespaces: bool = False
     # The types a name (with an optional qualifier) can mean in a file, beyond its own and its
-    # bindings: what a C++ file sees through its includes (`Environment::tick()`, `Conn* c; c->open()`).
+    # bindings: what a C++ file sees through its includes (`Environment::tick()`, `Conn* c; c->open()`), a JVM
+    # file its own package.
     type_scope: Callable[[SymbolIndex, str, str, str | None], list[str]] | None = None
     # A file's IMPORTS_FROM facts stay on its nodes, as builds read them for files they are not re-resolving
     # (C/C++: a file sees what its includes include, transitively).
@@ -130,6 +131,24 @@ class FamilyRules:
     # A type reference's type-argument count picks among same-named types (C# `IHandler<T>` and `IHandler`
     # are two types; the parser strips arity from both names).
     disambiguate_repeats_by_arity: bool = False
+    # Whether a qualified base (`class A < ActiveRecord::Base`) whose qualifier pins no repo type is outside the
+    # repo, never a bare-name guess: Ruby has no import facts to mark `ActiveRecord` external, so a repo-unique
+    # `Admin::Base` would win. An unqualified `< Base` is still name-guessed.
+    # A qualified constructor (`ActiveSupport::Concern.new`) follows the same rule: a call to the pinned class or none.
+    qualified_types_pin_or_external: bool = False
+    # Whether a bare lowercase call (`validate`, `params`) that the class chain (own, inherited and mixed-in methods)
+    # does not place may still reach a top-level definition of its own file only, never another file's by import or
+    # name: Ruby reads a bare name as `self.name`, and Rails' `params`/`errors` come from library classes.
+    bare_calls_stay_in_scope: bool = False
+    # Whether a module is a base the type chain walks (a Ruby `include`d module's methods are the class's own).
+    modules_are_mixins: bool = False
+    # Whether a constant receiver (`User.active`, `Admin::User.new`, a local typed `User`) names a class or module by
+    # Ruby's constant lookup: lexical nesting, then the top level; a call on it reaches its class-level methods.
+    constant_receivers: bool = False
+    # (calling file, a type `type_scope` found for it) -> whether that type is only a guess from the path, so a call
+    # through it is INFERRED (JVM: another module's same-named package; Kotlin explicit imports are read only to drop a
+    # same-package type the file imports from elsewhere).
+    scoped_type_is_guess: Callable[[str, str], bool] | None = None
 
 
 _DEFAULT = FamilyRules()
@@ -143,7 +162,8 @@ _RULES: dict[str, FamilyRules] = {
     "js": FamilyRules(lexical_module_scope=True, module_binding_is_the_module=True, module_may_be_callable=True,
                       top_level_fields_uncallable=True),
     "go": FamilyRules(bare_call_reaches_method="never", bare_names_from_imported_modules=False),
-    "jvm": FamilyRules(bare_call_reaches_method="same_class"),
+    "jvm": FamilyRules(bare_call_reaches_method="same_class", type_scope=jvm.package_types,
+                       scoped_type_is_guess=jvm.in_other_module),
     "csharp": FamilyRules(bare_call_reaches_method="same_class",
                           super_receivers=frozenset({"super()", "super", "base"}),
                           implicit_scope=csharp.namespace_scope, scope_levels=csharp.scope_levels,
@@ -172,6 +192,9 @@ _RULES: dict[str, FamilyRules] = {
                      resident_imports=True, macro_scope=c_family.include_scope, includers=c_family.includers,
                      same_unit=c_family.same_unit, implicit_member_receivers=True,
                      qualified_callees=c_family.qualified_callees, evaluated_receivers=True),
+    # Ruby: a bare call is `self.name()` (Java's rule), and a lowercase one never leaves the class chain or its file.
+    "ruby": FamilyRules(bare_call_reaches_method="same_class", qualified_types_pin_or_external=True,
+                        bare_calls_stay_in_scope=True, modules_are_mixins=True, constant_receivers=True),
 }
 
 

@@ -3593,6 +3593,8 @@
       },
       "modelPickerSelected": "Selected models ({{count}})",
       "modelPickerSelectedHint": "Each model is checked and saved on its own. Set its name, context length, and capabilities here.",
+      "defaultEffortPlatform": "Platform default",
+      "defaultEffortHint": "Used when a chat or agent does not choose one. Models without such a setting ignore it.",
       "modelPickerFieldFor": "{{field}} for {{model}}",
       "modelPickerDefaultFor": "Make {{model}} the default",
       "modelPickerRemoveFor": "Remove {{model}}",

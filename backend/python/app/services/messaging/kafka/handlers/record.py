@@ -297,6 +297,7 @@ from app.utils.user_errors import (
     ENRICHMENT_STOPPED_CONNECTOR_REMOVED,
     FIELDS_ONLY_NOTHING_TO_INDEX,
     FOLDER_NOTHING_TO_INDEX,
+    GENERATED_SYMBOLS_ONLY,
     RETRIES_EXHAUSTED,
     SERVER_TOO_BUSY,
     SOURCE_FILE_TOO_LARGE,
@@ -2642,6 +2643,26 @@ class RecordEventHandler(BaseEventService):
                 event=IndexingEvent.INDEXING_COMPLETE,
                 data=PipelineEventData(record_id=record_id),
             )
+            return
+
+        if record.get("reason") == GENERATED_SYMBOLS_ONLY:
+            # Generated code indexed for navigation only has no vectors to rebuild: its stored blocks must not be embedded now.
+            note(outcome="skipped", reason="symbols_only")
+            status = record.get("indexingStatus")
+            if status != ProgressStatus.COMPLETED.value:
+                # The rebuild reset it to NOT_STARTED (the reason kept): settle it again, unless a newer run or a new revision
+                # (which keeps the status and brings its own event) has changed it since.
+                await self.event_processor.graph_provider.update_node_fields_if_match(
+                    record_id, CollectionNames.RECORDS.value, {"indexingStatus": ProgressStatus.COMPLETED.value},
+                    {
+                        "indexingStatus": status,
+                        "externalRevisionId": record.get("externalRevisionId"),
+                        "virtualRecordId": record.get("virtualRecordId"),
+                        "contentRev": record.get("contentRev"),
+                    },
+                )
+            yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+            yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
             return
 
         sink = getattr(self.event_processor, "sink_orchestrator", None)

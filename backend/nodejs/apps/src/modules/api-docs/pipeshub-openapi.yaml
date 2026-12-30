@@ -37078,6 +37078,9 @@ components:
             $ref: '#/components/schemas/ErrorResponse'
     CodeGraphUnavailable:
       description: The query service could not be reached, or could not check access or read the graph. Never an empty result.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/Retry-After'
       content:
         application/json:
           schema:
@@ -102973,7 +102976,10 @@ paths:
                         graph_status:
                           type: string
                           enum: [never_built, building, ready, stale, waiting_on_indexing, retrying, failed, too_large, partial, waiting_on_memory, deferred_disk, unknown]
-                          description: State of the repository's code graph; `unknown` when its build state could not be read.
+                          description: State of the repository's code graph. `waiting_on_indexing` replaces `ready` or `stale` while files of the repository are still indexing (the edges may not include them yet); any other stored state (`partial`, `failed`, `never_built`, ...) is reported as it is, also while files index. A build that found files indexing can also leave `waiting_on_indexing` stored until the next build starts, so it is not a live indexing flag. `unknown` when the build state or the indexing check could not be read.
+                        graph_commit:
+                          type: string
+                          description: The graph covers at least this commit, the one the connector had synced when the last automatic build that left no file out and had a synced commit began, for the files that were indexed; a file with indexing off, or one whose indexing failed, adds nothing to the graph and does not hold the build back. A later build without a synced commit, and a manual build, leave the earlier value as it is. It can lag `indexed_commit` after a sync that changed no code file. Absent until such a build has run, or when the build state could not be read; its absence alone does not mean no build has run.
                         last_built_at:
                           type: integer
                           format: int64
@@ -103008,6 +103014,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: The query service could not be reached, or could not read the graph.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
           content:
             application/json:
               schema:
@@ -112129,6 +112138,9 @@ paths:
         `code:read`.
         The repository check fails open: when the query service answers it with an error other
         than `401` or `403`, times out or cannot be reached, the tools are listed anyway.
+        A code-graph tool call whose answer was a `503` with a `Retry-After` (the graph could not
+        answer) is an error result whose JSON also holds `retry_after_s`, the seconds to wait. Each
+        tool call waits at most 60 s for the query service.
 
         An OAuth access token or personal access token that does not hold both `kb:write` and
         `kb:upload` is offered the read-only tools only; session tokens get every tool.

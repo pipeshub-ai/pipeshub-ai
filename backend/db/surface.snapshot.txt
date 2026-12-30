@@ -2396,6 +2396,7 @@ func graph.records_by_weburl(text[]) owner=pipeshub_vetted_graph secdef=true lea
 func graph.records_changed_since(text,bigint,bigint,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=685bb72938fa77dbb3de566cb3092bbc ext=-
 func graph.records_count_by_group(text,text[],text) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=9f70be44691c4a7224de0bbc88e3f2d1 ext=-
 func graph.records_count_by_status(text,text[],text[],boolean) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=91b0221b0a56fa3a6e45b3572af0a70a ext=-
+func graph.records_exist_by_group(text,text[],text) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=64bdef5379d484d246a74e8eac407e6d ext=-
 func graph.records_indexed_since(text,text[],bigint) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=a67cd21fccbab11c4f91496463a04492 ext=-
 func graph.records_needing_projection(text,text,bigint,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=7a0f21add4638f35128ab59735077dff ext=-
 func graph.records_owed_due(text,bigint,integer,bigint,text) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=a64993e7266cf15ad44f796a06435a20 ext=-
@@ -2677,6 +2678,9 @@ funcacl graph.records_count_by_group(text,text[],text) pipeshub_query EXECUTE
 funcacl graph.records_count_by_status(text,text[],text[],boolean) pipeshub_connectors EXECUTE
 funcacl graph.records_count_by_status(text,text[],text[],boolean) pipeshub_indexing EXECUTE
 funcacl graph.records_count_by_status(text,text[],text[],boolean) pipeshub_query EXECUTE
+funcacl graph.records_exist_by_group(text,text[],text) pipeshub_connectors EXECUTE
+funcacl graph.records_exist_by_group(text,text[],text) pipeshub_indexing EXECUTE
+funcacl graph.records_exist_by_group(text,text[],text) pipeshub_query EXECUTE
 funcacl graph.records_indexed_since(text,text[],bigint) pipeshub_connectors EXECUTE
 funcacl graph.records_indexed_since(text,text[],bigint) pipeshub_indexing EXECUTE
 funcacl graph.records_indexed_since(text,text[],bigint) pipeshub_query EXECUTE

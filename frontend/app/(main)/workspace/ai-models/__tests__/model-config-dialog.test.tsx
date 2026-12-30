@@ -1017,3 +1017,93 @@ describe('adding several models with a sign-in that takes no key', () => {
     expect(api.batchAddModels.mock.calls[0][0].configuration).toEqual({ authMethod: 'entraId' });
   });
 });
+
+describe('ModelConfigDialog default reasoning effort', () => {
+  const effortField = field('defaultReasoningEffort', {
+    fieldType: 'SELECT',
+    displayName: 'Default reasoning effort',
+    placeholder: 'from the server',
+    options: [
+      { value: 'low', label: 'from the server' },
+      { value: 'medium', label: 'Medium' },
+    ],
+    showWhen: { field: 'isReasoning', equals: 'true' },
+  });
+  const provider = {
+    ...MANUAL_PROVIDER,
+    fields: { text_generation: [...MANUAL_PROVIDER.fields.text_generation, effortField] },
+  } as unknown as AIModelProvider;
+  const effort = () => screen.queryByRole('combobox', { name: /Default reasoning effort/ });
+  const saved = (defaultReasoningEffort: string) =>
+    ({
+      modelKey: 'k1',
+      provider: 'azureAI',
+      modelType: 'llm',
+      isDefault: false,
+      isReasoning: true,
+      configuration: { model: 'm1', defaultReasoningEffort },
+      configuredFields: ['apiKey', 'model', 'defaultReasoningEffort'],
+    }) as unknown as ConfiguredModel;
+  const pick = async (label: string, select = effort()!) => {
+    fireEvent.keyDown(select, { key: 'Enter' });
+    const option = await screen.findByRole('option', { name: label });
+    fireEvent.keyDown(option, { key: 'Enter' });
+  };
+  const configurationSent = async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Update model' }));
+    await waitFor(() => expect(api.updateProvider).toHaveBeenCalledTimes(1));
+    return api.updateProvider.mock.calls[0][2].configuration;
+  };
+
+  beforeEach(() => api.updateProvider.mockResolvedValue({}));
+
+  it('shows with Reasoning on only', () => {
+    renderDialog(vi.fn(), vi.fn(), { provider });
+    expect(effort()!.textContent).toBe('Platform default');
+    fireEvent.click(screen.getByRole('switch', { name: 'Reasoning' }));
+    expect(effort()).toBeNull();
+  });
+
+  it('keeps an effort chosen before the model, for every model added', async () => {
+    renderDialog(vi.fn(), vi.fn(), { provider });
+    await pick('Low');
+    addModelIds(['model-a']);
+    expect(effort()!.textContent).toBe('Low');
+    addModelIds(['model-b']);
+    for (const id of ['model-a', 'model-b']) {
+      expect(screen.getByRole('combobox', { name: `Default reasoning effort for ${id}` }).textContent).toBe('Low');
+    }
+  });
+
+  it('sets the effort of each model when several are added', async () => {
+    api.batchAddModels.mockResolvedValue(undefined);
+    renderDialog(vi.fn(), vi.fn(), { provider });
+    fireEvent.change(screen.getByPlaceholderText('API key'), { target: { value: 'sk-1' } });
+    await pick('Low');
+    addModelIds(['model-a', 'model-b', 'model-c']);
+    const row = (id: string) => screen.queryByRole('combobox', { name: `Default reasoning effort for ${id}` });
+    await pick('Medium', row('model-b')!);
+    await pick('Platform default', row('model-c')!);
+    fireEvent.click(screen.getByRole('switch', { name: 'Reasoning for model-a' }));
+    expect(row('model-a')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Add model' }));
+    await waitFor(() => expect(api.batchAddModels).toHaveBeenCalledTimes(1));
+    const body = api.batchAddModels.mock.calls[0][0];
+    expect(body.configuration).toEqual({ apiKey: 'sk-1' });
+    expect(body.models[1].configuration).toEqual({ defaultReasoningEffort: 'medium' });
+    expect(body.models[2].configuration?.defaultReasoningEffort).toBeUndefined();
+  });
+
+  it('saves the chosen effort', async () => {
+    renderDialog(vi.fn(), vi.fn(), { provider, mode: 'edit', editModel: saved('') });
+    await pick('Medium');
+    expect((await configurationSent()).defaultReasoningEffort).toBe('medium');
+  });
+
+  it('shows the saved effort and can go back to the platform default', async () => {
+    renderDialog(vi.fn(), vi.fn(), { provider, mode: 'edit', editModel: saved('low') });
+    expect(effort()!.textContent).toBe('Low');
+    await pick('Platform default');
+    expect((await configurationSent()).defaultReasoningEffort).toBe('');
+  });
+});

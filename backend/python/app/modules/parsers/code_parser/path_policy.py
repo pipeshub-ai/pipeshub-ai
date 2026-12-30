@@ -17,6 +17,8 @@ from functools import cached_property
 from typing import TYPE_CHECKING, NamedTuple
 
 from app.modules.parsers.code_parser.file_role import (
+    FileRole,
+    classify_file_role,
     is_sensitive_path,
     should_index_code_file,
     should_index_code_folder,
@@ -29,11 +31,12 @@ from app.modules.parsers.code_parser.path_match import (
     tokens_select,
     tokens_viable,
 )
+from app.modules.parsers.code_parser.routing import has_grammar
 
 if TYPE_CHECKING:
     import re
 
-__all__ = ["BUILTIN_RULES_VERSION", "EXCLUDE_MEANING_VERSION", "PathPolicy", "exclude_meaning_stale"]
+__all__ = ["BUILTIN_RULES_VERSION", "EXCLUDE_MEANING_VERSION", "PathPolicy", "exclude_meaning_stale", "rules_key"]
 
 # Bump when an Exclude Paths entry that was already saved can select different paths than it did (the matcher's rules changed). A repository
 # whose last sync read the entries under an older version is walked in full once, so the records the new reading excludes are removed: an
@@ -44,13 +47,19 @@ EXCLUDE_MEANING_VERSION = 2
 # Bump when the built-in rules (``file_role``) keep or drop a path they did not before. A commit refused under the old rules is remembered
 # with a hash of the admin's filters and this number, so it is listed again once the rules change rather than staying refused until its
 # commit or the filters change.
-BUILTIN_RULES_VERSION = 1
+# 2: `gen/` is judged by content, and generated files get a record when the connector indexes generated code.
+BUILTIN_RULES_VERSION = 2
 
 
 def exclude_meaning_stale(exclude_globs: tuple[str, ...], synced_under: object) -> bool:
     """Whether a repository last synced under another reading of its Exclude entries (one full sync is owed). Without entries nothing changed meaning."""
     return bool(exclude_globs) and synced_under != EXCLUDE_MEANING_VERSION
 
+
+
+def rules_key(policy: PathPolicy) -> str:
+    """The built-in rules a walk judged paths under: a repository whose last walk was under another key is walked once in full."""
+    return f"{BUILTIN_RULES_VERSION}:g{int(policy.generated_ok)}"
 
 
 class _Compiled(NamedTuple):
@@ -69,18 +78,36 @@ class PathPolicy:
     # Root-anchored glob pathspecs from the connector's "Include paths" entries for THIS repository. Empty: everything
     # the other rules allow. Exclude, credential and built-in rules always win over an include.
     include_specs: tuple[str, ...] = ()
+    # The connector's "Index Generated Code" switch: generated files get a record (indexed symbols-only) instead of none.
+    generated_ok: bool = False
 
     def keeps_file(self, path: str, name: str | None = None) -> bool:
         if is_sensitive_path(path or name) or self._excluded(path, is_dir=False) or not self.included(path):
             return False
         if self.linguist.forces_in(path):
             return True
-        return should_index_code_file(path, name)[0] and not self.linguist.excludes(path)
+        if not (
+            should_index_code_file(path, name, generated_ok=self.generated_ok)[0]
+            and not self.linguist.excludes(path, generated_ok=self.generated_ok)
+        ):
+            return False
+        # A generated file is kept only for its symbols: one with no grammar (JSON, YAML, Markdown) gets no record, as before.
+        return not self.generated_ok or self.role(path, name) is not FileRole.GENERATED or has_grammar(path)
 
     def keeps_folder(self, path: str) -> bool:
         if self._excluded(path, is_dir=True) or not self.folder_may_hold_included(path):
             return False
-        return should_index_code_folder(path) or self.linguist.may_force_in_under(path)
+        return should_index_code_folder(path, generated_ok=self.generated_ok) or self.linguist.may_force_in_under(path)
+
+    def role(self, path: str, name: str | None = None) -> FileRole:
+        """The record's role: the repo's own linguist mark first (`linguist-generated` is generated; `-linguist-generated` is
+        not, whatever the path looks like), else the path rules."""
+        if self.linguist.generated(path):
+            return FileRole.GENERATED
+        role = classify_file_role(path, name)
+        if role is FileRole.GENERATED and self.linguist.unset_generated(path):
+            return FileRole.SOURCE
+        return role
 
     @cached_property
     def include_tokens(self) -> tuple:

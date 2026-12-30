@@ -60,8 +60,8 @@ def _filters(filters: dict | None, in_filters: dict | None = None) -> list:
 
 
 def _records_by_group(collection: str, filters: dict[str, Any] | None, in_filters: dict[str, list[Any]] | None) -> tuple[str, list[str] | None, str | None] | None:
-    """The arguments of ``graph.records_count_by_group`` when ``count_nodes_by_filters`` asks exactly what it answers (the records of one group, optionally at some
-    statuses, optionally with the org the record carries), else None. Anything else (another key, a value that is not a string) stays on the generic statement."""
+    """The arguments of ``graph.records_count_by_group`` (``records_exist_by_group``) when ``count_nodes_by_filters`` (``has_nodes_by_filters``) asks exactly
+    what it answers (the records of one group, optionally at some statuses, optionally with the org the record carries), else None. Anything else (another key, a value that is not a string) stays on the generic statement."""
     filters = filters or {}
     group = filters.get("recordGroupId")
     if collection != CollectionNames.RECORDS.value or not isinstance(group, str) or not 1 <= len(group) <= 200 or not set(filters) <= {"recordGroupId", "orgId"}:
@@ -328,6 +328,46 @@ CODE_FILE_SCOPE_FILL_SQL = """/* pipeshub:graph.backfill_code_file_scope_page */
     RETURNING 1) SELECT count(*) FROM u"""
 
 
+# Statements are literals (the runtime's SQL lint): the guarded twin of the record-scoped block delete repeats it with
+# ``NOT EXISTS`` a record with the id, in any state. One DELETE of edges: an edge with both ends in b (blocks of one file, a
+# self-loop) must not be the target of two sub-statements.
+DELETE_BLOCKS_FOR_RECORDS_SQL = """/* pipeshub:graph.delete_blocks_for_records */ WITH b AS (
+  SELECT id FROM graph.nodes n0 WHERE n0.org_id = $1 AND coll = 'blocks' AND doc->>'recordId' = ANY($2::text[])),
+  de AS (DELETE FROM graph.edges e WHERE e.org_id = $1 AND ((e.from_coll = 'blocks' AND e.from_id IN (SELECT id FROM b))
+         OR (e.to_coll = 'blocks' AND e.to_id IN (SELECT id FROM b))) RETURNING 1),
+  d AS (DELETE FROM graph.nodes n USING b WHERE n.org_id = $1 AND n.coll = 'blocks' AND n.id = b.id RETURNING 1)
+  SELECT count(*) FROM d"""
+DELETE_BLOCKS_OF_GONE_RECORDS_SQL = """/* pipeshub:graph.delete_blocks_for_records */ WITH b AS (
+  SELECT id FROM graph.nodes n0 WHERE n0.org_id = $1 AND coll = 'blocks' AND doc->>'recordId' = ANY($2::text[])
+    AND NOT EXISTS (SELECT 1 FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = n0.doc->>'recordId')),
+  de AS (DELETE FROM graph.edges e WHERE e.org_id = $1 AND ((e.from_coll = 'blocks' AND e.from_id IN (SELECT id FROM b))
+         OR (e.to_coll = 'blocks' AND e.to_id IN (SELECT id FROM b))) RETURNING 1),
+  d AS (DELETE FROM graph.nodes n USING b WHERE n.org_id = $1 AND n.coll = 'blocks' AND n.id = b.id RETURNING 1)
+  SELECT count(*) FROM d"""
+# The orphan sweep: one page of blocks by the primary key (the recordId index is hash-ordered), and the orphans among them
+# counted or deleted with the record checked again and the age floor.
+ORPHAN_BLOCKS_PAGE_SQL = """/* pipeshub:graph.orphan_blocks_page */ SELECT id, doc->>'recordId' AS rid
+  FROM graph.nodes WHERE org_id = $1 AND coll = 'blocks' AND id > $2 ORDER BY id LIMIT $3"""
+ORPHAN_BLOCKS_RECORDS_SQL = """/* pipeshub:graph.orphan_blocks_records */ SELECT id FROM graph.nodes
+  WHERE org_id = $1 AND coll = 'records' AND id = ANY($2::text[])"""
+ORPHAN_BLOCKS_COUNT_SQL = """/* pipeshub:graph.orphan_blocks_count */ SELECT count(*) FROM (
+  SELECT id FROM graph.nodes n0 WHERE n0.org_id = $1 AND coll = 'blocks' AND id = ANY($2::text[])
+    AND doc->>'recordId' = ANY($3::text[]) AND coalesce((doc->>'updatedAtTimestamp')::bigint, 0) < $4
+    AND NOT EXISTS (SELECT 1 FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = n0.doc->>'recordId')) s"""
+# Run first in the delete's unit: under READ COMMITTED the DELETE alone re-checks only the row it locks, not the age its CTE read, so a
+# block refreshed while it waited would go. Locked, the next statement reads the committed row.
+ORPHAN_BLOCKS_LOCK_SQL = """/* pipeshub:graph.orphan_blocks_lock */ SELECT id FROM graph.nodes
+  WHERE org_id = $1 AND coll = 'blocks' AND id = ANY($2::text[]) ORDER BY id FOR UPDATE"""
+ORPHAN_BLOCKS_DELETE_SQL = """/* pipeshub:graph.delete_orphan_blocks */ WITH b AS (
+  SELECT id FROM graph.nodes n0 WHERE n0.org_id = $1 AND coll = 'blocks' AND id = ANY($2::text[])
+    AND doc->>'recordId' = ANY($3::text[]) AND coalesce((doc->>'updatedAtTimestamp')::bigint, 0) < $4
+    AND NOT EXISTS (SELECT 1 FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = n0.doc->>'recordId')),
+  de AS (DELETE FROM graph.edges e WHERE e.org_id = $1 AND ((e.from_coll = 'blocks' AND e.from_id IN (SELECT id FROM b))
+         OR (e.to_coll = 'blocks' AND e.to_id IN (SELECT id FROM b))) RETURNING 1),
+  d AS (DELETE FROM graph.nodes n USING b WHERE n.org_id = $1 AND n.coll = 'blocks' AND n.id = b.id RETURNING 1)
+  SELECT count(*) FROM d"""
+
+
 class CodeGraphMixin(PgBase):
     async def _sweep_orgs(self) -> list[str | None]:
         """``[None]`` under an org context (the ambient org); under a system context (the indexing tick's sweeps) every organisation, through the
@@ -432,6 +472,11 @@ class CodeGraphMixin(PgBase):
     async def has_nodes_by_filters(self, collection: str, filters: dict[str, Any] | None = None, in_filters: dict[str, list[Any]] | None = None,
                                    transaction: str | None = None) -> bool:
         org = current_org_id()
+        if (group := _records_by_group(collection, filters, in_filters)) is not None:
+            # Whether a repository is still indexing, asked by every code-graph answer and once per finished file: the generic statement below reads every
+            # record of the org when none matches, a count the group's whole backlog. The function stops at the first index entry.
+            return bool(await self._q(lambda tx: tx.fetchval(
+                "/* pipeshub:graph.records_exist_by_group */ SELECT graph.records_exist_by_group($1, $2, $3)", *group), transaction))
         keys, vals, ins = _filters(filters, in_filters)
         return bool(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.has_nodes_by_filters */ SELECT EXISTS (SELECT 1 FROM graph.nodes n
             WHERE n.org_id = $1 AND n.coll = $2
@@ -861,18 +906,41 @@ class CodeGraphMixin(PgBase):
         return page, (page[-1]["_key"] if len(page) == limit else None)
 
     # ---- blocks --------------------------------------------------------------------------------------------------
-    async def delete_blocks_for_records(self, record_ids: list[str], transaction: str | None = None) -> int:
+    async def delete_blocks_for_records(
+        self, record_ids: list[str], transaction: str | None = None, *, only_if_record_gone: bool = False,
+        raise_edge_errors: bool = False,  # one statement removes a block and its edges
+    ) -> int:
         org = current_org_id()
         if not record_ids:
             return 0
         # Blocks are found by recordId, so this is right before or after the record goes; every edge of a block goes with it (DETACH DELETE).
-        return int(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.delete_blocks_for_records */ WITH b AS (
-            SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = 'blocks' AND doc->>'recordId' = ANY($2::text[])),
-          -- one DELETE: an edge with both ends in b (blocks of one file, a self-loop) must not be the target of two sub-statements
-          de AS (DELETE FROM graph.edges e WHERE e.org_id = $1 AND ((e.from_coll = 'blocks' AND e.from_id IN (SELECT id FROM b))
-                 OR (e.to_coll = 'blocks' AND e.to_id IN (SELECT id FROM b))) RETURNING 1),
-          d AS (DELETE FROM graph.nodes n USING b WHERE n.org_id = $1 AND n.coll = 'blocks' AND n.id = b.id RETURNING 1)
-          SELECT count(*) FROM d""", org, record_ids), transaction, write=True) or 0)
+        sql = DELETE_BLOCKS_OF_GONE_RECORDS_SQL if only_if_record_gone else DELETE_BLOCKS_FOR_RECORDS_SQL
+        return int(await self._q(lambda tx: tx.fetchval(sql, org, record_ids), transaction, write=True) or 0)
+
+    async def delete_orphan_blocks(
+        self, org_id: str, *, after: Any, limit: int, older_than_ms: int, dry_run: bool,  # noqa: ANN401
+    ) -> dict[str, Any]:
+        """See ``IGraphDBProvider.delete_orphan_blocks``."""
+        after = after if isinstance(after, str) else ""
+        page = await self._q(lambda tx: tx.fetch(ORPHAN_BLOCKS_PAGE_SQL, org_id, after, max(1, int(limit))), None)
+        if not page:
+            return {"examined": 0, "deleted": 0, "records": [], "next": None}
+        ids = [r["id"] for r in page if r["rid"]]
+        rids = sorted({r["rid"] for r in page if r["rid"]})
+        live = await self._q(lambda tx: tx.fetch(ORPHAN_BLOCKS_RECORDS_SQL, org_id, rids), None) if rids else []
+        orphans = sorted(set(rids) - {r["id"] for r in live})
+        deleted = 0
+        if orphans:
+            args = (org_id, ids, orphans, older_than_ms)
+            if dry_run:
+                deleted = int(await self._q(lambda tx: tx.fetchval(ORPHAN_BLOCKS_COUNT_SQL, *args), None) or 0)
+            else:
+                async def run(tx: Any) -> int:  # noqa: ANN401
+                    await tx.fetch(ORPHAN_BLOCKS_LOCK_SQL, org_id, ids)
+                    return await tx.fetchval(ORPHAN_BLOCKS_DELETE_SQL, *args)
+
+                deleted = int(await self._q(run, None, write=True) or 0)
+        return {"examined": len(page), "deleted": deleted, "records": orphans, "next": page[-1]["id"] if len(page) >= limit else None}
 
     async def backfill_block_name_folded(self, limit: int = 5000) -> int:
         current_or_system()

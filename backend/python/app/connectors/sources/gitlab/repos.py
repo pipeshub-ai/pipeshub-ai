@@ -18,6 +18,7 @@ import asyncio
 import base64
 import bisect
 import contextlib
+import hashlib
 import itertools
 import json
 import math
@@ -60,6 +61,7 @@ from app.connectors.core.registry.code_indexing_flags import (
     code_branch,
     code_exclude_globs,
     code_indexing_flags,
+    generated_files_enabled,
 )
 from app.connectors.core.registry.code_repo_entries import (
     code_include_for,
@@ -78,18 +80,21 @@ from app.models.entities import (
 from app.modules.code_graph.synced_commit import record_synced_commit
 from app.modules.parsers.code_parser.file_role import (
     FileRole,
-    classify_file_role,
     is_sensitive_path,
+    is_test_location,
 )
 from app.modules.parsers.code_parser.gitattributes import (
     LinguistExclusions,
+    nested_gitattributes_paths,
     parse_linguist_exclusions,
+    with_nested,
 )
 from app.modules.parsers.code_parser.lang_config import detect_language
 from app.modules.parsers.code_parser.path_policy import (
     EXCLUDE_MEANING_VERSION,
     PathPolicy,
     exclude_meaning_stale,
+    rules_key,
 )
 from app.services.graph_db.common.record_visibility import (
     in_connector_trash,
@@ -99,6 +104,8 @@ from app.utils.error_class import log_skipped_part
 from app.utils.user_errors import unsupported_file_type
 
 from .code_scheme import (
+    FIELD_WALKED_NESTED,
+    FIELD_WALKED_RULES,
     current_folder_policy,
     folder_policy_current,
     read_code_scheme,
@@ -197,6 +204,8 @@ class LinguistRead(NamedTuple):
 
     state: Literal["absent", "rules", "failed"]
     rules: LinguistExclusions = LinguistExclusions()
+    # The root's rules with the nested `.gitattributes` after them; None when there are none (the API path reads the root only).
+    nested: LinguistExclusions | None = None
 
 
 PENDING_STATUSES: Final = frozenset({"NOT_STARTED", "QUEUED", "IN_PROGRESS", "PAUSED"})
@@ -252,6 +261,15 @@ class WalkOutcome(Enum):
     RESTART = "restart"  # the saved position could not be used (nothing was written); the caller walks from the first page
 
 
+def _nested_digest(rules: LinguistExclusions | None) -> str:
+    """The rules a git listing read with nested `.gitattributes` (the root's first), as a short digest; "" with none."""
+    found = getattr(rules, "rules", None) or ()
+    if not found:
+        return ""
+    text = "\n".join(f"{getattr(regex, 'pattern', regex)}:{sorted(attrs)}" for regex, attrs in found)
+    return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()[:16]
+
+
 class ReposSync:
     """Handles repository (code-file) synchronisation for ``GitLabConnector``."""
 
@@ -262,6 +280,13 @@ class ReposSync:
         self._sizes: dict[int, tuple[float, int | None]] = {}
         # Per project, loaded at the start of each run.
         self._policy = _BUILT_IN_POLICY
+        # Switch off: the policy with the nested rules, which only holds back new code records (OQ-12 interim (b)).
+        self._new_only: PathPolicy | None = None
+        # Projects whose last complete walk was under other built-in rules (``walkedRules``): their next checkpoint write,
+        # which follows a complete walk, stamps the current key.
+        self._rules_stale: set[int] = set()
+        # The nested-rules digest each project's git listing read this run, written with the walk stamp.
+        self._nested_now: dict[int, str] = {}
         # False while a project's .gitattributes could not be read: its folders are then kept as stored.
         self._rules_known = True
         # What each project syncs this run (its pin's commit or its branch's head), and the include specs and the ref its links name.
@@ -422,7 +447,12 @@ class ReposSync:
         falling back to a full sync when the compare fails."""
         c = self.c
         # An unreadable Exclude entry stops the project before anything is read, not just before anything is written.
-        self._policy = PathPolicy(exclude_globs=code_exclude_globs(c.sync_filters))
+        generated_ok = generated_files_enabled(c.indexing_filters)
+        self._policy = PathPolicy(exclude_globs=code_exclude_globs(c.sync_filters), generated_ok=generated_ok)
+        self._new_only = None
+        # Both are judged again below; a cut walk's leftovers must not let an API run (which reads no nested rules) stamp them.
+        self._rules_stale.discard(project_id)
+        self._nested_now.pop(project_id, None)
         for pattern, why in self._policy.legacy_patterns:
             self.logger.warning(
                 "Exclude path %r for project %s is not matched exactly as git would (%s); it keeps its old meaning.",
@@ -536,6 +566,12 @@ class ReposSync:
             # Saved Exclude entries are read differently than when this project was last synced: only a walk removes what they now exclude.
             self.logger.info("Exclude Paths of project %s are read differently now; walking the whole tree", project_id)
             last_sha = None
+        if not await self._walked_rules_current(project_id):
+            self._rules_stale.add(project_id)
+            if last_sha is not None:
+                # Files the rules now keep (or drop) are found only by a walk: an incremental sync looks at the files a commit touches.
+                self.logger.info("Built-in path rules of project %s changed; walking the whole tree", project_id)
+                last_sha = None
 
         # Git lists and diffs the repository when it may and can; the API path below is the fallback. A run with nothing to do
         # (the head is the checkpoint) reads nothing from git.
@@ -568,11 +604,25 @@ class ReposSync:
                 await self.git.listed_ok(project_id)
         else:
             linguist_read = await self._load_linguist_exclusions(project_id, current_sha)
+        nested = getattr(linguist_read, "nested", None)
         self._policy = PathPolicy(
-            linguist=getattr(linguist_read, "rules", None) or LinguistExclusions(),
+            linguist=(nested if generated_ok and nested is not None else getattr(linguist_read, "rules", None)) or LinguistExclusions(),
             exclude_globs=code_exclude_globs(c.sync_filters),
             include_specs=include,
+            generated_ok=generated_ok,
         )
+        # OQ-12 interim (b), pending the user: switch off, nested rules never remove a record; they only hold back new ones.
+        self._new_only = PathPolicy(
+            linguist=nested, exclude_globs=self._policy.exclude_globs, include_specs=include,
+        ) if nested is not None and not generated_ok else None
+        if session is not None:
+            # Only a git listing reads the nested files (the API path reads the root alone), so only it compares them.
+            self._nested_now[project_id] = digest = _nested_digest(nested)
+            if last_sha is not None and not await self._walked_nested_current(project_id, digest):
+                self._rules_stale.add(project_id)
+                # A changed nested file may keep, drop or re-role files the commit does not touch: only a walk finds them.
+                self.logger.info("Nested .gitattributes of project %s changed; walking the whole tree", project_id)
+                last_sha = None
         # An unknown read (a mock, or a failure) never lets a folder go: only a known answer judges them.
         rules_known = getattr(linguist_read, "state", "failed") != "failed"
         self._rules_known = rules_known
@@ -789,17 +839,32 @@ class ReposSync:
             self.c.note_sync_problem(f"code of project {project_path}: the repository could not be read through git ({cause}); changes are pending")
 
     async def _gitattributes_from_git(self, session: GitSession, project_path: str) -> LinguistRead | None:
-        """The root ``.gitattributes`` rules from the listing (its blob id) and one capped fetch of its bytes. A file absent from the
-        listing means no rules; one listed whose bytes cannot be had is ``None``."""
-        sha = next((e.sha.decode() for e in await session.entries() if e.path == GITATTRIBUTES.encode() and e.kind == b"blob"), None)
-        if sha is None:
+        """The root and nested ``.gitattributes`` rules from the listing (their blob ids) and one capped fetch of each one's bytes. No
+        file in the listing means no rules; one listed whose bytes cannot be had is ``None``. Past the nested caps the shallowest
+        files that fit are read, with a warning: the rules are still known, and the project syncs."""
+        blobs = {e.path.decode("utf-8", "surrogateescape"): e.sha.decode() for e in await session.entries() if e.kind == b"blob"}
+        root = LinguistExclusions()
+        found = False
+        if (sha := blobs.get(GITATTRIBUTES)) is not None:
+            data = await self.git.read_gitattributes(session, sha, project_path)
+            if data is None:
+                return None
+            if data:
+                found = True
+                root = parse_linguist_exclusions(data.decode("utf-8", errors="replace"))
+        nested_paths, _complete = nested_gitattributes_paths(blobs)
+        files: dict[str, str] = {}
+        for path in nested_paths:
+            data = await self.git.read_gitattributes(session, blobs[path], project_path)
+            if data is None:
+                return None
+            files[path] = data.decode("utf-8", errors="replace")
+        if not found and not any(files.values()):
             return LinguistRead("absent")
-        data = await self.git.read_gitattributes(session, sha, project_path)
-        if data is None:
-            return None
-        if not data:
-            return LinguistRead("absent")
-        return LinguistRead("rules", parse_linguist_exclusions(data.decode("utf-8", errors="replace")))
+        rules, complete = with_nested(root, files)
+        if not complete or not _complete:
+            self.logger.warning("Project %s: nested .gitattributes beyond the first ones that fit the cap are not read", project_path)
+        return LinguistRead("rules", root, rules if any(files.values()) else None)
 
     async def _gitlab_folder_listing(self, project_path: str, ref: str, parent: str, recursive: bool = False) -> list[GlEntry] | None:  # noqa: FBT001, FBT002
         """GitLab's own listing of one folder: how it spells the names under it (``recursive``: everything below it, each entry's ``name`` its
@@ -886,6 +951,9 @@ class ReposSync:
         limits = WalkLimits.from_env()
         source = SOURCE_GIT if session is not None else SOURCE_API
         fingerprint = policy_fingerprint(self._policy, EXCLUDE_MEANING_VERSION, rules_known=self._rules_known)
+        if self._new_only is not None:
+            # Switch off, nested rules decide which new records are stored: a walk saved under other ones would skip its earlier pages.
+            fingerprint += ":n" + policy_fingerprint(self._new_only, EXCLUDE_MEANING_VERSION)[:12]
         try:
             state = await read_walk(c.record_sync_point, project_id)
         except Exception as e:
@@ -1124,6 +1192,7 @@ class ReposSync:
         code_files, test_files = code_indexing_flags(c.indexing_filters)
         return filter_digest(
             excludes=code_exclude_globs(c.sync_filters), branch=code_branch(c.sync_filters), code_files=code_files, test_files=test_files,
+            generated_files=generated_files_enabled(c.indexing_filters),
         )
 
     async def _content_step(
@@ -1397,6 +1466,13 @@ class ReposSync:
                 self.c.record_sync_point, project_id, stampV=STAMP_VERSION, stampNonce=nonce, stampSha=commit_sha,
                 stampPath=project_path,
             )
+        if project_id in self._rules_stale:
+            # A run that found the stamp stale walked in full before any checkpoint write (a walk that does not complete writes none).
+            stamp: dict[str, str] = {FIELD_WALKED_RULES: rules_key(self._policy)}
+            if project_id in self._nested_now:
+                stamp[FIELD_WALKED_NESTED] = self._nested_now[project_id]
+            await write_code_scheme(self.c.record_sync_point, project_id, **stamp)
+            self._rules_stale.discard(project_id)
         await self._record_synced_commit(project_id, commit_sha)
         if self._dates is not None:
             # A sync can store new records at the head already walked (a walk at the same commit): the next date pass reads them.
@@ -1586,6 +1662,26 @@ class ReposSync:
     # ------------------------------------------------------------------
     # Skipped-tree clean-up (folders stored before the rules skipped them)
     # ------------------------------------------------------------------
+
+    async def _walked_rules_current(self, project_id: int) -> bool:
+        """Whether the project's last complete walk was under this run's built-in rules (``walkedRules``). A failed read is not
+        current: the project is walked (a walk under the right rules costs time, a missed one leaves files out)."""
+        try:
+            stored = await read_code_scheme(self.c.record_sync_point, project_id)
+        except Exception as e:
+            self.logger.warning("Could not read the walk rules of project %s; walking it: %s", project_id, e)
+            return False
+        return stored.get(FIELD_WALKED_RULES) == rules_key(self._policy)
+
+    async def _walked_nested_current(self, project_id: int, digest: str) -> bool:
+        """Whether the project's last complete walk read these nested rules (``walkedNested``; missing reads as none). A failed
+        read is not current, as for ``_walked_rules_current``."""
+        try:
+            stored = await read_code_scheme(self.c.record_sync_point, project_id)
+        except Exception as e:
+            self.logger.warning("Could not read the walk rules of project %s; walking it: %s", project_id, e)
+            return False
+        return (stored.get(FIELD_WALKED_NESTED) or "") == digest
 
     async def _note_folder_policy(self, project_id: int) -> None:
         """Record that the project's stored folders were built under this build's rules (keep-point, see code_scheme)."""
@@ -2540,6 +2636,7 @@ class ReposSync:
             old_external_id = _code_blob_web_path(project_path, old_path)
             moves.append((old_external_id, new_record, []))
 
+        moves = await self._moves_without_new_nested_only(moves)
         if moves:
             await c.data_entities_processor.on_records_moved(moves)
 
@@ -2826,7 +2923,7 @@ class ReposSync:
 
         c = self.c
         extension = _blob_extension(file_name)
-        file_role = classify_file_role(file_path, file_name)
+        file_role = self._policy.role(file_path, file_name)
         if commit_sha and weburl:
             # A citation keeps pointing at the lines it quoted (P-8, A-12).
             weburl = weburl.replace("/-/blob/HEAD/", f"/-/blob/{commit_sha}/", 1)
@@ -2861,7 +2958,9 @@ class ReposSync:
 
         if not code_files_enabled:
             record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
-        elif file_role is FileRole.TEST and not test_files_enabled:
+        elif (
+            file_role is FileRole.TEST or (file_role is FileRole.GENERATED and is_test_location(file_path, file_name))
+        ) and not test_files_enabled:
             record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
         else:
             refused = sync_time_refusal(file_name, file_path)
@@ -3403,6 +3502,34 @@ class ReposSync:
     # Indexing flag
     # ------------------------------------------------------------------
 
+    async def _without_new_nested_only(self, records: list[RecordUpdate]) -> list[RecordUpdate]:
+        """Drop the code files only a nested `.gitattributes` refuses (switch off, OQ-12 interim (b)) that have no record yet: a
+        stored one is kept and updated, as before nested rules were read. A failed lookup raises (the batch is not written)."""
+        if self._new_only is None:
+            return records
+        held = {
+            ru.record.external_record_id for ru in records
+            if isinstance(ru.record, CodeFileRecord) and ru.record.file_path and not self._new_only.keeps_file(ru.record.file_path)
+        }
+        if not held:
+            return records
+        stored = await self.c.data_entities_processor.get_records_by_external_ids(self.c.connector_id, sorted(held))
+        return [ru for ru in records if ru.record.external_record_id not in held or ru.record.external_record_id in stored]
+
+    async def _moves_without_new_nested_only(self, moves: list[tuple[str, Any, list[Any]]]) -> list[tuple[str, Any, list[Any]]]:
+        """``_without_new_nested_only`` for renames: a move whose source has no record is an add, so one to a path only a nested
+        `.gitattributes` refuses is dropped; a stored record still moves."""
+        if self._new_only is None:
+            return moves
+        held = {
+            old for old, r, _ in moves
+            if isinstance(r, CodeFileRecord) and r.file_path and not self._new_only.keeps_file(r.file_path)
+        }
+        if not held:
+            return moves
+        stored = await self.c.data_entities_processor.get_records_by_external_ids(self.c.connector_id, sorted(held))
+        return [m for m in moves if m[0] not in held or m[0] in stored]
+
     def _code_files_indexing_enabled(self) -> bool:
         return code_indexing_flags(self.c.indexing_filters)[0]
 
@@ -3423,9 +3550,9 @@ class ReposSync:
         """
         if not records:
             return True
-        batch_sent = [(ru.record, ru.new_permissions) for ru in records]
         try:
-            await self.c.data_entities_processor.on_new_records(batch_sent)
+            records = await self._without_new_nested_only(records)
+            await self.c.data_entities_processor.on_new_records([(ru.record, ru.new_permissions) for ru in records])
         except Exception as e:
             log_skipped_part(self.logger, e, "Error persisting repo records: %s", e)
             return False
