@@ -534,7 +534,7 @@ class TestRequeue:
         """A short outage must not use up every requeue, so a failed batch does not go back at once."""
         waits: list[float] = []
 
-        async def timed_out(waiting: Any, timeout: float) -> None:  # noqa: ANN401, ASYNC109
+        async def timed_out(waiting: Any, timeout: float) -> None:  # noqa: ANN401
             waiting.close()
             waits.append(timeout)
             raise asyncio.TimeoutError
