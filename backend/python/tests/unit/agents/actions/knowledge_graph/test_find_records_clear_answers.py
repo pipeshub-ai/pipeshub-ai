@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app.agents.actions.knowledge_graph.ops import people as people_op
 from app.agents.actions.knowledge_graph.ops import record_query as op
 from app.agents.actions.knowledge_graph.ops.entity_filters import remember_record_groups
 from app.agents.agent_loop.knowledge_graph_policy import (
@@ -33,11 +34,37 @@ ASSIGNED = "ASSIGNED_TO"
 MEMBERS = {"ann": "Ann Lee", "bob": "Bob Ray"}
 
 
+# People no member list shows: only records name them.
+OUTSIDERS = {"max": "Max Raymond"}
+
+
 class Graph(WorkGraph):
     """The graph with the organisation's members beside its records."""
 
     async def get_person_nodes(self, org_id: str, ids: list[str], *, limit: int = 200) -> list[dict[str, Any]]:
         return [{"id": i, "collection": "users", "name": MEMBERS[i], "email": f"{i}@acme.example"} for i in ids if i in MEMBERS]
+
+    @staticmethod
+    def _named(people: dict[str, str], query: str) -> list[dict[str, Any]]:
+        return [{"id": i, "fullName": n, "email": f"{i}@acme.example"} for i, n in people.items()
+                if query.lower() in (n.lower(), f"{i}@acme.example")]
+
+    async def find_users(self, org_id: str, query: str, **_: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        return self._named(MEMBERS, query)
+
+    async def find_people(self, org_id: str, query: str, **_: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        return self._named({i: n for i, n in OUTSIDERS.items() if any(i == p for node in self.nodes.values() for _, p in node.people)}, query)
+
+    async def get_organization_users(self, org_id: str, *, search: str, match_email: bool, **_: Any) -> tuple[list[dict[str, Any]], int]:  # noqa: ANN401
+        found = [{"name": n, "email": f"{i}@acme.example"} for i, n in MEMBERS.items()
+                 if search.lower() in (f"{n} {i}@acme.example" if match_email else n).lower()]
+        return found, len(found)
+
+
+async def readable_offsets(graph: Graph, _context: Any, people: Any, *, edge_types: Any, **_: Any) -> list[int | None]:  # noqa: ANN401
+    """As the probe answers: a person is found by a record the asker can open and by nothing else."""
+    return [0 if any(n.id in graph.readable and e in edge_types and i in {node_id for _, node_id in ids}
+                     for n in graph.nodes.values() for e, i in n.people) else None for ids in people]
 
 
 class Asker:
@@ -47,6 +74,7 @@ class Asker:
         monkeypatch.setattr(op, "cite_listed_records", AsyncMock(return_value={}))
         self.access = AsyncMock(return_value=context("tracker"))
         monkeypatch.setattr(op, "load_entity_access_context", self.access)
+        monkeypatch.setattr(people_op, "readable_person_offsets", readable_offsets)
         self.state = {
             KNOWLEDGE_GRAPH_POLICY_STATE_KEY: KnowledgeGraphPolicy(mode=KnowledgeGraphMode.FULL, record_query=True), **state,
         }
@@ -274,3 +302,47 @@ class TestARoleStillBeingChecked:
     async def test_a_record_ruled_out_by_another_condition_does_not_either(self, ask: Asker) -> None:
         text = await ask(self.tracker("tracker"), self.NOBODY, field("state_category", "done"))
         assert "Total: 0 matching records you can open (exact)" in text.splitlines()
+
+
+class TestAPersonNobodyIsFoundFor:
+    """The directory may hold "Bob Ray" where a person asks for Bob Raymond."""
+
+    SIMILAR = "Members with a similar name: Bob Ray (bob@acme.example). If one of them is meant, ask again with that email."
+
+    @staticmethod
+    def tracker() -> Graph:
+        g = Graph()
+        g.add(Node("T1", "Of Ann", people=[(ASSIGNED, "ann")]))
+        g.add(Node("T2", "Of Bob, not for the asker", people=[(ASSIGNED, "bob")]), readable=False)
+        g.add(Node("T3", "Of Max, not for the asker", people=[(ASSIGNED, "max")]), readable=False)
+        return g
+
+    async def said(self, ask: Asker, name: str) -> str:
+        """What the answer adds to the line for a name no one has."""
+        text = await ask(self.tracker(), {"person": {"role": "assignee", "name": name}})
+        line = people_op._no_match({}, name, context("tracker"))
+        assert text.startswith(line)
+        return text.removeprefix(line).strip()
+
+    async def test_members_who_share_a_word_of_the_name_are_named(self, ask: Asker) -> None:
+        assert await self.said(ask, "Bob Raymond") == self.SIMILAR
+        assert await self.said(ask, "Bob M. Longsurname") == self.SIMILAR
+
+    @pytest.mark.parametrize("name", ["Zoe Nobody", "Max Nobody", "Bob Ray", "bob ray", "Max Raymond", "bo@acme.example", "Bo B."])
+    async def test_nobody_else_is_hinted_at(self, ask: Asker, name: str) -> None:
+        """Not someone only records name, and not a member of exactly that name: whoever is asked for by name and has no
+        record the asker can open answers as a name no one has."""
+        assert await self.said(ask, name) == ""
+
+    async def test_where_emails_are_hidden_none_is_shown(self, ask: Asker, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("HIDE_EMAIL", "true")
+        assert await self.said(ask, "Bob Raymond") == (
+            "Members with a similar name: Bob Ray. If one of them is meant, ask again with that name.")
+
+    @pytest.mark.parametrize("run", ["service_agent", "is_service_account"])
+    async def test_a_run_the_member_list_is_kept_from_names_none(self, monkeypatch: pytest.MonkeyPatch, run: str) -> None:
+        assert await self.said(Asker(monkeypatch, **{run: True}), "Bob Raymond") == ""
+
+    async def test_a_member_list_that_cannot_be_read_costs_only_the_names(self, ask: Asker, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(Graph, "get_organization_users", AsyncMock(side_effect=RuntimeError("graph down")))
+        assert await self.said(ask, "Bob Raymond") == ""

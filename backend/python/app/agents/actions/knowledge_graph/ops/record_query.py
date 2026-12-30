@@ -31,6 +31,7 @@ from app.agents.actions.knowledge_graph.ops.entity_filters import (
     load_entity_access_context,
 )
 from app.agents.actions.knowledge_graph.ops.entity_records import current_entity_name
+from app.agents.actions.knowledge_graph.ops.members import similar_members
 from app.agents.actions.knowledge_graph.ops.record_attributes import (
     CATALOG_UNREADABLE_MSG,
     COVERAGE_UNREADABLE_MSG,
@@ -1087,7 +1088,8 @@ async def resolve_person_names(
             note_unnamed(state)
             return people_op._ambiguous(asked, [group for group, _ in shown], again=_AGAIN, ids_hint=_IDS_HINT), {}
         if not shown and any(id(c) in required for c in conds):
-            return people_op._no_match(state, asked, context), {}
+            similar = await similar_members(state, context.org_id, asked)
+            return " ".join(filter(None, (people_op._no_match(state, asked, context), similar))), {}
         if not shown:
             labels[asked] = NO_ONE_LABEL
             for cond in conds:
