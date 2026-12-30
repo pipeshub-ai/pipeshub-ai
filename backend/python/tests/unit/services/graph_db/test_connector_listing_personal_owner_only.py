@@ -33,7 +33,7 @@ LISTING_CALLS = [
 def neo4j_provider() -> Neo4jProvider:
     provider = Neo4jProvider(logger=MagicMock(), config_service=MagicMock())
     provider.client = AsyncMock()
-    provider.client.execute_query = AsyncMock(side_effect=[[{"total": 0}], []])
+    provider.client.execute_query = AsyncMock(side_effect=[[{"total": 1}], []])
     provider._get_user_accessible_team_app_ids = AsyncMock(return_value=["app-1"])
     return provider
 
@@ -42,7 +42,7 @@ def neo4j_provider() -> Neo4jProvider:
 def arango_provider() -> ArangoHTTPProvider:
     provider = ArangoHTTPProvider(MagicMock(spec=logging.Logger), AsyncMock())
     provider.http_client = AsyncMock()
-    provider.execute_query = AsyncMock(side_effect=[[0], []])
+    provider.execute_query = AsyncMock(side_effect=[[1], []])
     provider._get_user_accessible_team_app_keys = AsyncMock(return_value=["app-1"])
     return provider
 

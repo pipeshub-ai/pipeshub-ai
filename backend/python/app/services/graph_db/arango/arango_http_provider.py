@@ -4466,6 +4466,9 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             count_query = query + " COLLECT WITH COUNT INTO total RETURN total"
             count_result = await self.execute_query(count_query, bind_vars=bind_vars, transaction=transaction)
             total_count = count_result[0] if count_result else 0
+            if not total_count:
+                # The page asks the same conditions: nothing counted, nothing to read.
+                return [], 0
 
             # Main query with pagination
             query += " SORT doc.createdAtTimestamp DESC, doc._key\n LIMIT @skip, @limit\n RETURN doc"

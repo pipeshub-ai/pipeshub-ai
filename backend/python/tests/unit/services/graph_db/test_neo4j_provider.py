@@ -4396,7 +4396,7 @@ class TestNeo4jGetFilteredConnectorInstances:
     @pytest.mark.asyncio
     async def test_configured_and_agent_filters_go_into_both_the_count_and_the_page(self, neo4j_provider: Neo4jProvider) -> None:
         """The total and the page must both leave out unconfigured or agent-off connectors."""
-        neo4j_provider.client.execute_query = AsyncMock(side_effect=[[{"total": 0}], []])
+        neo4j_provider.client.execute_query = AsyncMock(side_effect=[[{"total": 1}], []])
 
         await neo4j_provider.get_filtered_connector_instances(
             collection="App", edge_collection="orgAppRelation",
@@ -4414,7 +4414,7 @@ class TestNeo4jGetFilteredConnectorInstances:
     @pytest.mark.asyncio
     async def test_only_the_page_query_is_sorted_with_a_tie_break(self, neo4j_provider: Neo4jProvider) -> None:
         """Pages are a stable slice; the count needs no order."""
-        neo4j_provider.client.execute_query = AsyncMock(side_effect=[[{"total": 0}], []])
+        neo4j_provider.client.execute_query = AsyncMock(side_effect=[[{"total": 1}], []])
 
         await neo4j_provider.get_filtered_connector_instances(
             collection="App", edge_collection="orgAppRelation",
@@ -4427,7 +4427,7 @@ class TestNeo4jGetFilteredConnectorInstances:
 
     @pytest.mark.asyncio
     async def test_registered_types_limit_both_the_count_and_the_page(self, neo4j_provider: Neo4jProvider) -> None:
-        neo4j_provider.client.execute_query = AsyncMock(side_effect=[[{"total": 0}], []])
+        neo4j_provider.client.execute_query = AsyncMock(side_effect=[[{"total": 1}], []])
 
         await neo4j_provider.get_filtered_connector_instances(
             collection="App", edge_collection="orgAppRelation",
@@ -4437,6 +4437,17 @@ class TestNeo4jGetFilteredConnectorInstances:
         for call in neo4j_provider.client.execute_query.await_args_list:
             assert "doc.type IN $allowed_connector_types" in call.args[0]
             assert call.kwargs["parameters"]["allowed_connector_types"] == ["Gmail", "Slack"]
+
+    @pytest.mark.asyncio
+    async def test_a_count_of_zero_reads_no_page(self, neo4j_provider: Neo4jProvider) -> None:
+        neo4j_provider.client.execute_query = AsyncMock(return_value=[{"total": 0}])
+
+        assert await neo4j_provider.get_filtered_connector_instances(
+            collection="App", edge_collection="orgAppRelation",
+            org_id="org1", user_id="user1", raise_on_error=True,
+        ) == ([], 0)
+
+        neo4j_provider.client.execute_query.assert_awaited_once()
 
 
 # ---------------------------------------------------------------------------
