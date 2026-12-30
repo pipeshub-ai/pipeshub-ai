@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.modules.record_index.document import build_document
 from app.modules.record_index.projection import core_row
 from app.modules.retrieval.carried_fields import (
     CARRIED_FIELDS,
@@ -19,10 +20,13 @@ from app.modules.retrieval.carried_fields import (
 from app.modules.retrieval.record_fields import FIELDS
 from app.modules.retrieval.record_query.engine import row_view
 from app.modules.retrieval.record_query.evaluate import (
+    NO_VALUE,
+    VALUE_UNKNOWN,
     evaluate_all,
     field_value,
     tally,
     unassigned,
+    without_group,
 )
 from app.modules.retrieval.record_query.model import RecordQuery, day_start_ms
 from app.modules.retrieval.record_query.pushdown import pushdown
@@ -134,7 +138,19 @@ def test_a_gitlab_merge_requests_milestone_is_unknown_never_empty() -> None:
     assert _verdict({"not": {"field": "milestone", "missing": True}}, merge_request) is None
     found = tally(q(where=[{"field": "milestone", "in": ["v2.0"]}]), [merge_request, _pull("gh", milestone="v2.0")])
     assert [r["_key"] for r in found.matched] == ["gh"] and found.unknown == {"milestone": 1}
-    assert unassigned(q(group_by={"field": "milestone"}), [merge_request])[0].count == 1
+
+    grouped = q(group_by={"field": "milestone"})
+    rows = [merge_request, _pull("gh-none"), _pull("gh", milestone="v2.0")]
+    assert [(g.key, g.label, g.count) for g in unassigned(grouped, rows)] == [
+        (NO_VALUE, "(no milestone)", 1), (VALUE_UNKNOWN, "unknown (milestone not stored)", 1)]
+    assert {why: [r["_key"] for r in lacking] for why, lacking in without_group(grouped, rows).items()} == {
+        NO_VALUE: ["gh-none"], VALUE_UNKNOWN: ["mr"]}
+
+
+def test_a_grouping_by_resolved_month_puts_a_closed_pull_request_without_dates_under_unknown() -> None:
+    rows = [_pull("closed-no-date"), _pull("open", status="OPEN", category="open"), _pull("c", closed=MAR_1)]
+    assert [(g.key, g.label, g.count) for g in unassigned(q(group_by={"month": "resolved"}), rows)] == [
+        (NO_VALUE, "(no resolved)", 1), (VALUE_UNKNOWN, "unknown (resolved not stored)", 1)]
 
 
 # -- resolved
@@ -161,6 +177,15 @@ def test_a_closed_pull_request_without_either_date_is_not_judged(category: str |
     closed = _pull("c", status="locked" if category is None else "DONE", category=category)
     assert _verdict({"field": "resolved", "from": "2026-01-01"}, closed) is None
     assert _verdict({"field": "resolved", "missing": True}, closed) is None
+
+
+@pytest.mark.parametrize("status", ["closed", "opened", "locked"])
+def test_a_pull_request_whose_state_is_not_known_has_no_known_resolved_date(status: str) -> None:
+    # A reopened request stored before categories were may still hold the date it was first closed.
+    unknown = _pull("u", connector=GITLAB, status=status, category=None, closed=MAR_1, merged=MAR_1)
+    assert field_value(unknown, "resolved") is None
+    assert _verdict({"field": "resolved", "from": "2026-01-01"}, unknown) is None
+    assert _verdict({"field": "resolved", "missing": True}, unknown) is None
 
 
 def test_resolution_days_stays_a_ticket_field() -> None:
@@ -200,6 +225,19 @@ def test_the_record_index_holds_none_of_the_three_for_a_pull_request() -> None:
     row = core_row(node, type_node)
     assert row is not None and row["pullRequest"] == {"status": "DONE", "stateCategory": "done"}
     assert [field_value(row, n) for n in ("labels", "milestone", "resolved")] == [None, None, None]
+
+
+def test_a_document_built_from_a_full_row_holds_none_of_the_three_for_a_pull_request() -> None:
+    # The backfill builds from the record query row, which holds all three.
+    doc = build_document(_pull("p", labels=["bug"], milestone="v2.0", closed=MAR_1, merged=MAR_1), org_id="org",
+                         record_version=1, access={})
+    assert "state_category=DONE" in doc.attr_kw
+    assert not any(t.startswith(("labels=", "milestone=")) for t in doc.attr_kw)
+    assert not any(e["k"] == "resolved" for e in doc.attr_date)
+    ticket = build_document(_ticket("t", labels=["bug"], milestone="v2.0", resolved=MAR_1), org_id="org",
+                            record_version=1, access={})
+    assert {"labels=BUG", "milestone=V2.0"} <= set(ticket.attr_kw)
+    assert {"k": "resolved", "v": MAR_1} in ticket.attr_date
 
 
 # -- the PostgreSQL statement

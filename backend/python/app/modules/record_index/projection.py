@@ -96,9 +96,7 @@ _TYPE_FIELDS: dict[str, dict[str, str]] = {
     "project": {"status": "status", "priority": "priority", "leadName": "leadName", "health": "health",
                 "progress": "progress", "startDateTimestamp": "startAt", "targetDateTimestamp": "targetAt",
                 "completedAtTimestamp": "completedAt", "stateCategory": "stateCategory"},
-    # Not its labels, milestone or dates: a document projected before the record query read them on pull requests
-    # holds none, and an index-served filter would read that as no value. Those stay served from the graph until the
-    # document schema is raised with a projector that re-projects older documents on its own.
+    # Not its labels, milestone or dates, which ``build_document`` leaves out of a pull request's document.
     "pullRequest": {"status": "status", "stateCategory": "stateCategory"},
     "deal": {"amount": "amount", "closeDate": "closeDate", "isWon": "isWon", "isClosed": "isClosed"},
 }

@@ -132,6 +132,8 @@ def raw_status(row: Row) -> str:
 
 # The state categories of a pull request that is not closed: it has no resolved date yet, whatever its node holds.
 _UNRESOLVED = frozenset({StateCategory.OPEN.value, StateCategory.NOT_STARTED.value, StateCategory.IN_PROGRESS.value})
+# The state categories of a closed pull request: only these hold a resolved date.
+_RESOLVED = frozenset({StateCategory.DONE.value, StateCategory.CANCELLED.value})
 
 
 def _reads_pull_request(row: Row, spec: RecordField) -> bool:
@@ -143,11 +145,17 @@ def _pull_request_value(row: Row, spec: RecordField) -> Any:  # noqa: ANN401 - a
     pull = row["pullRequest"]
     if spec.name != "resolved":
         return pull.get(spec.row_name)
-    if state_category(row) in _UNRESOLVED:
-        # A reopened pull request may still hold the date it was first closed.
+    if state_category(row) not in _RESOLVED:
+        # A reopened pull request may still hold the date it was first closed, and one whose state is not known may be
+        # such a one.
         return None
     # GitHub sets the closed date on a merge too; GitLab may set only the merged one.
     return pull.get("closedAt") or pull.get("mergedAt")
+
+
+def reads_pull_request(row: Row, name: str) -> bool:
+    """Whether ``row``'s value for the field ``name`` is read from its pull request node."""
+    return _reads_pull_request(row, field_spec(name))
 
 
 def _pull_request_unwritten(row: Row, spec: RecordField) -> bool:
@@ -794,6 +802,12 @@ UNASSIGNED_LABELS = {
 }
 
 
+def _pull_request_value_unknown(row: Row, name: str) -> bool:
+    """A pull request without a value for ``name`` that it may hold, as a condition on it would be unknown."""
+    spec = field_spec(name)
+    return _reads_pull_request(row, spec) and field_value(row, name) is None and _pull_request_unwritten(row, spec)
+
+
 def without_group(query: RecordQuery, rows: list[Row]) -> dict[str, list[Row]]:
     """The rows a field, month or person grouping puts in no group, by why: ``NO_VALUE``, and also
     ``VALUE_UNKNOWN``: by commenter, those whose commenters were not all read; by an attribute, those whose value is
@@ -802,11 +816,13 @@ def without_group(query: RecordQuery, rows: list[Row]) -> dict[str, list[Row]]:
     if by is None or by.organization or by.field == STATE_CATEGORY or by.field in LIST_FIELDS:
         return {}
     by_commenter = by.person_role is not None and _role_edges(by.person_role) == {COMMENTED_BY}
+    name = by.field or by.month
     out: dict[str, list[Row]] = {NO_VALUE: [], VALUE_UNKNOWN: []}
     for row in rows:
         if not _group_keys(query, row):
             unknown = (attr.is_unknown(row, str(by.field)) if is_attribute_key(by.field)
-                       else by_commenter and may_be_in_another_group(query, row))
+                       else by_commenter and may_be_in_another_group(query, row)
+                       or name is not None and _pull_request_value_unknown(row, name))
             out[VALUE_UNKNOWN if unknown else NO_VALUE].append(row)
     return {why: lacking for why, lacking in out.items() if lacking}
 
@@ -831,7 +847,8 @@ def unassigned(query: RecordQuery, rows: list[Row]) -> list[Group]:
         name = by.field or by.month or by.person_role or "person"
         label = (policy.NO_READABLE_PARENT if by.field and not is_attribute_key(by.field)
                  and field_spec(by.field).store is Store.PARENT else f"(no {name})")
-        unread = f"unknown ({name} not read)" if is_attribute_key(by.field) else COMMENTERS_UNREAD_LABEL
+        unread = (f"unknown ({name} not read)" if is_attribute_key(by.field)
+                  else COMMENTERS_UNREAD_LABEL if by.person_role is not None else f"unknown ({name} not stored)")
         labels = {NO_VALUE: label, VALUE_UNKNOWN: unread}
         return [_group(query, why, labels[why], lacking) for why, lacking in without_group(query, rows).items()]
     members: dict[str, list[Row]] = defaultdict(list)
@@ -885,4 +902,4 @@ def _without_values(query: RecordQuery, name: str, rows: list[Row]) -> list[Grou
 
 __all__ = ["ROLES_HELD", "ROLE_CARRIERS", "OTHER", "bounded_groups", "may_be_in_another_group", "other_group", "EDGE_ENTITY_TYPES", "CLASSIFICATION_FAILED", "NO_TEXT", "MENTIONS", "NO_STATE_CATEGORY", "NO_STATUS", "STATE_CATEGORY",
            "is_work_item", "raw_status", "state_category", "NOT_CLASSIFIED", "NO_ORGANIZATION", "NOT_KEPT", "NO_VALUE", "VALUE_UNKNOWN", "WITHOUT_VALUE", "UNASSIGNED_LABELS", "unassigned", "ROLE_OF_EDGE", "Row", "Tally", "Verdict", "AggregateValue", "aggregate_value", "evaluate", "evaluate_all",
-           "field_value", "groups", "record_type", "settle", "stored_value", "tally", "without_group"]
+           "field_value", "groups", "reads_pull_request", "record_type", "settle", "stored_value", "tally", "without_group"]
