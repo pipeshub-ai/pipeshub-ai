@@ -29,6 +29,7 @@ from app.utils.exact_text_index import (
     anchor_words,
 )
 
+from .neighbours import page_note
 from .ops import (
     _BLOCKS,
     _RECORDS,
@@ -588,8 +589,9 @@ async def _grep(
     # Only records with stored source count toward the cap: a repo's images, locale
     # and data files would otherwise take the slots and leave its code unread.
     # Generated files after the hand-written ones (path order within each), before the cap: stubs never push the code people
-    # edit out of the read, and a page of matches shows it first.
-    ordered = sorted((k for k in records if records[k].get("virtualRecordId")), key=lambda k: (k in generated, paths[k]))
+    # edit out of the read, and a page of matches shows it first. The record id breaks a tie between repos sharing a path,
+    # so offset pages do not follow set order.
+    ordered = sorted((k for k in records if records[k].get("virtualRecordId")), key=lambda k: (k in generated, paths[k], k))
     files_capped = len(ordered) > _TEXT_SEARCH_FILES
     ordered = ordered[:_TEXT_SEARCH_FILES]
     semaphore = asyncio.Semaphore(_BLOB_CONCURRENCY)
@@ -712,6 +714,9 @@ async def _in_repo(
     return records
 
 
+NO_FILE_UNDER = "No indexed file is under "  # the error of a `path` that selects no file
+
+
 async def _missing_path_message(
     graph_provider: IGraphDBProvider, org_id: str, connector_id: str, path: str, repo: str | None,
     access: RecordAccess,
@@ -735,9 +740,9 @@ async def _missing_path_message(
             subs = sorted({found[k][len(prefix):].split("/", 1)[0] for k in readable})
             # A capped scan read only the first paths in order, so later directories are missing.
             shown = ", ".join(subs[:25]) + (", ..." if len(subs) > 25 or capped else "")
-            return (f"No indexed file is under {path!r}; nothing was searched. "
+            return (f"{NO_FILE_UNDER}{path!r}; nothing was searched. "
                     f"{prefix or 'The repo root'!s} holds: {shown}. Paths are repo-relative.")
-    return f"No indexed file is under {path!r}; nothing was searched."
+    return f"{NO_FILE_UNDER}{path!r}; nothing was searched."
 
 
 def _remember(key: tuple[str, Any], lines: list[tuple[int, str]]) -> None:
@@ -762,3 +767,21 @@ def _loaded_lines(record: dict[str, Any]) -> _Lines:
         lines.extend(found.numbered())
         lines.source = _TEXT_EXACT if found.exact else _TEXT_APPROXIMATE
     return lines
+
+
+def page_of(out: dict[str, Any], offset: int, limit: int) -> dict[str, Any]:
+    """Matches ``offset`` to ``offset + limit`` of a search run with ``limit=offset + limit``, and how to go on.
+
+    shortcut: every page re-runs the whole search (each text page re-reads its files), so a re-index between
+    pages can shift offsets, and `indexed_commit` may name the commits of matches before *offset* too; page in
+    the impls if paging deep ever shows up in the tool-call counts."""
+    if "error" in out:
+        return out
+    shown = (out.get("matches") or [])[offset:offset + limit]
+    out["matches"] = shown
+    if offset:
+        out["offset"] = offset
+    total = out.get("total") or 0
+    if total > offset + len(shown):
+        out["next"] = page_note(offset, offset + len(shown), total, "matches")
+    return out

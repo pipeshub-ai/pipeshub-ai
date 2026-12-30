@@ -111571,6 +111571,7 @@ paths:
                 mode: { type: string, enum: [identifier, text, regex], default: identifier }
                 path: { type: string, maxLength: 1000, description: "Only files under this repo-relative path." }
                 limit: { type: integer, minimum: 1, maximum: 200, default: 50 }
+                offset: { type: integer, minimum: 0, default: 0, description: "Skip this many matches first; a result's `next` gives the offset of the following page." }
       responses:
         '200':
           $ref: '#/components/responses/CodeToolResult'
