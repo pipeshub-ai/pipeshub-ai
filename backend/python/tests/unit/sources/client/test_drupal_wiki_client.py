@@ -331,6 +331,23 @@ class TestAnAnswerHasToEnd:
         assert error.value.__cause__ is None and error.value.__suppress_context__
 
     @pytest.mark.asyncio
+    async def test_all_tries_of_a_request_share_the_limit(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        loop, now, tries = asyncio.get_running_loop(), 0.0, 0
+        monkeypatch.setattr(loop, "time", lambda: now)
+
+        async def unavailable(*_: object) -> httpx.Response:
+            nonlocal now, tries
+            now, tries = now + 200, tries + 1
+            return httpx.Response(503)
+
+        monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", unavailable)
+        wiki = "http://10.0.0.5"  # no name to look up
+        rest = DrupalWikiRESTClientViaToken(wiki, "tok", resilience=ResiliencePolicy(max_retries=9, base_delay=0, max_delay=0))
+        with pytest.raises(httpx.ReadTimeout, match="no complete answer within 600 s"):
+            await rest.execute(HTTPRequest(method="GET", url=f"{wiki}/api/rest/scope/api/page"))
+        assert 1 < tries < 10
+
+    @pytest.mark.asyncio
     async def test_a_timeout_that_is_not_this_limit_stays_what_it_is(self) -> None:
         def handler(_: httpx.Request) -> httpx.Response:
             raise TimeoutError("address lookup")

@@ -14,6 +14,7 @@ import pytest
 from app.connectors.sources.drupal_wiki import progress
 from app.connectors.sources.drupal_wiki.progress import SyncWatch
 from app.sources.client.http.http_response import HTTPResponse
+from tests.support.eventually import until
 
 TEAM = "the pages of the space 12 'Team' (4 of 35)"
 MEMORY = ". This process holds 943 MB"
@@ -31,8 +32,9 @@ class Clock:
         timer = watch._timer
         report, args = timer._callback, timer._args
         timer.cancel()
+        before = len(self._caplog.records)
         report(*args)
-        record = self._caplog.records[-1]
+        [record] = self._caplog.records[before:]
         return record.levelno, record.getMessage()
 
 
@@ -193,15 +195,10 @@ async def test_the_timer_reports_until_the_run_is_over(watch: SyncWatch, caplog:
     caplog.set_level(logging.INFO)
     with patch.object(progress, "REPORT_EVERY_S", 0.01):
         watch.start()
-        for _ in range(1000):
-            if len(caplog.records) >= 2:
-                break
-            await asyncio.sleep(0.01)
+        assert await until(lambda: len(caplog.records) >= 2)
+        next_one = watch._timer
         watch.stop()
-        assert len(caplog.records) >= 2
-        caplog.clear()
-        await asyncio.sleep(0.1)
-    assert caplog.records == []
+    assert next_one.cancelled() and watch._timer is None
 
 
 def test_the_memory_counts_what_is_swapped_out(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:

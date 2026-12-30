@@ -58,6 +58,7 @@ from app.sources.external.drupal_wiki.graphql import (
 )
 from app.utils.log_redaction import redact_secrets_in_text
 from app.utils.url_fetcher import HostCheckError
+from tests.support.log_capture import assert_not_logged
 
 BASE_URL = "https://wiki.example.com"
 SHUFFLED = random.sample
@@ -138,8 +139,10 @@ def read_permission(email: str) -> Permission:
 
 @pytest.fixture(autouse=True)
 def six_o_clock(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The time the last lines of a run give for each problem."""
-    monkeypatch.setattr("app.connectors.sources.drupal_wiki.causes.time", SimpleNamespace(strftime=lambda _: "18:00:00"))
+    """No time passes. The log says when something happened and how long it took, and on a busy machine that is not 0 s."""
+    clock = SimpleNamespace(strftime=lambda _: "18:00:00", monotonic=lambda: 0.0)
+    for module in ("causes", "connector", "progress"):
+        monkeypatch.setattr(f"app.connectors.sources.drupal_wiki.{module}.time", clock)
 
 
 @pytest.fixture()
@@ -301,6 +304,8 @@ class TestConnectionTest:
     @pytest.mark.parametrize(("users", "says", "fix"), [
         # A live wiki answers an unknown token with a page, not with the API's JSON.
         (response_of_page(400, "HTTP Status 400"), "rejected the personal access token", "Create a new token"),
+        (MagicMock(status=400, json=MagicMock(side_effect=ValueError), text=lambda: ""), "failed the connection test: HTTP 400",
+         "The wiki does not accept what PipesHub asks"),
         (response_of_page(403, "Forbidden"), "read the list of people: Forbidden (HTTP 403)", "'pat:' included"),
         (response_of_page(404, "Not Found"), "Not Found (HTTP 404)", "There is no Drupal Wiki at this one"),
         (response({"status": 400, "detail": "Page size"}, 400), "failed the connection test: Page size (HTTP 400)",
@@ -316,7 +321,8 @@ class TestConnectionTest:
     async def test_one_warning_and_the_error_say_why_it_failed_and_what_to_do(
         self, connector: DrupalWikiConnector, caplog: pytest.LogCaptureFixture, users: MagicMock | Exception, says: str, fix: str,
     ) -> None:
-        connector.client, connector.base_url = MagicMock(), "https://wiki.example.com:8443"
+        connector.client = MagicMock()
+        connector.client.get_base_url.return_value = "https://wiki.example.com:8443"
         connector.data_source.list_users = AsyncMock(side_effect=[users])
 
         with caplog.at_level(logging.WARNING), pytest.raises(ConnectorInitError) as failed:
@@ -4191,12 +4197,19 @@ class TestNothingKeepsTheSyncForEver:
         return AsyncMock(side_effect=give)
 
     @staticmethod
-    def silent_for(page_id: int, answer: Callable[..., MagicMock]) -> AsyncMock:
-        """A wiki that never answers about one page."""
-        async def give(asked: int | None = None, **kwargs: object) -> MagicMock:
-            asked = kwargs.pop("page_id", asked)
-            if asked == page_id:
-                await asyncio.Event().wait()
+    def slow_for(one: int | str, answer: Callable[..., object], minutes: float = float("inf")) -> AsyncMock:
+        """What takes so long, by default for ever, for each answer about one item, and gives every other one at once. The event
+        loop's time passes only then: with a short limit instead, a busy machine would use up that of the other items too."""
+        loop, now = asyncio.get_running_loop(), 0.0
+        loop.time = lambda: now
+
+        async def give(*args: object, **kwargs: object) -> object:
+            nonlocal now
+            asked, waited = kwargs.pop("page_id", args[-1] if args else None), 0
+            while asked == one and waited < minutes:
+                assert waited < 60, "waited for ever"
+                now, waited = now + 60, waited + 1
+                await asyncio.sleep(0)
             return answer(asked, **kwargs)
 
         return AsyncMock(side_effect=give)
@@ -4253,10 +4266,11 @@ class TestNothingKeepsTheSyncForEver:
         ]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("at_most", [WIDE_ATTACHMENT_WINDOW, PAGE_SIZE])
     async def test_attachments_that_never_end_are_reported_and_the_rest_is_synced(
-        self, connector: DrupalWikiConnector, processor: MagicMock
+        self, connector: DrupalWikiConnector, processor: MagicMock, at_most: int
     ) -> None:
-        endless = [{"id": i, "fileName": f"f{i}.pdf", "lastModified": 1000} for i in range(1, WIDE_ATTACHMENT_WINDOW + 1)]
+        endless = [{"id": i, "fileName": f"f{i}.pdf", "lastModified": 1000} for i in range(1, at_most + 1)]
         spaces = self.two_spaces(connector)
         connector.data_source.list_attachments = self.asked_at_most(
             6, lambda page_id, page, size: endless[:size] if page_id == 1 else []
@@ -4266,7 +4280,7 @@ class TestNothingKeepsTheSyncForEver:
 
         assert {"page:1", "page:2", "page:3"} <= set(written_pages(processor))
         assert connector._failures == [
-            "Drupal Wiki lists the same 2000 attachments of page 1 again and again, so the rest of them could not be read"
+            f"Drupal Wiki lists the same {at_most} attachments of page 1 again and again, so the rest of them could not be read"
         ]
         # Read again next time, and nothing is removed on the word of that list.
         assert [key for key, _ in page_checkpoint_writes(connector)] == ["WEBPAGE/space_pages/13"]
@@ -4288,6 +4302,27 @@ class TestNothingKeepsTheSyncForEver:
         assert [key for key, _ in page_checkpoint_writes(connector)] == ["WEBPAGE/space_pages/13"]
         # One list that could be read since then: the wiki is not taken for one that gives none.
         assert connector._no_attachments_since is None
+
+    @pytest.mark.asyncio
+    async def test_a_page_whose_list_of_attachments_takes_too_long_is_still_written(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        spaces = self.two_spaces(connector)
+        # Every answer comes in time, and the next one is always needed.
+        connector.data_source.list_attachments = self.slow_for(1, lambda page_id, page, size: response([
+            {"id": i, "fileName": f"f{i}.pdf"} for i in range(page * size, (page + 1) * size)
+        ] if page_id == 1 else []), minutes=8)
+
+        await connector._sync_pages(spaces)
+
+        # With the attachments it had got, and written once more by the next run.
+        assert {"page:1", "page:2", "page:3", "attachment:99"} <= set(written_pages(processor))
+        assert connector._failures == [
+            "Drupal Wiki did not finish the list of the attachments of page 1: TimeoutError: not done after 750 s"
+        ]
+        assert self.owed(connector) == [1]
+        assert [key for key, _ in page_checkpoint_writes(connector)] == ["WEBPAGE/space_pages/13"]
+        processor.delete_record_by_external_id.assert_not_awaited()
 
     # What the repeated answer says its number is: the first window's, the one asked for, or nothing
     NUMBERS = [lambda _: {"number": 0}, lambda page: {"number": page}, lambda _: {}]
@@ -4367,14 +4402,16 @@ class TestNothingKeepsTheSyncForEver:
             processor.get_records_in_record_group = AsyncMock(
                 side_effect=lambda _c, space, *_a, **_k: [stored_record(1)] if space == "12" else []
             )
-        connector.data_source.list_attachments = self.silent_for(1, lambda *_a, **_k: response([]))
+        connector.data_source.list_attachments = AsyncMock(
+            side_effect=lambda page_id, **_: response(self.ATTACHMENTS[:1] if page_id == 1 else [])
+        )
+        processor.get_record_by_external_id = self.slow_for("page:1", lambda *_: None)
 
-        with patch(self.LIMITS + "PAGE_TIME_LIMIT_S", 0.05):
-            await asyncio.wait_for(connector._sync_pages(spaces), timeout=10)
+        await connector._sync_pages(spaces)
 
         assert set(written_pages(processor)) == {"page:2", "page:3"}
         assert connector._failures == [
-            "Could not read the Drupal Wiki page 'Page 1' (TimeoutError: not done after 0 s). It will be tried again on the "
+            "Could not read the Drupal Wiki page 'Page 1' (TimeoutError: not done after 900 s). It will be tried again on the "
             "next sync."
         ]
         assert [key for key, _ in page_checkpoint_writes(connector)] == ["WEBPAGE/space_pages/13"]
@@ -4386,17 +4423,17 @@ class TestNothingKeepsTheSyncForEver:
 
     @pytest.mark.asyncio
     async def test_a_page_held_up_in_the_attachment_recheck_does_not_stop_the_ones_after_it(
-        self, connector: DrupalWikiConnector, processor: MagicMock
+        self, connector: DrupalWikiConnector, processor: MagicMock, caplog: pytest.LogCaptureFixture
     ) -> None:
         wiki = QuietWiki(connector, processor, {1: [88], 2: [89]})
         listed = connector.data_source.list_attachments.side_effect
-        connector.data_source.list_attachments = self.silent_for(1, listed)
+        connector.data_source.list_attachments = self.slow_for(1, lambda page_id, **k: listed(page_id=page_id, **k))
         wiki.pages[2] = []
 
-        with patch(self.LIMITS + "PAGE_TIME_LIMIT_S", 0.05):
-            await asyncio.wait_for(connector._sync_pages({12: {"id": 12}}), timeout=10)
+        await connector._sync_pages({12: {"id": 12}})
 
         assert wiki.attachments() == {"attachment:88"}
+        assert "attachments of page 1, so they stay as they are until it comes round again: TimeoutError: not done after 900 s" in caplog.text
         assert connector._watch.item == "page 2" and connector._watch.done >= 4  # two pages listed, two rechecked
 
     @pytest.mark.asyncio
@@ -4405,15 +4442,14 @@ class TestNothingKeepsTheSyncForEver:
     ) -> None:
         wiki = QuietWiki(connector, processor, {1: [], 2: [], 3: []})
         del wiki.pages[1], wiki.pages[2]  # no longer listed
-        connector.data_source.get_page = self.silent_for(1, lambda *_a, **_k: response(status=404))
+        connector.data_source.get_page = self.slow_for(1, lambda *_a, **_k: response(status=404))
 
-        with patch(self.LIMITS + "PAGE_TIME_LIMIT_S", 0.05):
-            await asyncio.wait_for(connector._sync_pages({12: {"id": 12}}), timeout=10)
+        await connector._sync_pages({12: {"id": 12}})
 
         assert set(wiki.store) == {"page:1", "page:3"}
         assert connector._failures == [
             "Could not check whether the Drupal Wiki page 1 still exists, so it stays until the next sync: TimeoutError: "
-            "not done after 0 s"
+            "not done after 900 s"
         ]
 
     @pytest.mark.asyncio
@@ -4595,7 +4631,7 @@ class TestTheLogSaysWhy:
         lines = self.lines(caplog)
         for line in (
             "Drupal Wiki sync starts. Its filters: space_ids in ['12', '13', '77']",
-            "Drupal Wiki lists 3 space(s) to this token. Left out by the Spaces filter: 14 'Notes'. Never synced, because they are "
+            "Drupal Wiki lists 3 space(s) to PipesHub. Left out by the Spaces filter: 14 'Notes'. Never synced, because they are "
             "no content spaces: none",
             "Drupal Wiki does not list 1 space(s) of the Spaces filter to this token, so they are not synced: 77. What to do: "
             "Make the token's user a member of these spaces, or take them out of the Spaces filter",
@@ -4643,7 +4679,7 @@ class TestTheLogSaysWhy:
 
         await run_that_reads_only_part(connector)
 
-        assert ("Drupal Wiki lists 1 space(s) to this token, and maybe more: the list could not be read in full. Left out by "
+        assert ("Drupal Wiki lists 1 space(s) to PipesHub, and maybe more: the list could not be read in full. Left out by "
                 "the Spaces filter: none. Never synced, because they are no content spaces: none") in self.lines(caplog)
         # The page tree a wiki refuses for good is a problem to tell of, but it leaves no page out.
         assert "finished after 0 s, but could not read everything" in caplog.text
@@ -4664,11 +4700,11 @@ class TestTheLogSaysWhy:
         await run_with_no_filters(connector)
 
         lines = self.lines(caplog)
-        assert ("Drupal Wiki lists 3 space(s) to this token. Left out by the Spaces filter: none. Never synced, because they are no "
+        assert ("Drupal Wiki lists 3 space(s) to PipesHub. Left out by the Spaces filter: none. Never synced, because they are no "
                 "content spaces: 13 (desktop), 14 (trash)") in lines
         assert "Removing the Drupal Wiki space 13 (desktop) with its pages from PipesHub: only content spaces are synced" in lines
         assert "The spaces they live in: 14 (trash) never synced. What to do: " in caplog.text
-        assert "Jane Doe" not in caplog.text
+        assert_not_logged(caplog.records, "Jane Doe")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("cause", "why"), [
@@ -4754,7 +4790,7 @@ class TestTheLogSaysWhy:
 
         assert self.lines(caplog, logging.WARNING) == [
             "Drupal Wiki sends the same attachments of page 733 whichever part of the list is asked for, so PipesHub asked for "
-            "all of them at once and got 130. None is missing"
+            "all of them at once and got 130. Unless the wiki cuts its lists at that number, none is missing"
         ]
 
     @pytest.mark.asyncio
@@ -4929,7 +4965,9 @@ class TestTheLogIsEnoughOnItsOwn:
         # The notice to the admin names it. The log, and with it whoever it is sent to, gets the id.
         caplog.set_level(logging.DEBUG)
         wiki_listing(connector, {"id": 12, "name": "Team", **self.OPEN})
-        connector.data_source.list_pages = AsyncMock(return_value=response(spring_page([page_payload(1)])))
+        connector.data_source.list_pages = AsyncMock(return_value=response(spring_page([
+            {**page_payload(1), "title": "Salaries 2031"}
+        ])))
         connector.graphql.get_space_tree = AsyncMock(side_effect=DrupalWikiGraphQLTransientError("ReadTimeout"))
         processor.get_record_by_external_id = AsyncMock(side_effect=RuntimeError("store hiccup"))
         connector.data_source.list_attachments = AsyncMock(return_value=response([{"id": 5, "fileName": "a.pdf"}]))
@@ -4937,7 +4975,8 @@ class TestTheLogIsEnoughOnItsOwn:
         await run_that_reads_only_part(connector)
 
         notice = connector.notify.await_args.kwargs["message"]
-        assert "'Page 1'" in notice and "Page 1" not in caplog.text
+        assert "'Salaries 2031'" in notice
+        assert_not_logged(caplog.records, "Salaries 2031")
         assert "could not read page 1 in space 12: RuntimeError: store hiccup" in caplog.text
         # One search has to find them all.
         assert all("Drupal Wiki" in line for line in self.lines(caplog, logging.WARNING))
@@ -4991,8 +5030,8 @@ class TestTheLogIsEnoughOnItsOwn:
         await connector._sync_pages({12: {"id": 12}})
 
         assert [line for line in self.lines(caplog) if line.startswith("Removed")] == [
-            "Removed 2 page(s) from PipesHub that Drupal Wiki no longer has or no longer shows to this token: 2, 3",
-            "Removed 1 attachment(s) from PipesHub that Drupal Wiki no longer has or no longer shows to this token: 89",
+            "Removed 2 page(s) from PipesHub that Drupal Wiki no longer has or no longer shows to PipesHub: 2, 3",
+            "Removed 1 attachment(s) from PipesHub that Drupal Wiki no longer has or no longer shows to PipesHub: 89",
         ]
 
     @pytest.mark.asyncio
@@ -5036,7 +5075,7 @@ class TestTheLogIsEnoughOnItsOwn:
             "2 of 3 PipesHub account(s) have no enabled Drupal Wiki user with the same email address, so nothing in the wiki gives "
             "them access here: u-2, u-9",
         ]
-        assert "@x.io" not in caplog.text
+        assert_not_logged(caplog.records, "@x.io")
 
         # That line is all the accounts are read for, so not having them fails nothing.
         processor.get_all_active_users = AsyncMock(side_effect=RuntimeError("failed to obtain a connection from the pool"))

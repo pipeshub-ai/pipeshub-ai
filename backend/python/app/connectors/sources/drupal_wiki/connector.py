@@ -248,6 +248,8 @@ STORED_PAGE_READ_SIZE = 1000
 WIDE_ATTACHMENT_WINDOW = 2000
 # No page needs this long. Whatever holds one up, the pages and spaces after it still get their turn.
 PAGE_TIME_LIMIT_S = 900.0
+# Of that, for the list of its attachments. More than one request may take, and it leaves time to save the page without them.
+ATTACHMENT_LIST_TIME_LIMIT_S = 750.0
 # The checks after the spaces go on where the last run stopped, so a slow wiki costs a run this much, not every try of
 # every page in the turn.
 CHECKS_TIME_LIMIT_S = 900.0
@@ -389,15 +391,15 @@ def _space_in_log(space: dict[str, Any]) -> str:
 
 
 @asynccontextmanager
-async def _page_time_limit() -> AsyncIterator[None]:
+async def _time_limit(limit_s: float) -> AsyncIterator[None]:
     try:
-        async with asyncio.timeout(PAGE_TIME_LIMIT_S) as limit:
+        async with asyncio.timeout(limit_s) as limit:
             yield
     except TimeoutError:
         if not limit.expired():
             raise
         # Without its cause: that is a CancelledError, which reads in the log as if somebody had stopped the sync.
-        raise TimeoutError(f"not done after {PAGE_TIME_LIMIT_S:.0f} s") from None
+        raise TimeoutError(f"not done after {limit_s:.0f} s") from None
 
 
 def _while_time_is_left(turn: list[tuple[int, int]]) -> Iterator[tuple[int, int]]:
@@ -619,9 +621,9 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
 
         if response.status >= HttpStatusCode.BAD_REQUEST.value:
             reason = describe_response(response)
-            # A live wiki answers a token it does not know with a 400 page, never with a 401.
+            # A live wiki answers a token it does not know with a 400 page, never with a 401. An empty 400 says nothing about it.
             if response.status == HttpStatusCode.UNAUTHORIZED.value or (
-                response.status == HttpStatusCode.BAD_REQUEST.value and not self._is_json(response)
+                response.status == HttpStatusCode.BAD_REQUEST.value and not self._is_json(response) and response.text()
             ):
                 # Not "token: ...", of which the log's secret filter hides the first word.
                 raise self._test_failed(
@@ -652,7 +654,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         """Why the connection test failed and what to do about it, for the log and for the person at the form."""
         why = explained(why)
         # No colon after the address: the log's secret filter would take its port for a password.
-        self.logger.warning("Drupal Wiki connection test of %s failed. %s", self.base_url, why)
+        self.logger.warning("Drupal Wiki connection test of %s failed. %s", self.client.get_base_url(), why)
         return ConnectorInitError(why)
 
     def _graphql_probe(self) -> tuple[DrupalWikiGraphQLDataSource, DrupalWikiRESTClientViaToken]:
@@ -1153,7 +1155,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         )
         self.logger.info("Synced %d Drupal Wiki space(s)", len(spaces))
         self.logger.info(
-            "Drupal Wiki lists %d space(s) to this token%s. Left out by the Spaces filter: %s. Never synced, because they are no "
+            "Drupal Wiki lists %d space(s) to PipesHub%s. Left out by the Spaces filter: %s. Never synced, because they are no "
             "content spaces: %s", len(named), "" if complete else ", and maybe more: the list could not be read in full",
             _listed(left_out, 30) or "none", _listed([self._space_label(s) for s in self._other_spaces], 30) or "none",
         )
@@ -1270,7 +1272,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             for what, ids in (("page", listing.deleted_pages), ("attachment", listing.deleted_attachments)):
                 if ids:
                     self.logger.info(
-                        "Removed %d %s(s) from PipesHub that Drupal Wiki no longer has or no longer shows to this token: %s",
+                        "Removed %d %s(s) from PipesHub that Drupal Wiki no longer has or no longer shows to PipesHub: %s",
                         len(ids), what, _listed([str(i) for i in sorted(ids)], 200),
                     )
         finally:
@@ -1370,7 +1372,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                     unchanged += 1
                     continue
                 try:
-                    async with _page_time_limit():
+                    async with _time_limit(PAGE_TIME_LIMIT_S):
                         records = await self._build_page_records(page, parents, listing)
                 except (DrupalWikiSyncError, DrupalWikiAuthError):
                     raise
@@ -1807,7 +1809,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         for page_id, space_id in _while_time_is_left(turn):
             self._watch.begin(f"page {page_id}")
             try:
-                async with _page_time_limit():
+                async with _time_limit(PAGE_TIME_LIMIT_S):
                     page = await self._current_page(page_id)
                     if page is not None and _as_int(page.get("homeSpace")) == space_id:
                         # Still there: the listing skipped it, or it is in the trash; the next
@@ -1914,7 +1916,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         for page_id, space_id in _while_time_is_left(turn):
             self._watch.begin(f"page {page_id}")
             try:
-                async with _page_time_limit():
+                async with _time_limit(PAGE_TIME_LIMIT_S):
                     rows: list[dict[str, Any]] = []
                     await self._list_page_attachments(page_id, rows)
                     listing.attachments_listed |= {attachment_external_id(a["id"]) for a in rows}
@@ -1988,11 +1990,14 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         listed_in_full = False
         if not self._attachments_given_up:
             try:
-                await self._list_page_attachments(page_id, source_attachments)
+                async with _time_limit(ATTACHMENT_LIST_TIME_LIMIT_S):
+                    await self._list_page_attachments(page_id, source_attachments)
                 listed_in_full = True
                 self._no_attachments_since = None
-            except DrupalWikiSyncError as e:
-                self._fail(str(e))
+            except (DrupalWikiSyncError, TimeoutError) as e:
+                self._fail(str(e) if isinstance(e, DrupalWikiSyncError) else (
+                    f"Drupal Wiki did not finish the list of the attachments of page {page_id}: {describe_exception(e)}"
+                ))
                 self._note_unread_attachments()
         if not listed_in_full:
             # The page is still written; it is owed until its attachments are listed, so the
@@ -2101,19 +2106,22 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             fresh = [a for a in identified if _as_int(a["id"]) not in seen]
             seen.update(_as_int(a["id"]) for a in fresh)
             into.extend(fresh)
+            wide = size == WIDE_ATTACHMENT_WINDOW
+            # A full window of either size once more: the wiki cuts the list there, so nothing says that this is all of it.
+            if wide and not fresh and len(batch) in (PAGE_SIZE, size):
+                raise DrupalWikiSyncError(
+                    f"Drupal Wiki lists the same {len(batch)} attachments of page {page_id} again and again, so "
+                    "the rest of them could not be read"
+                )
             if len(batch) < size:
-                if size == WIDE_ATTACHMENT_WINDOW:
+                if wide:
                     self.logger.warning(
                         "Drupal Wiki sends the same attachments of page %d whichever part of the list is asked for, so "
-                        "PipesHub asked for all of them at once and got %d. None is missing", page_id, len(batch),
+                        "PipesHub asked for all of them at once and got %d. Unless the wiki cuts its lists at that number, "
+                        "none is missing", page_id, len(seen),
                     )
                 break
             if index and not fresh:
-                if size == WIDE_ATTACHMENT_WINDOW:
-                    raise DrupalWikiSyncError(
-                        f"Drupal Wiki lists the same {len(batch)} attachments of page {page_id} again and again, so "
-                        "the rest of them could not be read"
-                    )
                 index, size = 0, WIDE_ATTACHMENT_WINDOW
                 continue
             index += 1
