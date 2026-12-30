@@ -176,7 +176,7 @@ def check_token_workspace(
     workspace_id = _workspace_id(bot)
     if workspace_id is None:
         logger.warning(
-            "Notion did not name the workspace of a token on connector %s (Notion user %s)",
+            "Notion did not name the workspace of a connected account on connector %s (Notion user %s)",
             connector_id, ((bot.get("owner") or {}).get("user") or {}).get("id"),
         )
     elif workspace_id != connector_workspace_id:
