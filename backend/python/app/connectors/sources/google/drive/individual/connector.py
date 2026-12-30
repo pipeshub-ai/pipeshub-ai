@@ -67,7 +67,6 @@ from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS, h
 from app.connectors.sources.google.drive.utils.drive_returned import (
     LISTED_IN_FOLDER,
     listed_in_folder,
-    not_live_in,
     place_unconfirmed,
     read_returned,
     returns_unconfirmed,
@@ -134,8 +133,6 @@ from app.connectors.sources.google.drive.utils.drive_shortcuts import (
     shortcut_target,
 )
 from app.connectors.sources.google.drive.utils.folder_filter_utils import (
-    LISTING_ERRORS,
-    UnlistedScope,
     ANCESTOR_FETCH_CONCURRENCY,
     HELD_FILTER_FOLDERS,
     MAX_UNRECOGNISED_403_RUNS,
@@ -367,8 +364,6 @@ class GoogleDriveIndividualConnector(BaseConnector):
         self._blocked_folder_ids: set = set()
         # Selected folders this account cannot see at all: a wrong ID, deleted, or not shared.
         self._unseen_folder_ids: set = set()
-        self._unlisted_scope = UnlistedScope()
-        self._reading_feed = False
 
         # Google Drive client and data source (initialized in init())
         self.google_client: Optional[GoogleClient] = None
@@ -924,14 +919,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
         file_id = file_metadata.get("id")
         file_name = file_metadata.get("name")
 
-        inside = await self._unlisted_scope.contains(
-            file_metadata, self._tracked_folder_ids, self._fresh_drive_data_source, self.logger)
-        if inside is None:
-            self._owe(file_metadata, GoogleDriveError("a folder above it could not be read"))
-            return []
-        if not inside:
-            await self._unlisted_scope.forget(
-                file_id, self._tracked_folder_ids, self.data_entities_processor, self.connector_id)
+        if not pass_folder_filter(file_metadata, self._tracked_folder_ids):
             await self._delete_on_scope_exit(file_id, file_name)
             return []
 
@@ -952,46 +940,15 @@ class GoogleDriveIndividualConnector(BaseConnector):
             self.logger.debug(
                 f"📁 Folder {file_name} entered folder-filter scope; fetching descendants"
             )
-            items.extend(await self._list_below(file_metadata, changes_ids))
-        elif (
-            is_folder
-            and ((drive_id := file_metadata.get("driveId")) is None or drive_id in self._member_drive_ids)
-            and not_live_in(drive_id, await self.data_entities_processor.get_record_by_external_id(self.connector_id, file_id))
-        ):
-            # Listed by the next run, which reads only what no change has named by then.
-            self._unread_children.add(self._unread_entry(file_metadata))
-
-        return items
-
-    async def _list_below(self, folder: dict, seen_ids: set) -> list[dict]:
-        """What is below a folder that a feed names, or that is owed a listing. The one place that lists for a feed.
-
-        One folder must not keep the later changes of the feed from being read. So when a listing fails, whatever the
-        reason, what was listed is returned and the folder waits with the items to read again, for as long as it fails.
-        The run counts as incomplete: what it did not see is not gone, nor outside the selection."""
-        items: list[dict] = []
-        try:
-            async for batch in fetch_folder_children(
-                folder["id"], set(seen_ids), self._fresh_drive_data_source, fields=DRIVE_PERSONAL_SYNC_FILES_LIST_FIELDS,
+            async for child_batch in fetch_folder_children(
+                file_id,
+                changes_ids,
+                self._fresh_drive_data_source,
+                fields=DRIVE_PERSONAL_SYNC_FILES_LIST_FIELDS,
             ):
-                items.extend(listed_in_folder(batch))
-        except LISTING_ERRORS as e:
-            self._owe(folder, e)
-        self._unlisted_scope.add_listed(folder["id"], items, self._tracked_folder_ids)
+                items.extend(listed_in_folder(child_batch))
+
         return items
-
-    @staticmethod
-    def _unread_entry(item: dict) -> str:
-        return f"{item['id']}:{item.get('driveId') or ''}"
-
-    def _owe(self, item: dict, error: Exception) -> None:
-        """Keep an item, a folder or a shortcut for a later run of the feed, which reads it and what is behind it again.
-        Outside a feed no run would, so the error is raised."""
-        if not self._reading_feed or not isinstance(error, LISTING_ERRORS):
-            raise error
-        self._unread_children.add(self._unread_entry(item))
-        self._sync_ledger.fail_item()
-        self.logger.warning(f"An item, or what is behind it, could not be read ({error_text(error)}); it is read again next run")
 
     async def _read_children_again(self, sync_key: str, user_id: str, user_email: str, drive_id: str) -> None:
         """Before a feed is read: the items an earlier run of it could not read, by id."""
@@ -1000,7 +957,6 @@ class GoogleDriveIndividualConnector(BaseConnector):
         if not waiting:
             return
         files: list[dict] = []
-        self._reading_feed = True
         self._unread_children, self._refused_children = set(), set()
         refused = FolderFailureRuns((await self.drive_delta_sync_point.read_sync_point(sync_key) or {}).get(REFUSED_READS))
         asked: list[str] = []
@@ -1035,16 +991,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
                     self._note_unread_child(entry, e)
                 else:
                     if item:
-                        found = [item]
-                        if not self._unlisted_scope.proves(item, self._tracked_folder_ids):
-                            found = await self._apply_folder_scope_to_change(item, set())      # it may have left
-                        files.extend(found)
-                        if found == [item] and item.get("mimeType") == MimeTypes.GOOGLE_DRIVE_FOLDER.value:      # it may be owed a listing
-                            for below in await self._list_below(item, set()):
-                                stored = await self.data_entities_processor.get_record_by_external_id(
-                                    self.connector_id, below["id"])
-                                if (place_unconfirmed(stored, below) or not_live_in(below.get("driveId"), stored)) and pass_folder_filter(below, self._tracked_folder_ids):
-                                    files.append(below)
+                        files.append(item)
                 asked.append(entry)
             await self._consume_files(files, user_id, user_email, drive_id)
         except asyncio.CancelledError:      # the list itself is as it was: those read and not stored are read again
@@ -1205,21 +1152,15 @@ class GoogleDriveIndividualConnector(BaseConnector):
         if not frontier:
             return
 
-        # The first sync lists everything once, so it waits until every selected folder can be listed.
-        failed: dict[str, Exception] | None = {} if (stored or {}).get("pageToken") else None
         expansion = await build_tracked_folder_ids(
             frontier,
             self._fresh_drive_data_source,
             self.logger,
             drive_id_by_folder=drive_id_by_folder,
-            failed=failed,
         )
 
         self._tracked_folder_ids |= expansion.tracked
         self._blocked_folder_ids |= expansion.blocked
-        if failed:
-            await self._unlisted_scope.keep_stored(
-                failed, self._tracked_folder_ids, self.data_entities_processor, self.connector_id)
 
         self.logger.info(
             f"📁 Folder filter active: {len(self._tracked_folder_ids)} tracked folder(s)"
@@ -1746,7 +1687,6 @@ class GoogleDriveIndividualConnector(BaseConnector):
             drive_id: Drive ID
         """
         self._sync_ledger.note_incremental()
-        self._reading_feed = True
         failures_before = self._sync_ledger.item_failures
         current_page_token = page_token
         total_changes = 0
@@ -1860,7 +1800,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
                             await self.data_entities_processor.on_new_records(batch_records)
                             batch_records = []
                             await asyncio.sleep(0)
-            await self._keep_unread_children(sync_point_key)
+                await self._keep_unread_children(sync_point_key)
 
             # Get next page token
             next_page_token = changes_response.get("nextPageToken")
@@ -2238,7 +2178,6 @@ class GoogleDriveIndividualConnector(BaseConnector):
             seen=set(),
             cache=self._shortcut_cache,
             logger=self.logger,
-            unresolved=self._owe,
         )
 
     async def _consume_files(
@@ -2371,11 +2310,6 @@ class GoogleDriveIndividualConnector(BaseConnector):
         sync_point = await self.drive_delta_sync_point.read_sync_point(sync_key)
         page_token = sync_point.get("pageToken") if sync_point else None
         if not page_token:
-            self._reading_feed = False
-            if self._unlisted_scope.failed:
-                self.logger.warning("A shared drive is listed once every selected folder can be listed; next run")
-                self._sync_ledger.note_incomplete()
-                return
             await self._full_sync_shared_drive(drive_id, sync_key, user_id, user_email)
         else:
             await self._read_children_again(sync_key, user_id, user_email, drive_id)
@@ -2499,7 +2433,6 @@ class GoogleDriveIndividualConnector(BaseConnector):
         user_email: str,
     ) -> None:
         self._sync_ledger.note_incremental()
-        self._reading_feed = True
         failures_before = self._sync_ledger.item_failures
         current = page_token
         while True:
@@ -2553,7 +2486,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
                     )
             if files:
                 await self._consume_files(files, user_id, user_email, drive_id)
-            await self._keep_unread_children(sync_key)
+                await self._keep_unread_children(sync_key)
             next_token = response.get("nextPageToken")
             new_start = response.get("newStartPageToken")
             if isinstance(next_token, str) and next_token:
@@ -2646,8 +2579,6 @@ class GoogleDriveIndividualConnector(BaseConnector):
         self._parent_grant_cache = {}
         self._blocked_folder_ids = set()
         self._unseen_folder_ids = set()
-        self._unlisted_scope = UnlistedScope()
-        self._reading_feed = False
         self._sync_ledger = FullSyncLedger()
         self._shortcut_cache = {}
         await self._refresh_drive_metadata()

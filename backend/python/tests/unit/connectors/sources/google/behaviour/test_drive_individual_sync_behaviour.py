@@ -1264,8 +1264,8 @@ async def test_an_incomplete_listing_of_a_folder_entering_scope_keeps_the_checkp
 
     drive.world.move("outside", "pick")
     drive.world.incomplete_search_when = lambda r: "'outside' in parents" in r.query.get("q", "")
-    await drive.sync()
-    assert drive.incomplete and "inner.txt" not in drive.names()
+    with pytest.raises(GoogleDriveError):
+        await drive.sync()
     assert drive.checkpoint() == before
 
     drive.world.incomplete_search_when = None

@@ -45,13 +45,6 @@ def place_unconfirmed(stored: Record | None, metadata: dict) -> bool:
     return bool(parents) and stored.parent_external_record_id not in parents
 
 
-def not_live_in(drive_id: str | None, stored: Record | None) -> bool:
-    """Whether a feed names an item that we don't hold there: new, back from the trash, or, for a shared drive's own feed
-    (``drive_id``), moved in. Of a folder, no change need name what is below it."""
-    return stored is None or stored.is_placeholder or in_connector_trash(stored) or (
-        drive_id is not None and stored.external_record_group_id != drive_id)
-
-
 async def read_returned(source: GoogleDriveDataSource, metadata: dict, fields: str) -> dict | None:
     """The item as Drive has it now for this reader. None, and it stays in our trash, when they are not shown it, or
     refused it for good, it is in Drive's trash, or it is in another drive, whose own sync has it. Any other failure, a

@@ -6,10 +6,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
-import json
-import logging
 from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
 import pytest
 from google_behaviour_fakes import google_error
@@ -17,18 +15,10 @@ from test_drive_individual_sync_behaviour import Harness as PersonalDrive
 from test_drive_workspace_sync_behaviour import (  # noqa: F401
     Workspace,
     no_pacing_delays,
-    restart,
     stopped_sync,
 )
 
-from app.config.constants.arangodb import AppStatus
-from app.connectors.core.constants import ConnectorStateKeys
-from app.connectors.core.sync.sync_runner import run_sync_task
-from app.connectors.sources.google.common.connector_google_exceptions import (
-    DriveSyncIncomplete,
-)
 from app.connectors.sources.google.drive.utils import id_queue
-from app.services.graph_db.common.record_visibility import in_connector_trash
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
@@ -57,9 +47,6 @@ class Selection:
 
     def stored(self, *names: str) -> list[bool]:
         return [n in self.harness.records.records for n in names]
-
-    def live(self, name: str) -> bool:
-        return name in self.harness.records.records and not in_connector_trash(self.harness.records.records[name])
 
     def lists_the_box_as_it_is_now(self) -> None:
         """From here on every list of the box's contents names what it held at this moment."""
@@ -692,246 +679,3 @@ async def test_files_that_only_wait_on_the_queue_are_read_though_nothing_changed
     await drive.harness.sync()
     await drive.harness.sync()
     assert drive.stored("f") == [True]
-
-
-@pytest.mark.parametrize("failure", [(403, "insufficientFilePermissions"), (429, "rateLimitExceeded"), (500, "backendError")])
-@pytest.mark.parametrize("folder", ["moved into the selection", "behind a shortcut"])
-async def test_a_folder_that_cannot_be_listed_keeps_no_later_change_waiting(
-    selection: Callable[..., Selection], folder: str, failure: tuple[int, str],
-) -> None:
-    drive = selection("f")
-    drive.world.add_item("beside", "beside.txt", parent="picked", owner=drive.owner)
-    drive.world.add_item("later", "later.txt", parent="picked", owner=drive.owner)
-    if folder == "behind a shortcut":
-        drive.harness.filters()
-        drive.world.add_shortcut("link", "Link", parent="picked", owner=drive.owner, target_id="box")
-    await drive.harness.sync()
-    assert not drive.harness.incomplete and drive.stored("beside", "later") == [True, True]
-
-    drive.http.fail("GET", "/drive/v3/files", *failure, when=lambda r: "'box' in parents" in str(r.query.get("q")))
-    if folder == "behind a shortcut":
-        drive.world.rename("link", "Link 2")
-    else:
-        drive.world.move("box", "picked")
-    await drive.harness.sync()
-    assert drive.harness.incomplete
-    drive.world.delete("later")
-    for n in range(6):
-        drive.world.add_item(f"new-{n}", f"new-{n}.txt", parent="picked", owner=drive.owner)
-        await drive.harness.sync()
-        assert drive.harness.incomplete, "asked for on every run"
-        assert drive.stored(f"new-{n}", "later", "beside", "picked", "box") == [True, False, True, True, True]
-    if folder == "moved into the selection":
-        assert drive.stored("f") == [False], "nothing is stored that was not read"
-
-    drive.http.clear_faults()
-    await drive.harness.sync()
-    await drive.harness.sync()
-    assert drive.stored("box", "f", "beside", "later") == [True, True, True, False] and not drive.harness.incomplete
-
-
-def unlisted(drive: Selection, folder: str, failure: tuple[int, str]) -> None:
-    drive.http.fail("GET", "/drive/v3/files", *failure, when=lambda r: f"'{folder}' in parents" in str(r.query.get("q")))
-
-
-@pytest.mark.parametrize("failure", [(403, "insufficientFilePermissions"), (429, "rateLimitExceeded"), (500, "backendError")])
-async def test_what_changes_below_a_folder_that_cannot_be_listed_is_placed_by_the_folders_above_it(
-    selection: Callable[..., Selection], failure: tuple[int, str],
-) -> None:
-    drive = selection()
-    new = {"owner": drive.owner}
-    drive.world.folder("inner", "inner", parent="picked", **new)
-    for folder in ("deep", "leaves"):
-        drive.world.folder(folder, folder, parent="inner", **new)
-        drive.world.add_item(f"{folder}-f", f"{folder}-f.txt", parent=folder, **new)
-    drive.world.add_item("goes", "goes.txt", parent="deep", **new)
-    drive.world.add_item("stays", "stays.txt", parent="deep", **new)
-    await drive.harness.sync()
-    assert all(drive.stored("deep-f", "leaves-f", "goes", "stays")) and not drive.harness.incomplete
-
-    unlisted(drive, "inner", failure)
-    drive.world.add_item("early", "early.txt", parent="elsewhere", **new)      # its change comes before its folder's
-    drive.world.folder("below", "below", parent="elsewhere", **new)
-    drive.world.folder("new", "new", parent="deep", **new)
-    drive.world.move("below", "new")
-    drive.world.move("early", "below")
-    drive.world.add_item("outside", "outside.txt", parent="elsewhere", **new)
-    drive.world.move("stays", "new")
-    drive.world.move("goes", "elsewhere")
-    drive.world.move("leaves", "elsewhere")
-    for _ in range(3):
-        await drive.harness.sync()
-        assert drive.harness.incomplete, "what is below the folder is not known in full"
-        assert drive.stored("inner", "deep", "deep-f", "new", "below", "early", "stays") == [True] * 7
-        assert drive.stored("goes", "leaves", "leaves-f", "outside") == [False] * 4
-    drive.world.rename("leaves-f", "Renamed")
-    await drive.harness.sync()
-    assert drive.stored("leaves-f") == [False], "a folder that left is no longer taken for selected"
-
-    drive.http.clear_faults()
-    await drive.harness.sync()
-    assert not drive.harness.incomplete
-    assert drive.stored("inner", "deep", "deep-f", "new", "below", "early", "stays") == [True] * 7
-    assert drive.stored("goes", "leaves", "leaves-f", "outside") == [False] * 4
-
-
-@pytest.mark.parametrize("then", ["left", "stayed"])
-async def test_an_item_whose_folder_cannot_be_read_waits_while_the_selection_is_not_known(
-    selection: Callable[..., Selection], then: str,
-) -> None:
-    drive = selection()
-    drive.world.folder("inner", "inner", parent="picked", owner=drive.owner)
-    drive.world.add_item("f", "f.txt", parent="inner", owner=drive.owner)
-    await drive.harness.sync()
-
-    unlisted(drive, "inner", (500, "backendError"))
-    unlisted(drive, "picked", (500, "backendError"))
-    drive.world.folder("new", "new", parent="inner" if then == "stayed" else "elsewhere", owner=drive.owner)
-    drive.http.fail("GET", "/drive/v3/files/new", 500, "backendError")
-    drive.world.move("f", "new")
-    for _ in range(3):
-        await drive.harness.sync()
-        assert drive.harness.incomplete and drive.stored("f") == [True], "nobody can tell, so it is not removed"
-
-    drive.http.clear_faults()
-    await drive.harness.sync()
-    await drive.harness.sync()
-    assert drive.stored("f") == [then == "stayed"] and not drive.harness.incomplete
-
-
-async def test_an_item_that_waits_is_kept_when_its_page_brings_nothing_to_store(selection: Callable[..., Selection]) -> None:
-    """It is all that changed, and the feed moves on after five runs, so only the list of waiting items still names it."""
-    drive = selection()
-    drive.world.folder("inner", "inner", parent="picked", owner=drive.owner)
-    drive.world.add_item("f", "f.txt", parent="inner", owner=drive.owner)
-    await drive.harness.sync()
-    assert drive.stored("f") == [True]
-
-    unlisted(drive, "inner", (500, "backendError"))
-    drive.http.fail("GET", "/drive/v3/files/box", 500, "backendError")
-    drive.world.move("f", "box")
-    for _ in range(7):
-        await drive.harness.sync()
-        assert drive.harness.incomplete and drive.stored("f") == [True], "nobody can tell where it is"
-        await restart(drive.harness)
-    drive.http.clear_faults()
-    for _ in range(2):
-        await drive.harness.sync()
-    assert drive.stored("f") == [False] and not drive.harness.incomplete
-
-
-@pytest.mark.parametrize("then", ["stays", "leaves"])
-async def test_a_folder_owed_a_listing_is_listed_though_the_folder_above_it_could_not_be(
-    selection: Callable[..., Selection], then: str,
-) -> None:
-    drive = selection("f")
-    await drive.harness.sync()
-    unlisted(drive, "box", (500, "backendError"))
-    drive.world.move("box", "picked")
-    await drive.harness.sync()
-    assert drive.stored("box", "f") == [True, False] and drive.harness.incomplete
-
-    drive.http.clear_faults()
-    unlisted(drive, "picked", (500, "backendError"))
-    if then == "leaves":
-        drive.world.move("box", "elsewhere")
-    for _ in range(2):
-        await drive.harness.sync()
-        assert drive.harness.incomplete and drive.stored("box", "f") == [then == "stays"] * 2
-    drive.http.clear_faults()
-    await drive.harness.sync()
-    assert not drive.harness.incomplete and drive.stored("box", "f") == [then == "stays"] * 2
-
-
-async def test_the_first_sync_waits_until_every_selected_folder_can_be_listed(selection: Callable[..., Selection]) -> None:
-    drive = selection()
-    drive.world.folder("inner", "inner", parent="picked", owner=drive.owner)
-    drive.world.folder("deep", "deep", parent="inner", owner=drive.owner)
-    drive.world.add_item("f", "f.txt", parent="deep", owner=drive.owner)
-    unlisted(drive, "inner", (403, "insufficientFilePermissions"))
-    for _ in range(2):
-        with contextlib.suppress(Exception):
-            await drive.harness.sync()
-        assert drive.stored("f") == [False]
-
-    drive.http.clear_faults()
-    await drive.harness.sync()
-    assert drive.stored("inner", "deep", "f") == [True] * 3, "listed in full, though its folder was not known at first"
-
-
-def below_a_folder(drive: Selection, parent: str) -> None:
-    drive.harness.filters()
-    drive.world.folder("dir", "dir", parent=parent, owner=drive.owner)
-    drive.world.add_item("doc", "doc.txt", parent="dir", owner=drive.owner)
-    drive.world.folder("sub", "sub", parent="dir", owner=drive.owner)
-    drive.world.add_item("deep", "deep.txt", parent="sub", owner=drive.owner)
-
-
-async def test_what_is_below_a_folder_back_from_the_trash_is_back_too(selection: Callable[..., Selection]) -> None:
-    """Drive reports the folder alone, when it goes and when it returns."""
-    drive = selection()
-    below_a_folder(drive, "picked")
-    await drive.harness.sync()
-    for item in ("doc", "sub", "deep"):     # in the trash with their folder, which alone is reported
-        drive.world.files[item].meta["trashed"] = True
-    drive.world.trash("dir")
-    await drive.harness.sync()
-    assert not any(drive.live(i) for i in ("dir", "doc", "sub", "deep"))
-
-    for item in ("sub", "deep"):            # "doc" stays there
-        drive.world.files[item].meta["trashed"] = False
-    drive.world.untrash("dir")
-    await drive.harness.sync()
-    await drive.harness.sync()
-    assert [drive.live(i) for i in ("dir", "sub", "deep", "doc")] == [True, True, True, False]
-    assert not drive.harness.incomplete
-    before = len(drive.http.calls("GET", "/drive/v3/files"))
-    await drive.harness.sync()
-    listed = [r for r in drive.http.calls("GET", "/drive/v3/files")[before:] if "in parents" in str(r.query.get("q"))]
-    assert not listed, "listed once"
-
-
-async def test_what_is_below_a_folder_that_moved_into_a_shared_drive_comes_with_it(
-    selection: Callable[..., Selection],
-) -> None:
-    """From My Drive or from another shared drive, whose feed reports it as well."""
-    drive = selection()
-    drive.world.add_drive("0ATWO", "Two", {drive.owner or next(iter(drive.world.drives[TEAM]["members"])): "organizer"})
-    below_a_folder(drive, "picked")
-    await drive.harness.sync()
-    before = drive.world.files["dir"].meta.get("driveId")
-    for item in ("dir", "doc", "sub", "deep"):
-        drive.world.files[item].meta["driveId"] = "0ATWO"
-        drive.world.files[item].meta.pop("owners", None)
-    drive.world.move("dir", "0ATWO")
-    if before:
-        moved = drive.world.log[-1]
-        drive.world.log.append(type(moved)(len(drive.world.log) + 1, "dir", before, moved.affected))
-    for _ in range(3):
-        await drive.harness.sync()
-    records = drive.harness.records.records
-    assert {i: i in records and records[i].external_record_group_id for i in ("dir", "doc", "sub", "deep")} == dict.fromkeys(
-        ("dir", "doc", "sub", "deep"), "0ATWO")
-    assert not drive.harness.incomplete
-
-
-async def test_the_connector_shows_a_run_that_could_not_list_a_folder_as_failed(selection: Callable[..., Selection]) -> None:
-    drive = selection()
-    drive.world.folder("inner", "inner", parent="picked", owner=drive.owner)
-    await drive.harness.sync()
-    store = AsyncMock()
-    store.get_document.return_value = {"id": "c1", "status": AppStatus.SYNCING.value}
-
-    async def shown() -> tuple[str, str]:
-        store.update_node.reset_mock()
-        with contextlib.suppress(DriveSyncIncomplete):  # recorded first, then passed on
-            await run_sync_task(drive.harness.connector, "c1", store, logging.getLogger("test"), start_status=AppStatus.SYNCING.value)
-        [ended] = [c.args[2] for c in store.update_node.await_args_list if c.args[2].get("status") == AppStatus.IDLE.value]
-        return ended[ConnectorStateKeys.LAST_SYNC_OUTCOME], json.dumps(ended, default=str)
-
-    unlisted(drive, "inner", (500, "backendError"))
-    drive.world.add_item("f", "f.txt", parent="inner", owner=drive.owner)
-    outcome, text = await shown()
-    assert outcome == "failed" and "could not be" in text, text
-    drive.http.clear_faults()
-    assert (await shown())[0] == "succeeded"

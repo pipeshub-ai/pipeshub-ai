@@ -44,13 +44,9 @@ async def materialize_drive_shortcuts(
     seen: set[str],
     cache: dict[str, dict],
     logger: Logger,
-    unresolved: Callable[[dict, Exception], None],
     max_depth: int = MAX_SHORTCUT_DEPTH,
 ) -> list[dict]:
     """Return concrete files and folders, with shortcuts removed.
-
-    ``unresolved`` is told of each item of ``items`` whose target, or a folder behind it, could not be read: it
-    keeps the shortcut for a later run, so the items after it are returned all the same, or raises.
 
     ``seen`` holds ids already emitted or already skipped, including shortcut
     ids themselves so a shortcut is not stored and is not expanded twice.
@@ -98,11 +94,7 @@ async def materialize_drive_shortcuts(
                 await walk([target], depth + 1, stack)
             stack.discard(target_id)
 
-    for item in items:
-        try:
-            await walk([item], 0, set())
-        except Exception as e:
-            unresolved(item, e)
+    await walk(items, 0, set())
     return output
 
 

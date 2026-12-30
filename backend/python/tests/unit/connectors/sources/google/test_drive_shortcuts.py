@@ -22,10 +22,6 @@ def _shortcut(file_id: str, target_id: str, target_mime: str) -> dict:
     }
 
 
-def _raise(_item: dict, error: Exception) -> None:
-    raise error
-
-
 async def test_a_file_shortcut_is_replaced_by_its_target_once() -> None:
     target = {"id": "doc", "name": "Notes", "mimeType": "application/vnd.google-apps.document"}
     fetched: list[str] = []
@@ -48,7 +44,6 @@ async def test_a_file_shortcut_is_replaced_by_its_target_once() -> None:
         seen=set(),
         cache={},
         logger=LOGGER,
-        unresolved=_raise,
     )
 
     assert [item["id"] for item in result] == ["doc"]
@@ -74,7 +69,6 @@ async def test_a_folder_shortcut_cycle_terminates() -> None:
         seen=set(),
         cache={},
         logger=LOGGER,
-        unresolved=_raise,
     )
 
     assert [item["id"] for item in result] == ["folder-a"]
@@ -95,30 +89,4 @@ async def test_a_target_that_could_not_be_read_fails_the_expansion() -> None:
             seen=set(),
             cache={},
             logger=LOGGER,
-            unresolved=_raise,
         )
-
-
-@pytest.mark.parametrize("fails", ["the target", "its listing"])
-async def test_a_shortcut_that_could_not_be_resolved_is_named_and_the_rest_is_returned(fails: str) -> None:
-    async def get_metadata(file_id: str) -> dict:
-        if fails == "the target":
-            raise RuntimeError("rate limited")
-        return {"id": file_id, "name": file_id, "mimeType": FOLDER}
-
-    async def list_children(_folder_id: str, _seen: set[str]) -> list[dict]:
-        raise RuntimeError("rate limited")
-
-    named: list[str] = []
-    result = await materialize_drive_shortcuts(
-        [_shortcut("link", "box", FOLDER), {"id": "doc", "name": "doc", "mimeType": "text/plain"}],
-        get_metadata=get_metadata,
-        list_children=list_children,
-        seen=set(),
-        cache={},
-        logger=LOGGER,
-        unresolved=lambda item, _error: named.append(item["id"]),
-    )
-
-    assert named == ["link"]
-    assert "doc" in [item["id"] for item in result]
