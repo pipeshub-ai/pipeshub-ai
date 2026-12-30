@@ -91,6 +91,7 @@ def sync(request: pytest.FixtureRequest) -> Any:  # noqa: ANN401
     store = Store(SAVED)
     connector = cls(logging.getLogger("unread-settings"), AsyncMock(), MagicMock(), store, "conn-1", "team", "admin-1")
     connector.data_source = MagicMock()
+    connector.data_entities_processor.org_id = "org-1"  # a mock's str() would count as a call in _writes
     connector.drop_authenticator_link_if_listed = AsyncMock()
     connector.notify = connector.notify_and_wait = AsyncMock()
 
