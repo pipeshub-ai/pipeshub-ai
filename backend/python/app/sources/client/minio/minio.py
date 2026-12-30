@@ -199,13 +199,15 @@ class MinIORESTClientViaAccessKey:
         # the proxy, and the proxy would resolve the typed host. An empty dict is "no proxies";
         # None would make botocore read them from the environment.
         proxies = {} if self.public_only else None
+        # The team client's HTTP(S)_PROXY is operator configuration, often on a private address.
+        proxy_hosts = frozenset() if self.public_only else env_proxy_hosts()
         return AioConfig(
             connector_args={
                 "resolver": GuardedResolver(
                     allow_private=allow_private, allowed_hosts=not self.public_only,
-                    # The team client's HTTP(S)_PROXY is operator configuration, often on a private address.
-                    proxy_hosts=frozenset() if self.public_only else env_proxy_hosts(),
-                )
+                    proxy_hosts=proxy_hosts,
+                ),
+                "use_dns_cache": not proxy_hosts,
             },
             proxies=proxies,
             http_session_cls=functools.partial(

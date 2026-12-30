@@ -81,6 +81,8 @@ class Reached:
 
 
 _reached: ContextVar[Reached | None] = ContextVar("web_addresses_reached", default=None)
+# Whether the request being sent goes to its own host, not through a proxy (``_send``).
+_sent_directly: ContextVar[bool] = ContextVar("web_request_sent_directly", default=False)
 
 
 @contextlib.contextmanager
@@ -233,12 +235,15 @@ class GuardedResolver(AbstractResolver):
         self._resolver = DefaultResolver()
         self._allow_private = allow_private
         self._allowed_hosts = allowed_hosts
-        # The deployment's own proxy: operator configuration, often on a private address.
+        # The deployment's own proxy: operator configuration, often on a private address. Trusted only as
+        # the proxy of a request: a URL can name that host too, with no proxy applying to it (``NO_PROXY``).
+        # The connector must not cache lookups then (``use_dns_cache=False``): one request would get the
+        # answer that was accepted for the other kind.
         self._proxy_hosts = proxy_hosts
 
     async def resolve(self, host: str, port: int = 0, family: socket.AddressFamily = socket.AF_INET) -> list[ResolveResult]:
         results = await self._resolver.resolve(host, port, family)
-        if host.lower().removesuffix(".") in self._proxy_hosts:
+        if host.lower().removesuffix(".") in self._proxy_hosts and not _sent_directly.get():
             return results
         for result in results:
             _check(host, result["host"], allow_private=self._allow_private, allowed_hosts=self._allowed_hosts)
@@ -249,20 +254,19 @@ class GuardedResolver(AbstractResolver):
         await self._resolver.close()
 
 
-async def _check_resolved_here(host: str, port: int | None, *, allow_private: bool, allowed_hosts: bool) -> bool:
-    """Check the addresses ``host`` resolves to here, and say whether it resolved. A request sent
-    through a proxy never asks the session's resolver about its host, so its middleware asks here
-    instead; a host that doesn't resolve here is left to the proxy."""
+async def _check_resolved_here(host: str, port: int | None, *, allow_private: bool, allowed_hosts: bool) -> None:
+    """Check the addresses ``host`` resolves to here. A request sent through a proxy never asks
+    the session's resolver about its host, so its middleware asks here instead; a host that
+    doesn't resolve here is left to the proxy."""
     if not (allowed_hosts and _host_allowed(host)) and _hostname_is_blocked(host, allow_private=allow_private):
         announce_refused(host)
         raise UnsafeAddressError(f"{host!r} is not a public address")
     try:
         infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except (socket.gaierror, UnicodeError):
-        return False
+        return
     for info in infos:
         _check(host, str(info[4][0]), allow_private=allow_private, allowed_hosts=allowed_hosts)
-    return True
 
 
 def _route_through_proxy(request: ClientRequest, proxy: WebFetchProxy) -> None:
@@ -272,6 +276,15 @@ def _route_through_proxy(request: ClientRequest, proxy: WebFetchProxy) -> None:
     is verified with the session's CA context, as the sites are."""
     proxy_url, proxy_auth = strip_auth_from_url(URL(proxy.url))
     request.update_proxy(proxy_url, proxy_auth, None)
+
+
+async def _send(request: ClientRequest, handler: ClientHandlerType) -> ClientResponse:
+    """Send ``request``, telling ``GuardedResolver`` whether the host it looks up is a proxy or the site."""
+    token = _sent_directly.set(request.proxy is None)
+    try:
+        return await handler(request)
+    finally:
+        _sent_directly.reset(token)
 
 
 async def _guard_request(
@@ -298,21 +311,14 @@ async def _guard_request(
     try:
         ipaddress.ip_address(parts.hostname)
     except ValueError:
-        # The proxy resolves the name of a proxied request, so the session's resolver never sees it;
-        # and it trusts the proxy's own host, which a URL can name with no proxy applying to it
-        # (``NO_PROXY``, or a proxy for the other scheme only). Check both here.
-        direct_to_proxy_host = via_proxy and proxy is None and parts.hostname.removesuffix(".") in proxy_hosts()
-        if proxy is not None or direct_to_proxy_host:
-            resolved = await _check_resolved_here(
+        if proxy is not None:
+            # The proxy resolves the name, so the session's resolver never sees it: check it here.
+            await _check_resolved_here(
                 parts.hostname, parts.port, allow_private=allow_private,
                 allowed_hosts=operator_hosts and not public_https_only,
             )
-            if direct_to_proxy_host and not resolved:
-                # The resolver would look it up again and not check the answer.
-                raise UnsafeAddressError(f"{parts.hostname!r} did not resolve, so it could not be checked") from None
-        if proxy is not None:
             _route_through_proxy(request, proxy)
-        return await handler(request)
+        return await _send(request, handler)
     _check(
         parts.hostname,
         parts.hostname,
@@ -322,7 +328,7 @@ async def _guard_request(
     _note_reached([parts.hostname])
     if proxy is not None:
         _route_through_proxy(request, proxy)
-    return await handler(request)
+    return await _send(request, handler)
 
 
 def _check_listed_hop(url: str, host: str) -> None:
@@ -347,7 +353,7 @@ async def _check_proxied_hop(
 ) -> aiohttp.ClientResponse:
     """A request sent through HTTP(S)_PROXY names its host to the proxy, so the session's resolver
     never sees it: check that host here, by the endpoint's own rule, on every hop, redirects included.
-    A hop sent directly to a proxy host (``NO_PROXY``) is checked too: the resolver trusts that host.
+    A hop sent directly to a proxy host (``NO_PROXY``) is checked too, by the same rule.
 
     shortcut: the proxy looks the name up again (not pinned), as ``check_url_allowed`` says.
     """
@@ -399,7 +405,7 @@ def guarded_session_kwargs(
     ``operator_hosts=False`` ignores ``WEB_CONNECTOR_ALLOWED_HOSTS`` without also requiring https:
     for a client that serves a personal connector, which reaches public addresses only.
 
-    ``trusted_proxy_hosts`` are proxy hosts the resolver never refuses, for a session whose own
+    ``trusted_proxy_hosts`` are hosts the resolver accepts as a request's proxy, for a session whose own
     proxy settings send it through them; the hosts sent through the proxy are the caller's to check.
 
     ``operator_proxy`` sends the requests through the deployment's ``PIPESHUB_*`` proxy (``NO_PROXY``
@@ -417,12 +423,15 @@ def guarded_session_kwargs(
     operator_proxy = operator_proxy and managed(os.environ)
     if operator_proxy:
         trusted_proxy_hosts |= env_proxy_hosts()
+    trusted_proxy_hosts |= proxy_hosts() if proxied else frozenset()
+    if trusted_proxy_hosts:
+        connector_kwargs["use_dns_cache"] = False
     kwargs: dict[str, object] = {
         "connector": aiohttp.TCPConnector(
             resolver=GuardedResolver(
                 allow_private=allow_private,
                 allowed_hosts=use_operator_hosts,
-                proxy_hosts=(proxy_hosts() if proxied else frozenset()) | trusted_proxy_hosts,
+                proxy_hosts=trusted_proxy_hosts,
             ),
             **connector_kwargs,  # type: ignore[arg-type]
         ),

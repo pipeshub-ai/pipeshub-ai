@@ -3,7 +3,7 @@ deployment's proxy, and what can be checked here still is."""
 
 import asyncio
 import socket
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -25,10 +25,12 @@ _ENV = ("PIPESHUB_WEB_FETCH_VIA_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"
 
 
 @pytest.fixture(autouse=True)
-def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
+def clean_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     for name in _ENV:
         monkeypatch.delenv(name, raising=False)
         monkeypatch.delenv(name.lower(), raising=False)
+    address_guard._allowed_hosts.cache_clear()
+    yield
     address_guard._allowed_hosts.cache_clear()
 
 
@@ -154,28 +156,41 @@ class TestMiddleware:
         else:
             monkeypatch.delenv("HTTP_PROXY")
 
+    @staticmethod
+    async def _connect(url: str) -> MagicMock:
+        """Send a request no proxy applies to, and look its host up as aiohttp's connector does."""
+        from yarl import URL
+
+        resolver = GuardedResolver(proxy_hosts=frozenset({"proxy.test"}))
+
+        async def connect(request: MagicMock) -> str:
+            await resolver.resolve(request.url.host, request.url.port)
+            return "sent"
+
+        request = MagicMock(url=URL(url), proxy=None)
+        assert await address_guard._guard_request(request, connect, via_proxy=True) == "sent"
+        return request
+
     @pytest.mark.parametrize("url", ["http://proxy.test:9000/", "http://PROXY.test.:9000/"])
     async def test_the_proxy_host_itself_is_checked_when_reached_directly(self, dns, proxy_host_is_direct, url) -> None:
         dns.return_value = _answers("10.0.0.2")
         with pytest.raises(UnsafeAddressError):
-            await self._send(url)
+            await self._connect(url)
 
-    async def test_a_direct_proxy_host_that_cannot_be_checked_is_refused(self, dns, proxy_host_is_direct) -> None:
+    async def test_a_direct_proxy_host_that_does_not_resolve_is_not_reached(self, dns, proxy_host_is_direct) -> None:
         dns.side_effect = socket.gaierror("no such host")
-        with pytest.raises(UnsafeAddressError):
-            await self._send("http://proxy.test:9000/")
+        with pytest.raises(OSError):
+            await self._connect("http://proxy.test:9000/")
 
     async def test_a_direct_proxy_host_on_a_public_address_is_sent(self, dns, proxy_host_is_direct) -> None:
-        handler, request = await self._send("http://proxy.test:9000/")
-        handler.assert_awaited_once()
+        request = await self._connect("http://proxy.test:9000/")
         request.update_proxy.assert_not_called()
 
     async def test_a_direct_proxy_host_the_operator_allows_is_sent(self, dns, proxy_host_is_direct, monkeypatch) -> None:
         monkeypatch.setenv("WEB_CONNECTOR_ALLOWED_HOSTS", "proxy.test")
         address_guard._allowed_hosts.cache_clear()
         dns.return_value = _answers("10.0.0.2")
-        handler, _ = await self._send("http://proxy.test:9000/")
-        handler.assert_awaited_once()
+        await self._connect("http://proxy.test:9000/")
 
 
 class TestSessionThroughTheProxy:
@@ -235,6 +250,27 @@ class TestSessionThroughTheProxy:
             with pytest.raises(UnsafeAddressError):
                 await session.get("http://first.test/")
         assert [h.split(b"\r\n", 1)[0] for h in heads] == [b"GET http://first.test/ HTTP/1.1"]
+
+    @pytest.mark.parametrize("proxied_first", [True, False], ids=["after_a_proxied_request", "alone"])
+    async def test_a_direct_request_is_held_to_the_address_it_connects_to(
+        self, stub_proxy, monkeypatch, dns, proxied_first,
+    ) -> None:
+        """Another lookup of the name answers with a public address; the connection's own does not."""
+        import aiohttp
+
+        port, heads = stub_proxy
+        _use_proxy(monkeypatch, f"http://proxy.test:{port}")
+        monkeypatch.setenv("NO_PROXY", "proxy.test")
+        kwargs = guarded_session_kwargs(via_proxy=True)
+        private = [{"hostname": "proxy.test", "host": "127.0.0.1", "port": port, "family": socket.AF_INET, "proto": 0, "flags": 0}]
+        monkeypatch.setattr(kwargs["connector"]._resolver._resolver, "resolve", AsyncMock(return_value=private))  # type: ignore[attr-defined]
+        async with aiohttp.ClientSession(**kwargs) as session:  # type: ignore[arg-type]
+            if proxied_first:
+                async with session.get("http://site.test/") as response:
+                    assert await response.read() == b"ok"
+            with pytest.raises(UnsafeAddressError):
+                await session.get(f"http://proxy.test:{port}/metrics")
+        assert not [h for h in heads if b"/metrics" in h]
 
     async def test_a_redirect_to_the_proxy_host_itself_is_refused(self, stub_proxy, monkeypatch, dns) -> None:
         import aiohttp
