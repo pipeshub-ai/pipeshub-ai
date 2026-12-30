@@ -30,6 +30,7 @@ from app.connectors.sources.atlassian.confluence_cloud.connector import (
     ConfluenceConnector,
 )
 from app.models.entities import OriginTypes, Record, RecordType
+from tests.support.log_capture import failure_line
 
 
 def _adf(text: str | None) -> dict[str, Any]:
@@ -150,11 +151,26 @@ async def test_commenters_are_written_only_on_the_indexing_stream(indexing: bool
     assert connector.data_entities_processor.link_record_commenters.await_count == (1 if indexing else 0)
 
 
-async def test_a_failed_commenter_write_is_logged_and_the_text_is_still_served() -> None:
+async def test_a_failed_commenter_write_is_logged_and_the_text_is_still_served(caplog: pytest.LogCaptureFixture) -> None:
     connector = _connector()
-    connector.data_entities_processor.link_record_commenters = AsyncMock(side_effect=RuntimeError("down"))
-    with streaming_for_indexing():
-        await connector._store_streamed_commenters(_page_record(), [CommentersRead([], 0)])
+    connector.data_entities_processor.link_record_commenters = AsyncMock(side_effect=RuntimeError("store down 42"))
+    connector._fetch_page_data_with_adf = AsyncMock(return_value={
+        "body": {"atlas_doc_format": {"value": json.dumps(_adf("the page text"))}}})
+    connector._get_fresh_datasource = AsyncMock()
+    connector._list_current_attachments_v2 = AsyncMock(return_value=([], None, None, None))
+    connector._comments_indexed = AsyncMock(return_value=True)
+    connector._fetch_page_comments_recursive = AsyncMock(side_effect=[[_comment("1", "acc-ada")], []])
+    connector._batch_fetch_user_display_names = _lookup(NAMES)
+
+    with caplog.at_level(logging.WARNING, logger=connector.logger.name), streaming_for_indexing():
+        response = await connector.stream_record(_page_record().model_copy(update={
+            "mime_type": "application/blocks", "weburl": "https://site.atlassian.net/wiki/spaces/S/pages/1"}))
+        body = b"".join([chunk async for chunk in response.body_iterator]).decode()
+
+    connector.data_entities_processor.link_record_commenters.assert_awaited_once()
+    assert "the page text" in body and "hello" in body
+    fields = failure_line(caplog.records, "confluence.commenters_not_written", "internal", logging.WARNING, "store down 42")
+    assert fields["record_id"] == "r-1" and fields["connector_id"] == "conn-1"
 
 
 async def test_the_backfill_reads_a_page_as_the_indexing_stream_does() -> None:

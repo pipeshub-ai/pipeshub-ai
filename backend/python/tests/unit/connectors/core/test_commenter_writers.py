@@ -31,6 +31,7 @@ from app.models.entities import (
     SourcePerson,
     TicketRecord,
 )
+from tests.support.log_capture import assert_text_free, failure_line
 
 COMMENTED_BY = EntityRelations.COMMENTED_BY.value
 LOG = logging.getLogger("test.commenter.writers")
@@ -111,14 +112,15 @@ class _Cursor:
 
 
 def _backfill(processor: MagicMock, read: AsyncMock, cursor: _Cursor, *, connector: Connectors = Connectors.JIRA,
-              clock: object = None) -> CommenterBackfill:
+              clock: object = None, read_chunk: int | None = None) -> CommenterBackfill:
     pauses: list[float] = []
 
     async def pause(seconds: float) -> None:
         pauses.append(seconds)
 
     backfill = CommenterBackfill(processor, "conn-1", connector, (RecordType.TICKET.value,), read, cursor.load,
-                                 cursor.save, LOG, pause=pause, **({"clock": clock} if clock else {}))
+                                 cursor.save, LOG, pause=pause, **({"clock": clock} if clock else {}),
+                                 **({"read_chunk": read_chunk} if read_chunk else {}))
     backfill.pauses = pauses  # type: ignore[attr-defined]
     return backfill
 
@@ -237,9 +239,10 @@ async def test_one_failed_write_is_logged_by_id_and_the_pass_moves_on_without_st
     assert run.written == 2 and run.unread == 1 and run.restarted and not run.done
     processor.mark_commenters_backfilled.assert_not_awaited()
     assert cursor.point == {"afterKey": "", "missed": False}  # the next run reads the pass again
-    failures = [r for r in caplog.records if r.getMessage() == "commenter_backfill.record_not_written"]
-    assert len(failures) == 1 and failures[0].record_id == "a" and failures[0].connector_id == "conn-1"
-    assert "secret text" not in caplog.text
+    fields = failure_line(caplog.records, "commenter_backfill.record_not_written", "internal", logging.WARNING,
+                          "secret text 123")
+    assert fields["record_id"] == "a" and fields["connector_id"] == "conn-1"
+    assert_text_free(caplog.records, "secret text 123")
 
 
 async def test_a_cancelled_write_is_not_swallowed() -> None:
@@ -305,3 +308,61 @@ async def test_the_processor_writes_commenters_only_for_a_commenter_writer() -> 
 
     await DataSourceEntitiesProcessor.link_record_commenters(fake, _ticket(Connectors.JIRA), [Commenter(source_id="p")])
     assert [e["edgeType"] for e in tx.replace_record_entity_relations.await_args.args[-1]] == [COMMENTED_BY]
+    # The edges and the count are one transaction even where transactions are off by default.
+    fake._sync_transaction.assert_called_once_with(explicit=True)
+    tx.batch_update_nodes.assert_awaited_once()
+
+
+class _Clock:
+    """A clock the test's reader moves, so a test sets how long a chunk takes."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+async def test_a_slow_page_is_read_in_chunks_and_a_run_keeps_every_chunk_it_finished() -> None:
+    """A page whose reads outlast the run's time stops between chunks, with the cursor at the last record handled:
+    the next run starts there instead of reading the whole page again."""
+    clock = _Clock()
+    page = [_rec(k) for k in "abcde"]
+    processor = _processor(pages=[page, page[2:]])
+
+    async def slow(records: list[Record]) -> dict:
+        clock.now += 200.0
+        return {r.id: CommentersRead([Commenter(source_id=f"p-{r.id}")]) for r in records}
+
+    read, cursor = AsyncMock(side_effect=slow), _Cursor()
+    run = await _backfill(processor, read, cursor, clock=clock, read_chunk=1).run()
+
+    assert [c.args[0] for c in read.await_args_list] == [[page[0]], [page[1]]]
+    assert run.written == 2 and not run.done
+    assert cursor.point == {"afterKey": "b", "missed": False}
+    processor.mark_commenters_backfilled.assert_not_awaited()
+
+    clock.now = 0.0
+    run = await _backfill(processor, read, cursor, clock=clock, read_chunk=1).run()
+    assert processor.get_records_by_status.await_args.kwargs["after_key"] == "b"
+    assert [c.args[0][0].id for c in read.await_args_list[2:]] == ["c", "d"]
+
+
+async def test_one_chunk_slower_than_the_whole_run_still_moves_the_cursor() -> None:
+    clock = _Clock()
+    processor = _processor(pages=[[_rec("a"), _rec("b")]])
+
+    async def slower_than_a_run(records: list[Record]) -> dict:
+        clock.now += 10_000.0
+        return {r.id: CommentersRead([]) for r in records}
+
+    cursor = _Cursor()
+    run = await _backfill(processor, AsyncMock(side_effect=slower_than_a_run), cursor, clock=clock, read_chunk=1).run()
+    assert run.written == 1 and cursor.point["afterKey"] == "a"
+
+
+async def test_a_bulk_reader_keeps_one_read_per_page() -> None:
+    processor = _processor(pages=[[_rec("a"), _rec("b"), _rec("c")]])
+    read = AsyncMock(side_effect=lambda records: {r.id: CommentersRead([]) for r in records})
+    run = await _backfill(processor, read, _Cursor()).run()
+    assert read.await_count == 1 and run.written == 3 and run.done

@@ -6015,6 +6015,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             lambda: self.pages_sync_point.read_sync_point(COMMENTERS_BACKFILL_SYNC_KEY),
             lambda point: self.pages_sync_point.update_sync_point(COMMENTERS_BACKFILL_SYNC_KEY, point),
             self.logger,
+            # Each page's comments and names are separate calls, so one page per chunk costs no extra call.
+            read_chunk=1,
         )
 
     async def _stamp_commenters_if_first_sync(self) -> None:

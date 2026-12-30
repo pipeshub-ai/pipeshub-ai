@@ -30,7 +30,8 @@ if TYPE_CHECKING:
 BACKFILL_PAGE_SIZE = 100
 # Pause between pages, so the pass never takes a source's quota from a sync or a person.
 BACKFILL_PAUSE_SECONDS = 0.5
-# Time one run of the pass may take; the rest waits for the next sync.
+# Time one run of the pass may take; the rest waits for the next sync. It is checked before each read chunk, so a run
+# can pass it by one chunk.
 BACKFILL_RUN_SECONDS = 300.0
 
 # A reader's answer for a record that owes nothing: the source no longer has it, or it changed since it was stored (the
@@ -67,6 +68,7 @@ class BackfillRun:
     """What one run did, for its log line and tests."""
 
     pages: int = 0
+    chunks: int = 0
     written: int = 0
     unread: int = 0
     done: bool = False
@@ -78,7 +80,10 @@ class CommenterBackfill:
     """One connector's pass. ``processor`` is its ``DataSourceEntitiesProcessor``; ``record_types`` the record types
     whose text shows comments; ``read`` the connector's reader, which answers per record id
     a ``CommentersRead``, ``SETTLED``, or nothing for a record it could not read this time; ``load_cursor`` and ``save_cursor`` keep the cursor
-    (the connector's sync point)."""
+    (the connector's sync point). ``read_chunk`` is how many records one ``read`` call takes: the run's time is checked
+    before each chunk and the cursor saved after it, so a chunk is the most a run overruns by and the least it keeps.
+    A reader that makes one call for many records (a bulk fetch) keeps the page size; one that reads record by record
+    takes 1."""
 
     def __init__(
         self,
@@ -93,6 +98,7 @@ class CommenterBackfill:
         *,
         clock: Callable[[], float] = time.monotonic,
         pause: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        read_chunk: int = BACKFILL_PAGE_SIZE,
     ) -> None:
         self._processor = processor
         self._connector_id = connector_id
@@ -104,6 +110,7 @@ class CommenterBackfill:
         self._logger = logger
         self._clock = clock
         self._pause = pause
+        self._chunk = max(1, read_chunk)
 
     def _applies(self) -> bool:
         return writes_commenters(self._connector_name)
@@ -172,18 +179,31 @@ class CommenterBackfill:
             # (a connector may write the newer revision without commenters). It also makes a restarted pass cheap.
             counted = await self._processor.records_with_commenter_count([r.id for r in wanted]) if wanted else set()
             owed = [r for r in wanted if r.id not in counted]
-            answers = await self._read(owed) if owed else {}
-            for record in owed:
-                answer = answers.get(record.id)
-                if answer == SETTLED:
-                    continue
-                if isinstance(answer, CommentersRead) and await self._write(record, answer):
-                    outcome.written += 1
-                    continue
-                outcome.unread += 1
-                cursor.missed = True
+            for start in range(0, len(owed), self._chunk):
+                # Not before the run's first chunk, so every run moves the cursor however slow one chunk is.
+                if (outcome.chunks or start) and self._clock() >= deadline:
+                    return
+                chunk = owed[start:start + self._chunk]
+                await self._settle(chunk, await self._read(chunk), cursor, outcome)
+                outcome.chunks += 1
+                # Every record of the page up to here is handled: the owed ones read, the rest owed nothing.
+                cursor.after_key = chunk[-1].id
+                await self._save(cursor.to_point())
             cursor.after_key = page[-1].id
             await self._save(cursor.to_point())
+
+    async def _settle(
+        self, records: list[Record], answers: dict[str, CommentersRead | str], cursor: BackfillCursor, outcome: BackfillRun,
+    ) -> None:
+        for record in records:
+            answer = answers.get(record.id)
+            if answer == SETTLED:
+                continue
+            if isinstance(answer, CommentersRead) and await self._write(record, answer):
+                outcome.written += 1
+                continue
+            outcome.unread += 1
+            cursor.missed = True
 
     async def _write(self, record: Record, read: CommentersRead) -> bool:
         """Write one record's commenters. A failure leaves the record unread, for this pass to start again over it,
