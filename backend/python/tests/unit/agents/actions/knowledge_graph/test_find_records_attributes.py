@@ -19,7 +19,7 @@ from app.agents.actions.knowledge_graph.ops import record_query as op
 from app.modules.agents.privacy.ledger import UNNAMED_STATE_KEY
 from app.modules.attributes import catalog_store as catalog_store_module
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
-from app.modules.attributes.claims import encode_map
+from app.modules.attributes.claims import Unreadable, encode_map, unreadable
 from app.modules.attributes.coverage import (
     BUILDING,
     INDEXED,
@@ -892,6 +892,19 @@ async def test_a_key_whose_coverage_is_building_answers_unknown_not_missing(worl
     assert ok and text.splitlines()[0].startswith("Total: 15 ")  # an indexed key still answers absence
 
 
+async def test_an_aggregate_over_a_key_still_being_read_never_says_an_unknown_record_holds_a_value(
+    world: dict[str, Any],
+) -> None:
+    """A record unknown because its key's values pass has not finished may hold no value at all: the line about the
+    records left out of the figure must be true of it too, and name no cause beyond the fixed wording."""
+    _current(world)
+    world["coverage"]["states"] = {SEVERITY: INDEXED, POINTS: BUILDING}
+    ok, text = await _find(world, aggregate={"op": "sum", "field": POINTS}, limit=0)
+    [left_out] = [line for line in text.splitlines() if line.startswith("Not in the sum: ") and "not known" in line]
+    assert ok and left_out.endswith("; any value they hold is not in the sum."), left_out
+    assert "holds a value" not in text and "$unreadable" not in text
+
+
 async def test_a_key_with_no_coverage_document_is_unknown(world: dict[str, Any]) -> None:
     _current(world)
     world["coverage"]["states"] = {}
@@ -1241,3 +1254,46 @@ async def test_an_unreadable_source_the_asker_cannot_open_is_not_told(stored: di
     assert 'No attribute named like "codename" on records you can open.' in text
     assert await _find(stored, where=[{"field": "hidden/c1", "in": ["x"]}]) == (
         False, str(attr.UnknownAttribute("hidden/c1")))
+
+
+# --- a value the source holds that could not be read whole ----------------------------------------------------------
+
+def _unreadable_points(world: dict[str, Any]) -> None:
+    """r005 holds story points the source could not give whole; r004 is not readable, r002 holds 5, r003 holds 8."""
+    world["provider"].rows[4]["sourceAttributes"] = encode_map({POINTS: unreadable(Unreadable.READ_FAILED)})
+
+
+@pytest.mark.parametrize("op_name", ["sum", "avg", "min", "max"])
+async def test_an_aggregate_over_an_unreadable_value_is_not_exact_and_never_says_the_record_lacks_it(
+    world: dict[str, Any], op_name: str,
+) -> None:
+    _unreadable_points(world)
+    ok, text = await _find(world, aggregate={"op": op_name, "field": POINTS}, limit=0)
+    lines = text.splitlines()
+    [figure] = [line for line in lines if line.startswith(f"{op_name} of Story points: ")]
+    assert ok and figure.endswith("(not exact)"), figure
+    assert (f"Not in the {op_name}: 1 matching records whose Story points is not known ({op.UNKNOWN_ATTRIBUTE_VALUE}); "
+            f"any value they hold is not in the {op_name}.") in lines
+    # The fourteen others hold none: those alone "do not carry" it.
+    assert f"Not in the {op_name}: 14 matching records do not carry Story points." in lines
+
+
+async def test_a_group_whose_aggregate_leaves_out_an_unreadable_value_is_not_exact(world: dict[str, Any]) -> None:
+    _unreadable_points(world)
+    world["provider"].rows[4]["sourceAttributes"] = encode_map(
+        {POINTS: unreadable(Unreadable.OVER_CAP), SEVERITY: "High"})
+    ok, text = await _find(world, aggregate={"op": "sum", "field": POINTS}, group_by={"field": SEVERITY}, limit=0)
+    [high] = [line for line in text.splitlines() if line.startswith("- High: ")]
+    assert ok and high == "- High: 3, sum 8, 1 with Story points not known (not exact)", high
+    [low] = [line for line in text.splitlines() if line.startswith("- Low: ")]
+    assert low == "- Low: 1, sum 8 (exact)", low
+
+
+async def test_an_unknown_value_of_a_key_that_answers_never_names_one_cause_or_promises_a_later_answer(
+    world: dict[str, Any],
+) -> None:
+    _unreadable_points(world)
+    ok, text = await _find(world, where=[{"field": POINTS, "from": 1}], limit=0)
+    line = f"Not counted: 1 records whose Story points is not known ({op.UNKNOWN_ATTRIBUTE_VALUE}): neither a match nor a miss."
+    assert ok and line in text.splitlines(), text
+    assert "not known yet" not in text and "read_failed" not in text and "$unreadable" not in text
