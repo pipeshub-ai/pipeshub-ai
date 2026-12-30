@@ -227,7 +227,10 @@ def reference(world: World, req: Req, *, time_ok: bool = True) -> set[str]:
             }
         if req.delegated:
             caller_own = _enumerate(world, "c", filters, tr, req.excluded)
-    scope = effective_scope(ScopeInputs(principal_own=own, published=published, caller_own=caller_own))
+    # A reader searching as themselves: their own access is searched alone, and what is published to them beside what
+    # that search admitted (``search_with_filters``). A record they cannot read is then shown by its publication.
+    apart = {} if caller_own is None else published
+    scope = effective_scope(ScopeInputs(principal_own=own, published=apart, caller_own=caller_own))
     out: set[str] = set()
     for v, entry in scope.items():
         if narrowing is not None and v not in narrowing:
@@ -246,6 +249,8 @@ def reference(world: World, req: Req, *, time_ok: bool = True) -> set[str]:
         if req.delegated and not (readable("c", cited) or readable_copy_any(world, "c", v)):
             continue
         out.add(v)
+    if caller_own is None:
+        out |= {v for v, (rid, _pub) in published.items() if (narrowing is None or v in narrowing) and in_scopes(rid)}
     return out
 
 
@@ -331,6 +336,10 @@ def _install(service: Any, world: World, req: Req, seen: list[Any]) -> None:  # 
         if (filters or {}).get("apps") is None
         or next(r.app for r in world.records if r.rid == pr[0]) in filters["apps"]
     })
+    # Every publication in the world is live: the search reads that again before it shows a published hit.
+    pubs.admitting = AsyncMock(side_effect=lambda principal: list({
+        pub.id: pub for _rid, pub in world.published.get(principal.user_id, {}).values()
+    }.values()))
     service.publications = pubs
 
     async def review(admission: Any, hits: Any, call_id: str, deadline: float) -> None:  # noqa: ANN401
