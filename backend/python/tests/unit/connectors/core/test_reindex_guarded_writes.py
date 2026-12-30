@@ -58,6 +58,7 @@ ALLOWED: dict[str, str] = {
     "set_model_under_limit": LICENCE,
     "mark_records_as_blocks": BLOCKS,
     "_mark_queued_after_publish": NOT_ACCESS,
+    "mark_commenters_backfilled": NOT_ACCESS,
     "finish_full_sync_memberships": SYNC_ONLY,
     "migrate_group_permissions_to_user": SYNC_ONLY,
     "withdraw_app_user_access": GRANT,
