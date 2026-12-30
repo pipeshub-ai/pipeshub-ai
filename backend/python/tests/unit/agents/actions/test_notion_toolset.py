@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.sources.client.notion.notion import NotionResponse
+from app.utils.error_class import failure_reason
 
 
 def _ok(body: object) -> MagicMock:
@@ -138,3 +139,52 @@ def test_get_page_content_follows_the_cursor(tool: tuple[Any, MagicMock]) -> Non
     assert blocks == [{"id": "b1", "type": "paragraph", "text": "Hello world", "has_children": False},
                       {"id": "b2", "type": "child_page", "text": "Sub", "has_children": True}]
     assert ds.retrieve_block_children.await_args_list[1].kwargs["start_cursor"] == "b2"
+
+
+_RAISED = "token secret_abc123 filter value Alice <alice@example.test>"
+
+_CALLS: list[tuple[str, str, tuple[Any, ...]]] = [
+    ("create_page", "create_page", ("parent", "Title")),
+    ("get_page", "retrieve_page", ("p1",)),
+    ("update_page", "retrieve_page", ("p1", "New title")),
+    ("delete_page", "delete_block", ("p1",)),
+    ("search", "search", ("q",)),
+    ("list_users", "list_users", ()),
+    ("retrieve_user", "retrieve_user", ("u1",)),
+    ("create_database", "create_database", ("parent", "Title", {})),
+    ("query_database", "retrieve_database", ("db1",)),
+    ("get_database", "retrieve_database", ("db1",)),
+    ("get_page_content", "retrieve_block_children", ("p1",)),
+]
+
+
+@pytest.mark.parametrize(("method", "client_call", "args"), _CALLS)
+def test_a_tool_call_that_raises_answers_and_logs_no_exception_text(
+    tool: tuple[Any, MagicMock], caplog: pytest.LogCaptureFixture, method: str, client_call: str, args: tuple[Any, ...],
+) -> None:
+    t, ds = tool
+    setattr(ds, client_call, AsyncMock(side_effect=RuntimeError(_RAISED)))
+    with caplog.at_level("DEBUG"):
+        ok, raw = asyncio.run(getattr(t, method)(*args))
+    assert not ok
+    body = json.loads(raw)
+    assert body == {"error": failure_reason(RuntimeError(_RAISED))} and "secret_abc123" not in raw and "Alice" not in raw
+    assert "secret_abc123" not in caplog.text and "Alice" not in caplog.text
+
+
+class _Unreadable:
+    """A response whose body raises when it is read."""
+
+    success = True
+    status_code = 200
+
+    @property
+    def data(self) -> object:
+        raise RuntimeError(_RAISED)
+
+
+def test_a_response_that_cannot_be_read_answers_no_exception_text(tool: tuple[Any, MagicMock]) -> None:
+    t, ds = tool
+    ds.retrieve_user = AsyncMock(return_value=_Unreadable())
+    ok, raw = asyncio.run(t.retrieve_user("u1"))
+    assert not ok and json.loads(raw) == {"error": failure_reason(RuntimeError(_RAISED))}

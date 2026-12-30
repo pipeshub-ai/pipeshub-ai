@@ -18,12 +18,20 @@ from app.connectors.core.registry.tool_builder import (
 )
 from app.sources.client.notion.notion import NotionClient, notion_api_base_url
 from app.sources.external.notion.notion import NotionDataSource
-from app.utils.error_class import error_text
+from app.utils import error_class
+from app.utils.error_class import failure_reason
 
 logger = logging.getLogger(__name__)
 # Notion's request limits: 2,000 characters per rich-text item, 100 children per request.
 _MAX_TEXT = 2000
 _MAX_CHILDREN = 100
+
+
+def _failed(operation: str, exc: Exception) -> tuple[bool, str]:
+    """A tool call that raised: logged once without the exception's text, and answered with its class only. The text
+    of a client or HTTP error can quote the request (page content, a filter's values) or a token."""
+    error_class.log_failure(logger, "notion.tool.failed", exc, include_error_text=False, operation=operation)
+    return False, json.dumps({"error": failure_reason(exc)})
 
 
 # Register Notion toolset
@@ -116,8 +124,7 @@ class Notion:
             return False, json.dumps({"error": error, "status_code": getattr(response, "status_code", None)})
 
         except Exception as e:
-            logger.error(f"Error handling response: {error_text(e)}")
-            return False, json.dumps({"error": str(e)})
+            return _failed("handling_response", e)
 
     async def _first_data_source(self, database_id: str) -> tuple[str, dict[str, object] | None]:
         """Notion-Version 2025-09-03 keeps rows and the schema on a database's data sources: the first one's id
@@ -235,8 +242,7 @@ class Notion:
             return ok, result
 
         except Exception as e:
-            logger.error(f"Error creating page: {error_text(e)}")
-            return False, json.dumps({"error": str(e)})
+            return _failed("creating_page", e)
 
     @tool(
         path="/tools/notion/get_page",
@@ -261,8 +267,7 @@ class Notion:
             return self._handle_response(response, "Page retrieved successfully")
 
         except Exception as e:
-            logger.error(f"Error getting page: {error_text(e)}")
-            return False, json.dumps({"error": str(e)})
+            return _failed("getting_page", e)
 
     @tool(
         path="/tools/notion/update_page",
@@ -323,8 +328,7 @@ class Notion:
             return self._handle_response(response, "Page updated successfully")
 
         except Exception as e:
-            logger.error(f"Error updating page: {error_text(e)}")
-            return False, json.dumps({"error": str(e)})
+            return _failed("updating_page", e)
 
     @tool(
         path="/tools/notion/delete_page",
@@ -350,8 +354,7 @@ class Notion:
             return self._handle_response(response, "Page deleted successfully")
 
         except Exception as e:
-            logger.error(f"Error deleting page: {error_text(e)}")
-            return False, json.dumps({"error": str(e)})
+            return _failed("deleting_page", e)
 
     @tool(
         path="/tools/notion/search",
@@ -411,8 +414,7 @@ class Notion:
             return self._handle_response(response, "Search completed successfully")
 
         except Exception as e:
-            logger.error(f"Error searching: {error_text(e)}")
-            return False, json.dumps({"error": str(e)})
+            return _failed("searching", e)
 
     @tool(
         path="/tools/notion/list_users",
@@ -445,8 +447,7 @@ class Notion:
             return self._handle_response(response, "Users listed successfully")
 
         except Exception as e:
-            logger.error(f"Error listing users: {error_text(e)}")
-            return False, json.dumps({"error": str(e)})
+            return _failed("listing_users", e)
 
     @tool(
         path="/tools/notion/retrieve_user",
@@ -471,8 +472,7 @@ class Notion:
             return self._handle_response(response, "User retrieved successfully")
 
         except Exception as e:
-            logger.error(f"Error retrieving user: {error_text(e)}")
-            return False, json.dumps({"error": str(e)})
+            return _failed("retrieving_user", e)
 
     @tool(
         path="/tools/notion/create_database",
@@ -526,8 +526,7 @@ class Notion:
             return self._handle_response(response, "Database created successfully")
 
         except Exception as e:
-            logger.error(f"Error creating database: {error_text(e)}")
-            return False, json.dumps({"error": str(e)})
+            return _failed("creating_database", e)
 
     @tool(
         path="/tools/notion/query_database",
@@ -583,8 +582,7 @@ class Notion:
             return self._handle_response(response, "Database queried successfully")
 
         except Exception as e:
-            logger.error(f"Error querying database: {error_text(e)}")
-            return False, json.dumps({"error": str(e)})
+            return _failed("querying_database", e)
 
     @tool(
         path="/tools/notion/get_database",
@@ -619,8 +617,7 @@ class Notion:
             return True, json.dumps({"message": "Database retrieved successfully", "data": database})
 
         except Exception as e:
-            logger.error(f"Error getting database: {error_text(e)}")
-            return False, json.dumps({"error": str(e)})
+            return _failed("getting_database", e)
 
     @tool(
         path="/tools/notion/get_page_content",
@@ -673,5 +670,4 @@ class Notion:
                                               bool(cursor and len(blocks) >= limit)}})
 
         except Exception as e:
-            logger.error(f"Error getting page content: {error_text(e)}")
-            return False, json.dumps({"error": str(e)})
+            return _failed("getting_page_content", e)
