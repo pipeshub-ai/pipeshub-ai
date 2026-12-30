@@ -31600,6 +31600,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         WITH a, page, bare, timestamp() AS now,
              mine AND coalesce(a.chatAuthorsClaim = $owner AND a.chatAuthorsClaimUntil > timestamp(), false) AS mine
         FOREACH (_ IN CASE WHEN mine AND size(bare) > 0 THEN [1] ELSE [] END | SET a += $carrier)
+        WITH a, page, bare, now, mine
         CALL {{
             WITH bare, now, mine
             UNWIND CASE WHEN mine THEN bare ELSE [] END AS r

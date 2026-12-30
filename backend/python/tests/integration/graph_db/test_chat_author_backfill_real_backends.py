@@ -198,9 +198,10 @@ async def test_the_copy_of_an_older_record_equals_what_the_connector_writes_now(
     await w.graph.batch_upsert_records([fresh])
     w.made.setdefault(C.RECORDS.value, set()).add(fresh.id)
     await link_record_people(fresh, w.graph, logger)
+    assert await w.authors(fresh.id) == {(w.id(m), "INFERRED", w.app, CREATED) for m in ("ann", "ben")}
     old = await w.old_message("old-copy", "ann", "ben")
     await w.backfill()
-    assert await w.authors(old) == await w.authors(fresh)
+    assert await w.authors(old) == await w.authors(fresh.id)
 
 
 async def test_one_process_pages_a_connector_and_the_other_leaves_it_alone(world: World) -> None:
