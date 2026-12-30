@@ -50,6 +50,7 @@ from app.connectors.sources.notion.per_user import (
     parse_identity,
     verify_token,
 )
+from app.connectors.sources.notion.row_properties import ROW_FORMAT
 from app.ee.permission_sync.notion_per_user import with_user_grant
 from app.models.entities import Record, RecordGroup, RecordType, WebpageRecord
 from app.models.permission import EntityType, PermissionType
@@ -450,6 +451,10 @@ def _listed_page(page_id: str, parent: dict) -> dict:
     return {"object": "page", "id": page_id, "parent": parent}
 
 
+# Left out of search and confirmed by id: already read as it is now, so not read again.
+_MIGRATED_TABLE = f"2026-01-01T10:00:00.000Z|view:{ROW_FORMAT}"
+
+
 class TestReconcileReadsAgain:
     async def _saved_again(self, connector: NotionConnector) -> list[str]:
         with acting_as(_connection()):
@@ -498,7 +503,7 @@ class TestReconcileReadsAgain:
 
     async def test_an_unread_row_is_read_once_in_a_pass(self) -> None:
         row = _record("p1", revision="2026-01-01T10:00:00.000Z|unread", parent="ds")
-        table = _record("ds", record_type=RecordType.DATASOURCE)
+        table = _record("ds", record_type=RecordType.DATASOURCE, revision=_MIGRATED_TABLE)
         listed = {"p1": {**_listed_page("p1", {"type": "data_source_id", "data_source_id": "ds"}),
                          "last_edited_time": "2026-01-01T10:00:00.000Z"}}
         connector = _reconcile_setup({"data_source": {}, "page": listed}, [table, row], granted=[table, row])
@@ -515,7 +520,7 @@ class TestReconcileReadsAgain:
 
     async def test_an_unread_row_the_walk_just_failed_to_read_waits_for_the_next_sync(self) -> None:
         row = _record("p1", revision="2026-01-01T10:00:00.000Z|unread", parent="ds")
-        table = _record("ds", record_type=RecordType.DATASOURCE)
+        table = _record("ds", record_type=RecordType.DATASOURCE, revision=_MIGRATED_TABLE)
         listed = {"p1": _listed_page("p1", {"type": "data_source_id", "data_source_id": "ds"})}
         connector = _reconcile_setup({"data_source": {}, "page": listed}, [table, row], granted=[table, row])
         connector._per_user = True
@@ -2718,10 +2723,9 @@ class TestOtherPagesTitles:
 
     async def test_workspace_mode_is_unchanged(self) -> None:
         """T7: one audience reads through the connector's credential, so names stay."""
-        notion = _Workspace({"page": [_paragraph("p", _mention("page")), _block("sub", "child_page", {"title": _SECRET})]})
-        connector = _reader(notion, per_user=False)
-        body = json.dumps(await _streamed(connector))
-        assert body.count(_SECRET) >= 2
+        for block in (_paragraph("p", _mention("page")), _block("sub", "child_page", {"title": _SECRET})):
+            connector = _reader(_Workspace({"page": [block]}), per_user=False)
+            assert _SECRET in json.dumps(await _streamed(connector))
         connector.data_entities_processor.on_new_records.assert_awaited_once()
 
     @pytest.mark.parametrize("per_user", [True, False], ids=["per user", "workspace"])
@@ -2790,7 +2794,8 @@ class TestPlaceholdersInPerUserMode:
 
 
 class TestPagesStoredBeforeAreReplaced:
-    async def test_the_next_listing_reads_a_page_again_and_saves_it_as_changed_content(self) -> None:
+    @pytest.mark.parametrize("listed", [True, False], ids=["listed", "left out of search"])
+    async def test_the_next_listing_reads_a_page_again_and_saves_it_as_changed_content(self, listed: bool) -> None:
         """T8, D-05: the copy holding another page's title is replaced, once, though the page was not edited."""
         obj = {"id": "page", "object": "page", "last_edited_time": _EDITED, "url": "https://notion.so/page",
                "parent": {"type": "workspace"},
@@ -2813,7 +2818,9 @@ class TestPagesStoredBeforeAreReplaced:
         dep.full_sync_running = MagicMock(return_value=False)
         dep.get_users_with_permission_to_node.return_value = [SimpleNamespace(user_id="u1")]
         dep.get_user_granted_records.return_value = [{"id": "r-p", "externalRecordId": "page"}]
-        connector._list_visible_objects = AsyncMock(side_effect=lambda kind: {"page": obj} if kind == "page" else {})
+        connector._list_visible_objects = AsyncMock(
+            side_effect=lambda kind: {"page": obj} if listed and kind == "page" else {})
+        connector._fetch_placeholder_object = AsyncMock(return_value=("in_scope", obj))
         connector._recheck_page_comments = AsyncMock()
         current = {"page": old}
         dep.get_records_by_record_type.side_effect = lambda _c, kind: (
