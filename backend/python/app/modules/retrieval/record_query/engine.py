@@ -38,6 +38,7 @@ from app.connectors.core.base.data_processor.record_people import (
     PARTIAL_ROLE_WRITERS,
 )
 from app.models.content_state import ContentState
+from app.modules.attributes.canonical import Case, keyword_set
 from app.modules.attributes.definition import (
     ANY_SOURCE,
     AttributeDefinition,
@@ -671,9 +672,20 @@ def _partly_written_roles(context: EntityAccessContext, query: RecordQuery, conn
              for edge in role_edges(cond.person.role)}
     if not asked:
         return []
-    sources = {context.app_types.get(app) for app in connector_ids}
-    partial = {connector for connector, _kind, edge in PARTIAL_ROLE_WRITERS if edge.value in asked and connector in sources}
+    # The sources and record types every record must have, as the scan applies them: the top-level conditions. One
+    # under any_of or not narrows nothing here, so its line stays.
+    pushed = pushdown(query)
+    sources, kinds = pushed.get("sources"), pushed.get("record_types")
+    in_scope = {context.app_types.get(app) for app in connector_ids}
+    partial = {connector for connector, kind, edge in PARTIAL_ROLE_WRITERS
+               if edge.value in asked and connector in in_scope and _admits(sources, connector) and _admits(kinds, kind)}
     return [PARTIAL_ROLE_NOTES[c] for c in sorted(partial) if c in PARTIAL_ROLE_NOTES]
+
+
+def _admits(asked: list[str] | None, value: str) -> bool:
+    """Whether a pushed list of keywords (``Pushdown.sources``, ``record_types``) lets ``value`` through; none asked
+    lets everything through."""
+    return asked is None or not {k.upper() for k in keyword_set([value], Case.UPPER)}.isdisjoint(asked)
 
 
 def _commenter_question(query: RecordQuery) -> tuple[bool, bool, bool]:

@@ -161,5 +161,36 @@ def test_a_dropbox_connector_out_of_scope_says_nothing() -> None:
     assert engine._partly_written_roles(_context(a1="DROPBOX", a2="JIRA"), _named("editor"), ["a2"]) == []
 
 
+def _named_where(role: str, *conditions: dict[str, Any]) -> RecordQuery:
+    return RecordQuery.model_validate({"where": [{"person": {"name": "Ann", "ids": ["u1"], "role": role}}, *conditions]})
+
+
+_DROPBOX_DRIVE_JIRA = {"a1": "DROPBOX", "a2": "DRIVE", "a3": "JIRA"}
+
+
+@pytest.mark.parametrize(("role", "condition", "expected"), [
+    ("editor", {"field": "source", "in": ["JIRA"]}, []),
+    ("author", {"field": "record_type", "in": ["MAIL"]}, []),
+    ("editor", {"field": "source", "in": ["dropbox"]}, ["DROPBOX"]),
+    ("editor", {"field": "record_type", "in": ["FILE"]}, ["DRIVE", "DROPBOX"]),
+], ids=["another_source", "another_record_type", "that_source", "that_record_type"])
+def test_a_source_or_record_type_every_record_must_have_keeps_only_the_lines_of_what_it_admits(
+    role: str, condition: dict[str, Any], expected: list[str],
+) -> None:
+    lines = engine._partly_written_roles(_context(**_DROPBOX_DRIVE_JIRA), _named_where(role, condition),
+                                         list(_DROPBOX_DRIVE_JIRA))
+    assert lines == [record_people.PARTIAL_ROLE_NOTES[c] for c in expected]
+
+
+@pytest.mark.parametrize("condition", [
+    {"any_of": [{"field": "source", "in": ["JIRA"]}, {"field": "record_type", "in": ["FILE"]}]},
+    {"not": {"field": "source", "in": ["DROPBOX"]}},
+], ids=["any_of", "not"])
+def test_a_source_condition_records_need_not_all_meet_keeps_every_line(condition: dict[str, Any]) -> None:
+    lines = engine._partly_written_roles(_context(**_DROPBOX_DRIVE_JIRA), _named_where("editor", condition),
+                                         list(_DROPBOX_DRIVE_JIRA))
+    assert lines == [record_people.PARTIAL_ROLE_NOTES[c] for c in ("DRIVE", "DROPBOX")]
+
+
 def test_every_declared_source_has_its_line() -> None:
     assert {connector for connector, _kind, _edge in record_people.PARTIAL_ROLE_WRITERS} <= set(record_people.PARTIAL_ROLE_NOTES)
