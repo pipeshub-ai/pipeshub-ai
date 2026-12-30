@@ -2291,6 +2291,11 @@ STUB
   # ArangoDB is planned to be removed in 3.0: an install on it is told so, and only that install is asked about it.
   retiring="keeps its graph in ArangoDB, which PipesHub plans to remove in 3.0"
   check "an install on ArangoDB is told that it is being retired" "$out" "$retiring"
+  # Everything the move sources or runs is a file an install without the repository downloads.
+  downloads="$(grep -oE '/scripts/[A-Za-z0-9_.-]+\.sh' "$INNER_INSTALLER" | sort -u)"
+  for needed in move-arangodb-to-postgres.sh $(grep -oE '(\$SCRIPTS|scripts)/[a-z-]+\.sh' "$COMPOSE_DIR/scripts/move-arangodb-to-postgres.sh" | sed 's|.*/||' | sort -u); do
+    check "the installer downloads $needed for the move" "$downloads" "/scripts/$needed"
+  done
   # The answers: the deployment type's default, "2" to choose each component, then every default.
   asked() { (cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES -u PIPESHUB_STORES -u PIPESHUB_DEPLOY_TYPE PATH="$root/bin:$bare_path" PIPESHUB_IMAGE_SOURCE=local \
     PIPESHUB_STORES=classic bash ./install.sh --print-env-only "$@" 2>&1 < <(printf '\n2\n'; for _ in {1..20}; do echo; done)); }

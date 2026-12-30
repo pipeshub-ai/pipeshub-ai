@@ -169,8 +169,44 @@ PipesHub plans to remove ArangoDB as a graph database in 3.0. PostgreSQL holds t
 |---|---|
 | **A new install** | The installer no longer offers ArangoDB. `PIPESHUB_GRAPH_DB=arango` still works for scripts that set it, and prints this notice. |
 | **An install on ArangoDB** | Keeps working on every 2.x release. It gets fixes for security, permissions and data loss, and no new features. |
-| **What to do now** | Nothing. Do not switch `DATA_STORE` or delete the `arango_data` volume: the graph holds your records and who may see them, and changing the setting copies nothing. |
+| **What to do** | Move to PostgreSQL before 3.0, with the command below. Do not switch `DATA_STORE` yourself: the graph holds your records and who may see them, and changing the setting copies nothing. |
 | **Kubernetes** | The Helm chart cannot put the graph on PostgreSQL yet, so a release on ArangoDB has nowhere to move until it can. |
+
+#### Move an ArangoDB install to PostgreSQL
+
+One command moves the documents (MongoDB) and the graph (ArangoDB) of a Docker Compose install. Search vectors, settings
+and uploaded files stay where they are. Upgrade to the latest 2.x release first (`./install.sh --upgrade`).
+
+```bash
+cd deployment/docker-compose
+scripts/move-arangodb-to-postgres.sh --check   # can this install move? PipesHub keeps running
+scripts/move-arangodb-to-postgres.sh           # the move
+```
+
+**What to expect**
+
+- PipesHub is unavailable from the moment you confirm until the command ends. The time depends on how much you have
+  indexed; the backup is often the longest part. Do not upgrade or start PipesHub meanwhile.
+- You need free disk space for the backup and for a second copy of your documents and graph.
+- The command stops the application, backs up the whole install, copies, compares every row, and checks that a sample of
+  50 people can open the same records as before. Only then does PipesHub start on PostgreSQL.
+
+**If it stops partway**, it says what happened and whether PipesHub is running. Nothing is switched before the comparison
+passes. Run the same command again to go on, or go back:
+
+```bash
+scripts/rollback-to-mongo.sh
+docker compose -p pipeshub-ai restart arango   # your project's name, if it is not pipeshub-ai
+./install.sh
+```
+
+**After it succeeds**, sign in, search for something you know and open it. The old data stays in the volumes
+`<project>_mongodb_data` and `<project>_arango_data`: delete them only when you are sure. From the first start on PostgreSQL,
+what people add is only there, so going back then means restoring the backup ([BACKUP.md](BACKUP.md)) and losing what came
+after it.
+
+**What it refuses**, with nothing changed: an install with custom sources, with a connector deletion under way, with an
+external MongoDB, or with anything in the graph that PostgreSQL would not hold exactly. `--check` names what is in the way in the graph.
 
 ---
 

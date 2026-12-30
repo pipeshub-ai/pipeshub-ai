@@ -7556,8 +7556,10 @@ if [[ -n "${ARANGO_MEMORY_LIMIT_WAS:-}" ]]; then
 fi
 
 # .env can still name ArangoDB once docker-compose.postgres-graph.yml has put the graph on PostgreSQL.
+# An install without the repository downloads the scripts this file names (installer_download_files). The move runs, beside itself:
+# /scripts/docstore-migrate.sh /scripts/migrate-to-postgres.sh /scripts/rollback-to-mongo.sh /scripts/pipeshub-backup.sh
 if [[ "$DATA_STORE" == "arangodb" ]] && ! pg_graph_override; then
-  warn "This install keeps its graph in ArangoDB, which PipesHub plans to remove in 3.0. It keeps working on every 2.x release, with fixes for security, permissions and data loss only. Nothing to do today; what comes next: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#arangodb-is-being-retired"
+  warn "This install keeps its graph in ArangoDB, which PipesHub plans to remove in 3.0. It keeps working on every 2.x release, with fixes for security, permissions and data loss only. Move it to PostgreSQL before then: ${SCRIPT_DIR}/scripts/move-arangodb-to-postgres.sh --check says whether it can. Guide: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#arangodb-is-being-retired"
 fi
 
 # The JVM refuses to start when the initial heap exceeds the maximum, and Neo4j
