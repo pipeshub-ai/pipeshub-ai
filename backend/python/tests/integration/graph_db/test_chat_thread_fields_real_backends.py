@@ -34,7 +34,12 @@ async def test_a_chat_row_carries_whether_it_is_part_of_a_thread(store: tuple[An
 
 
 async def test_a_chat_row_carries_its_flags_and_a_save_that_did_not_decide_them_keeps_them(store: tuple[Any, str, str, dict]) -> None:  # noqa: F811
-    from app.config.constants.arangodb import Connectors, OriginTypes, ProgressStatus, RecordRelations
+    from app.config.constants.arangodb import (
+        Connectors,
+        OriginTypes,
+        ProgressStatus,
+        RecordRelations,
+    )
     from app.models.entities import FileRecord, RecordType
     graph, org, run, made = store
     flagged = _message(org, run, "flagged", None)
