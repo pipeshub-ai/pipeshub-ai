@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app import edition_services
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.sources.custom_source import busy, contract, credentials
 from app.connectors.sources.custom_source.model import IngestContext
@@ -68,7 +69,7 @@ async def test_the_bound_credential_of_an_active_source_gets_the_context() -> No
 
     assert context == IngestContext(
         org_id="org-1", connector_id="src", actor="sa-1", client_id=CLIENT, request_id="req-1",
-        capabilities=frozenset(),
+        capabilities=await edition_services.custom_source_edition().capabilities("org-1"),
     )
 
 

@@ -187,7 +187,7 @@ def test_an_aggregate_leaves_an_unknown_size_out_and_counts_it_not_known(op: str
     result = engine._result(query, rows, approximate=False)
     assert result.value == {"min": 10, "avg": 20, "sum": 40}[op]
     # The folder holds no size; the file whose size was not told is not known.
-    assert (result.value_missing, result.value_unknown) == (2, 1)
+    assert (result.value_missing, result.value_unknown) == (1, 1)
 
 
 @pytest.mark.parametrize("missing", [True, False])

@@ -7,6 +7,7 @@ from dataclasses import replace
 from typing import Any
 
 from app.config.constants.arangodb import Connectors
+from app.modules.attributes.claims import MAX_STORED_VALUES, Unreadable, unreadable
 from app.modules.attributes.definition import (
     AttributeDefinition,
     AttributeType,
@@ -23,7 +24,7 @@ from app.modules.attributes.values_pass import (
 )
 from app.modules.record_index.projection import project_record
 from app.services.graph_db import attr_rev
-from app.services.vector_db.record_index import ATTRIBUTE_PART_FIELDS, fence_of
+from app.services.vector_db.record_index import ATTRIBUTE_PART_FIELDS, fence_of, kw_term
 from harness_core.contracts.canonical_json import canonical_sha256
 
 ORG, CONN = "org-1", "conn-a"
@@ -250,3 +251,17 @@ def test_a_chunk_with_no_source_claimed_key_adds_no_token() -> None:
     p = _project(_node(sourceAttributes={}, valuesAsOf={"1": 100, "2": 100, "3": 50}),
                  definitions=DEFS | {extracted_only.key: extracted_only})
     assert _unknown(p) == []
+
+
+def test_a_value_not_read_whole_is_unknown_in_the_document_and_the_resolved_values_never_part_of_it() -> None:
+    long_list = [f"l{i}" for i in range(MAX_STORED_VALUES + 1)]
+    p = _project(_node(sourceAttributes={TEAM.key: unreadable(Unreadable.GROUP), LABELS.key: long_list,
+                                         POINTS.key: unreadable(Unreadable.READ_FAILED)}))
+    part = p.document.attributes
+    for key in (TEAM.key, LABELS.key, POINTS.key):
+        assert key in part["attr_unknown"] and key not in part["attr_present"], key
+        assert key in p.rv.values["rv_unknown"], key
+    assert not [t for t in part["attr_kw"] if t.startswith(kw_term(LABELS.key, ""))]  # not the first 100 as if all
+    assert p.notes.values_cut == 0
+    whole = _project(_node(sourceAttributes={LABELS.key: long_list[:MAX_STORED_VALUES]}))
+    assert LABELS.key in whole.document.attributes["attr_present"]

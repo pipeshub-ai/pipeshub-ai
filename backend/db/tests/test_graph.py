@@ -372,7 +372,9 @@ def _seeks(plan, key):
     ("graph.code_files_by_path(%s, %s::text[], %s::jsonb[], true)", ("src/p7/f7.py", ["orgId"], ['"' + "a" * 24 + '"']), "nodes_codefile_path_seek",
      ("codeFiles", "filePath", "src/p7/f7.py")),
     ("graph.mails_by_thread(%s, %s::text[], %s::jsonb[], true)", ("t7", ["threadId"], ['"t7"']), "nodes_mail_thread_seek", ("mails", "threadId", "t7")),
-], ids=["blocks_by_record", "blocks_by_name", "code_files_by_path", "mails_by_thread"])
+    ("graph.code_files_by_prefix(%s, %s, %s, 20000)", ("c1", "", "src/"), "nodes_codefile_scope_prefix", ("codeFiles", "connectorId", "c1")),
+    ("graph.code_files_by_prefix(%s, %s, %s, 20000)", ("c1", "g1", "src/"), "nodes_codefile_repo_prefix", ("codeFiles", "recordGroupId", "g1")),
+], ids=["blocks_by_record", "blocks_by_name", "code_files_by_path", "mails_by_thread", "code_files_by_prefix", "code_files_by_prefix_group"])
 def test_a_hot_lookup_uses_its_index_where_the_plain_statement_cannot(rdb, fn, params, index, plain):
     """Row-level security keeps the planner from the expression index of a plain statement (the `->>` operator is not leakproof); the vetted function
     applies the org itself. Seven calls: the plpgsql plan cache goes generic after five."""
@@ -381,7 +383,9 @@ def test_a_hot_lookup_uses_its_index_where_the_plain_statement_cannot(rdb, fn, p
         as_role(c, "pipeshub_connectors", A)
         c.execute("INSERT INTO graph.nodes SELECT %s, 'blocks', 'b' || i, jsonb_build_object('orgId', %s::text, 'recordId', 'rec' || (i %% 100), 'connectorId', 'c' || (i %% 2),"
                   " 'nameFolded', 'n' || (i %% 500), 'qualifiedName', 'q' || i) FROM generate_series(1, 6000) i", (A, A))
-        c.execute("INSERT INTO graph.nodes SELECT %s, 'codeFiles', 'f' || i, jsonb_build_object('orgId', %s::text, 'filePath', 'src/p' || (i %% 100) || '/f' || i || '.py')"
+        # 30 files of connector c1 (10 in group g1) among 3,000 under src/: a scoped prefix is a short range of its own index, a long one of the org's
+        c.execute("INSERT INTO graph.nodes SELECT %s, 'codeFiles', 'f' || i, jsonb_build_object('orgId', %s::text, 'filePath', 'src/p' || (i %% 100) || '/f' || i || '.py',"
+                  " 'connectorId', CASE WHEN i <= 30 THEN 'c1' ELSE 'c0' END, 'recordGroupId', CASE WHEN i <= 10 THEN 'g1' ELSE 'g2' END)"
                   " FROM generate_series(1, 3000) i", (A, A))
         c.execute("INSERT INTO graph.nodes SELECT %s, 'mails', 'm' || i, jsonb_build_object('threadId', 't' || (i %% 1000)) FROM generate_series(1, 3000) i", (A,))
         c.execute("RESET ROLE")
@@ -762,14 +766,15 @@ TICKETS = {      # id -> (connector, recordType, webUrl): the issue ENG-1 in the
     "tlow": ("c1", "TICKET", "https://x.atlassian.net/browse/eng-1"), "tdup": ("c1", "TICKET", "https://h/browse/browse/ENG-1"),
     "tc2": ("c2", "TICKET", "https://y.atlassian.net/browse/ENG-1"), "tfile": ("c1", "FILE", "https://x.atlassian.net/browse/ENG-1"),
     "tnone": ("c1", "TICKET", None), "tmid": ("c1", "TICKET", "https://x.atlassian.net/jira/browse/ENG-1"),
+    "tlin": ("c1", "TICKET", "https://linear.app/acme/issue/ENG-1/a-title"), "tlin12": ("c1", "TICKET", "https://linear.app/acme/issue/ENG-12/of-ENG-1"),
 }
 OLD_ISSUE = ("SELECT n.id FROM graph.nodes n WHERE n.org_id = current_setting('app.org_id') AND n.coll = 'records' AND n.doc->>'connectorId' = %s "
              "AND n.doc->>'recordType' = 'TICKET' AND n.doc->>'webUrl' ~ %s")
 
 
 def _issue_pattern(key: str) -> str:
-    """jira_issue_browse_url_regex of the provider (re.escape of '/browse/<key>' between the same anchors)."""
-    return f".*{re.escape(f'/browse/{key}')}(?:[/?#].*)?$"
+    """jira_issue_browse_url_regex of the provider (the key behind Jira's or Linear's path, between the same anchors)."""
+    return f".*/(?:browse|issue)/{re.escape(key)}(?:[/?#].*)?$"
 
 
 def test_the_issue_lookup_returns_a_record_the_plain_statement_matched_for_the_org_alone(rdb):
@@ -789,7 +794,7 @@ def test_the_issue_lookup_returns_a_record_the_plain_statement_matched_for_the_o
                     new = [r[0] for r in c.execute("SELECT node_id FROM graph.record_by_issue_url(%s, %s)", (conn, _issue_pattern(key)))]
                     assert len(new) <= 1 and set(new) <= old and bool(new) == bool(old), (org, conn, key, new, old)
         as_role(c, "pipeshub_connectors", A)
-        assert {r[0] for r in c.execute(OLD_ISSUE, ("c1", _issue_pattern("ENG-1")))} == {"t1", "t1s", "t1q", "t1h", "tdup", "tmid"}
+        assert {r[0] for r in c.execute(OLD_ISSUE, ("c1", _issue_pattern("ENG-1")))} == {"t1", "t1s", "t1q", "t1h", "tdup", "tmid", "tlin"}
         as_role(c, "pipeshub_connectors", B)
         assert c.execute("SELECT count(*) FROM graph.record_by_issue_url('c1', %s)", (_issue_pattern("ENG-12"),)).fetchone()[0] == 1
         for org in ("", "c" * 24):

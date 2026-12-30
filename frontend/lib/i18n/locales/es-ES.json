@@ -5331,6 +5331,7 @@
           "content": "Leyendo de {{source}} · encontrados: {{found, number}} · nuevos o modificados: {{changed, number}}",
           "finishing": "Terminando: eliminando lo que {{source}} ya no tiene",
           "units": "Leyendo de {{source}} · {{unitName}}: {{done, number}} de {{total, number}} · encontrados: {{found, number}}",
+          "leftOut": "excluidos por filtros: {{n, number}}",
           "ofTotal": "Leyendo de {{source}} · {{found, number}} de {{total, number}}",
           "throttled": "En pausa: {{source}} nos pidió ir más despacio · se reanuda aproximadamente {{time}}",
           "stalled": "Sin progreso desde hace {{n, number}} min. Puede que el origen sea lento o no esté accesible."

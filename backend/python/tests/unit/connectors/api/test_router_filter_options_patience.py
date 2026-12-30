@@ -28,6 +28,7 @@ from app.connectors.sources.github_teams import runtime as github_runtime
 from app.connectors.sources.github_teams.filters import FiltersHelper as GitHubFilters
 from app.connectors.sources.github_teams.runtime import RefreshOutcome
 from app.connectors.sources.github_teams.runtime import RuntimeHelper as GitHubRuntime
+from app.connectors.sources.gitlab.connector import GitLabConnector
 from app.connectors.sources.gitlab.filters import FiltersHelper as GitLabFilters
 from app.connectors.sources.gitlab.runtime import RuntimeHelper as GitLabRuntime
 from app.sources.client.github.github import GitHubResponse
@@ -297,6 +298,32 @@ async def test_a_later_gitlab_page_refused_by_the_rate_limit_is_not_a_missing_pe
         response = await settle(connector.runtime.paged_list(connector.data_source.list_groups, progress_label="groups"))
     assert (response.success, len(response.data), response.status_code, response.retry_after) == (False, 1, 429, 30)
     assert connector.run_state.rate_limited is False
+
+
+async def test_requests_at_once_each_use_the_repository_they_were_sent(gitlab: Callable[..., Any]) -> None:
+    """The one connector answers them all, and the picker reads its repository only after the token check."""
+    def answer(request: Any, _: float) -> requests.Response:  # noqa: ANN401
+        return _http(request, 200, b'[{"name": "main-of-%s", "default": true}]' % (b"a" if "team%2Fa" in request.url else b"b"))
+
+    connector = GitLabConnector.__new__(GitLabConnector)
+    vars(connector).update(vars(gitlab(answer)))
+    connector.filters = GitLabFilters(connector)
+    connector.get_filter_options = connector.filters.get_filter_options
+    checking, checked = asyncio.Event(), asyncio.Event()
+
+    async def token_check() -> None:
+        if not checking.is_set():
+            checking.set()
+            await checked.wait()
+
+    connector.runtime.refresh_token_if_needed = token_check
+    first = asyncio.create_task(_options_for(connector, "branch", group_path="team/a"))
+    await checking.wait()
+    of_b, of_none = await _options_for(connector, "branch", group_path="team/b"), await _options_for(connector, "branch")
+    checked.set()
+
+    shown = [[option["id"] for option in body["options"]] for _, body, _ in (await first, of_b, of_none)]
+    assert shown == [["main-of-a"], ["main-of-b"], []]
 
 
 async def test_a_group_whose_own_request_timed_out_first_is_told(gitlab: Callable[..., Any]) -> None:

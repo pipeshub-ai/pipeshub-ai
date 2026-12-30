@@ -193,10 +193,11 @@ async def test_a_size_question_past_the_scan_cap_says_at_least_and_labels_the_su
 
 
 async def test_an_aggregate_says_apart_records_without_the_field_and_those_not_known(engine: AsyncMock) -> None:
-    engine.return_value = RecordQueryResult(total=5, value=40.0, value_missing=3, value_unknown=1)
+    engine.return_value = RecordQueryResult(total=5, value=40.0, value_missing=2, value_unknown=1)
     _, text = await op.execute_find_records(_state(), aggregate={"op": "avg", "field": "size_bytes"}, limit=0)
+    assert "avg of size_bytes: 40 (not exact)" in text
     assert "Not in the avg: 2 matching records do not carry size_bytes." in text
-    assert "Not in the avg: 1 matching records whose size_bytes is not known." in text
+    assert "Not in the avg: 1 matching records whose size_bytes is not known; any value they hold is not in the avg." in text
 
 
 class _Shown(LabelLedger):
