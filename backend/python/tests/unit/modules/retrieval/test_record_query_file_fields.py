@@ -282,3 +282,26 @@ def test_no_record_query_statement_reads_the_shared_flag() -> None:
         Neo4jProvider.get_record_query_rows, Neo4jProvider._record_query_row,
     )]
     assert not [s for s in sources if "isShared" in s or "is_shared" in s]
+
+
+def test_a_folder_named_with_a_dot_has_no_extension() -> None:
+    # OneDrive stores "pdf" for a folder named Plans.pdf.
+    folder = _file(recordName="Plans.pdf", mimeType="text/directory", sizeInBytes=0,
+                   file={"extension": "pdf", "isFile": False, "sizeInBytes": 0})
+    assert field_value(folder, "extension") is None
+    verdict = _verdict({"field": "extension", "in": ["pdf"]}, folder)
+    assert (verdict.value, verdict.absent) == (False, frozenset({"extension"}))
+
+
+def test_a_placeholder_media_type_on_a_mail_is_no_value_not_an_unknown_one() -> None:
+    mail = _file(recordType="MAIL", mimeType="application/unknown", sizeInBytes=None, file=None)
+    assert _verdict({"field": "mime_type", "in": ["application/pdf"]}, mail).value is False
+    assert _verdict({"not": {"field": "mime_type", "in": ["application/pdf"]}}, mail).value is True
+
+
+def test_a_record_type_named_in_an_any_of_branch_keeps_the_scan_wide() -> None:
+    query = RecordQuery.model_validate({
+        "where": [{"any_of": [{"field": "record_type", "in": ["MAIL"]}, {"field": "record_type", "in": ["FILE"]}]}],
+        "group_by": {"field": "mime_type"},
+    })
+    assert "record_types" not in pushdown(query)
