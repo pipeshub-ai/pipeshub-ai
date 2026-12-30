@@ -2013,6 +2013,14 @@ describe('slack-bot/helpers', () => {
         expect(threadMessageText({ ts: '1', blocks }, undefined)).to.equal('');
       });
 
+      it("reads this bot's own answer as its blocks show it, not as the escaped text beside them", () => {
+        const table = [buildSlackTableBlock([['Rule'], ['a < b && b > c']])];
+        const text = slackFallbackText(table);
+        expect(text).to.contain('&lt;');
+        expect(threadMessageText({ user: 'UBOT', ts: '1', text, blocks: table }, 'UBOT')).to.equal('Rule\na < b && b > c');
+        expect(threadMessageText({ user: 'U1', ts: '1', text, blocks: table }, 'UBOT')).to.equal(text);
+      });
+
       it("reads the whole of this bot's own answer where the text beside its blocks was cut short", () => {
         const long = [{ type: 'section', text: { type: 'mrkdwn', text: `${'word '.repeat(1000)}the end` } }];
         const text = slackFallbackText(long);

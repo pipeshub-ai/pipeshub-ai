@@ -2147,18 +2147,21 @@ export function slackFallbackText(blocks: readonly unknown[]): string {
 }
 
 /**
- * What a thread's message says. An answer of this bot's own is read from its blocks where the text beside them was cut
- * short, or is missing (answers posted before the bot sent one).
+ * What a thread's message says. An answer of this bot's own is read from its blocks: the text the bot sends beside them
+ * is escaped and may be cut short, and answers posted before it sent one have none.
  */
 export const threadMessageText = (
   message: SlackMessagePayload,
   botUserId: string | undefined,
 ): string => {
   const said = message.text ?? '';
+  const blocks = message.blocks ?? [];
   const isOwn = isSet(botUserId) && message.user === botUserId;
-  if (!isOwn || (said !== '' && !said.endsWith(SLACK_FALLBACK_CUT_MARK)))
-    return said;
-  return blocksText(message.blocks ?? []) || said;
+  const isFallback =
+    said === '' ||
+    said.endsWith(SLACK_FALLBACK_CUT_MARK) ||
+    said === slackFallbackText(blocks);
+  return isOwn && isFallback ? blocksText(blocks) || said : said;
 };
 
 export async function resolveThreadUserLabels(
