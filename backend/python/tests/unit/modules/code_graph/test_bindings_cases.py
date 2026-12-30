@@ -292,3 +292,62 @@ def test_an_unqualified_target_marks_the_free_function_not_a_method_of_its_name(
            b"PYBIND11_MODULE(example, m) {\n  m.def(\"add\", &add);\n}\n")
     words = _words(src, "src/ext.cpp")
     assert words["function:add"] == ["binds:py:example.add"] and "method:Other.add" not in words
+
+
+JAVA_CALC = b"package com.example;\nclass Calc {\n  native int add(int a, int b);\n}\n"
+
+
+async def _two_providers(graph, index_file) -> None:
+    await index_file("j", "src/Calc.java", JAVA_CALC, "java")
+    await index_file("c1", "jni/calc.c", C, "c")
+    await index_file("c2", "jni/calc2.c", C, "c")
+    await _build(graph)
+    assert _binds(graph) == set()      # two providers: ambiguous, no edge
+
+
+async def _matches_a_full_build(graph, **incremental) -> set:
+    await build_code_graph_edges(graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID, facts_source=graph,
+                                 **incremental)
+    got = _binds(graph)
+    await _build(graph)
+    assert _binds(graph) == got
+    return got
+
+
+@pytest.mark.asyncio
+async def test_a_provider_emptied_reselects_the_surviving_one(graph, index_file) -> None:
+    """Review: dropping a file's blocks remembers its binding keys, so the declaration's other end is re-resolved."""
+    from app.modules.code_graph.block_projection import drop_code_file_blocks
+
+    await _two_providers(graph, index_file)
+    graph.changed_names.clear()
+    await drop_code_file_blocks(graph, "c2")
+    assert "=bind:jni:com.example.Calc.add" in graph.changed_names["c2"]["changedNames"]
+    assert await _matches_a_full_build(graph, touched_record_ids={"c2"}) == {
+        ("function:Java_com_example_Calc_add", "method:Calc.add")}
+
+
+@pytest.mark.asyncio
+async def test_a_provider_deleted_reselects_the_surviving_one(graph, index_file) -> None:
+    from app.modules.code_graph import deleted_files
+
+    await _two_providers(graph, index_file)
+    names = await deleted_files.defined_names(graph, ORG_ID, "c2")
+    assert "=bind:jni:com.example.Calc.add" in names
+    await graph.delete_blocks_for_records(["c2"])
+    graph.code_files.pop("c2")
+    graph.blobs.pop("c2", None)
+    assert await _matches_a_full_build(graph, touched_record_ids=set(), deleted_names=names) == {
+        ("function:Java_com_example_Calc_add", "method:Calc.add")}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [b"def f(_fastmath: IOBase):\n    return _fastmath.clamp(1)\n",
+                                  b"def f():\n    _fastmath = open('x')\n    return _fastmath.clamp(1)\n"],
+                         ids=["typed-parameter", "assigned-local"])
+async def test_a_local_that_shadows_the_imported_module_is_no_extension_call(graph, index_file, body) -> None:
+    await index_file("init", "geom/__init__.py", b"", "python")
+    await index_file("cpp", "src/fastmath.cpp", FASTMATH, "cpp")
+    await index_file("py", "geom/util.py", b"from geom import _fastmath\n\n" + body, "python")
+    await _build(graph)
+    assert _binding_calls(graph) == set()

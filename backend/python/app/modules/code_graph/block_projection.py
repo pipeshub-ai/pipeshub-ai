@@ -629,14 +629,14 @@ async def drop_code_file_blocks(
         lambda: graph_provider.get_nodes_by_filters(
             collection=CollectionNames.BLOCKS.value,
             filters={"recordId": record_id},
-            return_fields=["name", "kind", "pendingEdges", "macroTable"],
+            return_fields=["name", "kind", "pendingEdges", "macroTable", "modifiers"],
         ),
         what="load existing blocks", log=log,
     ) or []
     removed = {
         row.get("name") for row in existing
         if row.get("name") and row.get("kind") != "file_summary"
-    } | changed_macros(existing, ())
+    } | changed_macros(existing, ()) | changed_bindings(existing, ())
     if removed or any(row.get("pendingEdges") for row in existing):
         code_file = await _with_retry(
             lambda: graph_provider.get_document(

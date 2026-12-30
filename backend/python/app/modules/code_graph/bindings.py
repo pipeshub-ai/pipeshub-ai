@@ -174,7 +174,8 @@ def link_module_member(builder: _Builder, block_id: str, fact: dict[str, Any], r
     # edge_builder imports this module, so its ExternalRef is read at call time.
     from app.modules.code_graph.edge_builder import ExternalRef
 
-    if builder.index.family_by_block[block_id] != _PY:
+    # `def run(_core: IOBase): _core.close()` / `_core = open(p)`: a typed or assigned local hides the imported module.
+    if builder.index.family_by_block[block_id] != _PY or fact.get("receiverType") or fact.get("headType"):
         return False
     call_file = builder.index.file_by_record[record_id] or ""
     prefix = fact.get("qualifiedPrefix") or fact.get("receiver") or ""
@@ -203,31 +204,32 @@ def _decoded(value: Any) -> Any:  # noqa: ANN401 -- a stored list, or its JSON (
     return value
 
 
-def _keys_of_row(modifiers: Any, facts: Any) -> set[tuple[str, str | None]]:  # noqa: ANN401
-    """(key, registration target or None) of one block: its binding words and BINDS facts."""
-    out: set[tuple[str, str | None]] = set()
+def _keys_of_row(modifiers: Any, facts: Any) -> set[tuple[str, str | None, str | None]]:  # noqa: ANN401
+    """(key, registration target or None, its qualifier) of one block: its binding words and BINDS facts. The
+    qualifier is part of the identity: `&A::f` retargeted to `&B::f` is a change."""
+    out: set[tuple[str, str | None, str | None]] = set()
     for word in _decoded(modifiers) or ():
         if isinstance(word, str) and (key := binding_key_of(word)):
-            out.add((key, None))
+            out.add((key, None, None))
     for fact in _decoded(facts) or ():
         if isinstance(fact, dict) and fact.get("relation") == _BINDS and isinstance(fact.get("context"), str):
-            out.add((fact["context"], fact.get("toName")))
+            out.add((fact["context"], fact.get("toName"), fact.get("qualifiedPrefix")))
     return out
 
 
 def binding_refs(modifiers: Any, facts: Any) -> set[str]:  # noqa: ANN401
     """The referencedNames entries of one block: ``=bind:<key>`` per key it holds."""
-    return {BIND_REF + key for key, _ in _keys_of_row(modifiers, facts)}
+    return {BIND_REF + key for key, _, _ in _keys_of_row(modifiers, facts)}
 
 
 def changed_bindings(before: Iterable[dict[str, Any]], after: Iterable[dict[str, Any]]) -> set[str]:
     """changedNames for binding keys a file gained or lost (a `native` added, a `m.def` renamed): the key (the other
     end's files reference it), a Python key's last name (its callers reference that), a registration's target."""
-    def keys(rows: Iterable[dict[str, Any]]) -> set[tuple[str, str | None]]:
+    def keys(rows: Iterable[dict[str, Any]]) -> set[tuple[str, str | None, str | None]]:
         return {k for row in rows for k in _keys_of_row(row.get("modifiers"), row.get("pendingEdges"))}
 
     out: set[str] = set()
-    for key, target in keys(before) ^ keys(after):
+    for key, target, _qualifier in keys(before) ^ keys(after):
         out.add(BIND_REF + key)
         if key.startswith(f"{_PY}:"):
             out.add(key.rpartition(".")[2])
@@ -238,13 +240,24 @@ def changed_bindings(before: Iterable[dict[str, Any]], after: Iterable[dict[str,
 
 def registration_partners(index: SymbolIndex, selected: set[str], changed_names: Iterable[str]) -> set[str]:
     """The C/C++ files defining a registration target of *selected* files, or one a touched file added or removed:
-    they own its BINDS edges. By name, so a few same-named files more than needed, never fewer."""
-    names = {n[len(BIND_TARGET):] for n in changed_names if n.startswith(BIND_TARGET)}
+    they own its BINDS edges; and the Python files calling a registration whose target a touched file defined or
+    dropped. By name, so a few same-named files more than needed, never fewer."""
+    changed = set(changed_names)
+    names = {n[len(BIND_TARGET):] for n in changed if n.startswith(BIND_TARGET)}
+    exported: set[str] = set()   # the Python names of registrations whose target gained or lost a definition
     for record_id in selected:
         for block_id in index.blocks_by_record[record_id] or ():
-            names.update(f.get("toName") for f in index.rows[block_id].pending_edges or ()
-                         if f.get("relation") == _BINDS and f.get("toName"))
+            for fact in index.rows[block_id].pending_edges or ():
+                if fact.get("relation") == _BINDS and (target := fact.get("toName")):
+                    names.add(target)
+                    if target in changed and isinstance(key := fact.get("context"), str):
+                        exported.add(key.rpartition(".")[2])
     if not names:
         return set()
-    return {record_id for record_id, defined in index.names_by_record.items()
-            if not names.isdisjoint(defined or ()) and lang_family(None, index.file_by_record[record_id]) == _C}
+    partners = {record_id for record_id, defined in index.names_by_record.items()
+                if not names.isdisjoint(defined or ()) and lang_family(None, index.file_by_record[record_id]) == _C}
+    if exported:   # `example.add()` callers: a new `f` behind `m.def("add", &f)` is their call's target now
+        partners |= {record_id for record_id, refs in index.referenced_names_by_record.items()
+                     if record_id not in selected and not exported.isdisjoint(refs or ())
+                     and lang_family(None, index.file_by_record[record_id]) == _PY}
+    return partners

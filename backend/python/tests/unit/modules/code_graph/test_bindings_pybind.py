@@ -188,3 +188,32 @@ async def test_stub_keys_use_the_module_name_of_the_file() -> None:
     assert _words(b"def add(a, b): ...\ndef _private(): ...\n", "pkg/_core.pyi") == {"function:add": ["bound:py:_core.add"]}
     assert _words(b"def add(a, b): ...\n", "pkg/example/__init__.pyi") == {"function:add": ["bound:py:example.add"]}
     assert _words(b"def add(a, b): ...\n", "pkg/example.py") == {}
+
+
+SPLIT_RUN = b"import example\n\ndef run():\n    return example.add(1, 2)\n"
+
+
+async def test_incremental_registration_retargeted_to_another_class_moves_the_callers_edge(graph, index_file) -> None:
+    """Review: `&A::f` to `&B::f` keeps the target name `f`; the qualifier is part of what changed."""
+    await index_file("a", "src/a.cpp", b"struct A { static int f(int x) { return x; } };\n", "cpp")
+    await index_file("b", "src/b.cpp", b"struct B { static int f(int x) { return x; } };\n", "cpp")
+    bind = b"#include <pybind11/pybind11.h>\nPYBIND11_MODULE(example, m) {\n  m.def(\"add\", &A::f);\n}\n"
+    await index_file("cpp", "src/bind.cpp", bind, "cpp")
+    await _py(index_file, SPLIT_RUN)
+    await _build(graph)
+    assert _binding_calls(graph) == {("function:run", "method:A.f", "py:example.add")}
+    _binds_now, calls = await _incremental(graph, index_file, "cpp", "src/bind.cpp", bind.replace(b"&A::f", b"&B::f"), "cpp")
+    assert calls == {("function:run", "method:B.f", "py:example.add")}
+
+
+async def test_incremental_target_defined_in_a_new_file_reaches_an_untouched_caller(graph, index_file) -> None:
+    """Review: bind.cpp registers `&f` as `add`, no `.pyi`; the implementation arrives in a new file."""
+    await index_file("h", "src/impl.hpp", b"int f(int a);\n", "cpp")
+    await index_file("cpp", "src/bind.cpp", b"#include <pybind11/pybind11.h>\n#include \"impl.hpp\"\n"
+                                            b"PYBIND11_MODULE(example, m) {\n  m.def(\"add\", &f);\n}\n", "cpp")
+    await _py(index_file, SPLIT_RUN)
+    await _build(graph)
+    before = _binding_calls(graph)
+    _binds_now, calls = await _incremental(graph, index_file, "impl", "src/impl.cpp",
+                                           b"#include \"impl.hpp\"\nint f(int a) { return a; }\n", "cpp")
+    assert calls == {("function:run", "function:f", "py:example.add")} != before
