@@ -871,6 +871,17 @@ def _write_outcome(
     return RecordOutcome.UNCHANGED
 
 
+def _lost_write_conflict(error: BaseException) -> bool:
+    """Whether a transaction lost an ArangoDB write conflict, so that a smaller one may get through: on a document it
+    wrote, or on its connector's structure counter, which is written last. Indexing notes its own work on that same
+    connector document, so a large batch that stays open for seconds can lose the counter on every attempt.
+
+    A counter lost to another store's conflict (a Neo4j deadlock) does not count: that batch is run again as it was."""
+    return is_write_conflict(error) or (
+        isinstance(error, ScopeGenerationConflict) and error.__cause__ is not None and is_write_conflict(error.__cause__)
+    )
+
+
 def _moves_that_can_commit_alone(moves: Sequence[tuple[str, Record, list[Permission]]]) -> int:
     """How many of the first ``moves`` can be committed, any number of them, before the rest is.
 
@@ -4988,7 +4999,7 @@ class DataSourceEntitiesProcessor:
                     retried = False
                     continue
                 except Exception as e:
-                    if is_write_conflict(e):
+                    if _lost_write_conflict(e):
                         if len(batch_slice) > 1:
                             size = await self._halve_after_conflict(len(batch_slice))
                             continue
@@ -5819,6 +5830,9 @@ class DataSourceEntitiesProcessor:
                             new_record, old_record, restored_from_trash=False, content_changed=True
                         )
 
+                # The connector's structure counter, which closing the transaction would write: losing it is a conflict of
+                # this slice too, and must be met while the slice can still be told apart from what follows it.
+                await tx_store.flush_scope_generation()
                 # Past the moves' own writes a failure may leave them stored (the link work runs after the commit), so
                 # from here a conflict runs the slice again whole, as retry_on_deadlock does.
                 moves_written = True
@@ -5931,7 +5945,7 @@ class DataSourceEntitiesProcessor:
             return True
 
         except Exception as e:
-            if divisible and not moves_written and is_write_conflict(e):
+            if divisible and not moves_written and _lost_write_conflict(e):
                 return False
             self._log_failure(f"on_records_moved failed: {e}", e, exc_info=True)
             raise

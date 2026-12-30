@@ -75,6 +75,9 @@ class RecordField:
     row_key: str | None = None
     # An empty string stored for the field is read as no value.
     blank_is_missing: bool = False
+    # The field that holds the same in the source's own words (by record type where there are two), named when one of those
+    # words is asked of this field.
+    own_words_in: str | None = None
 
     @property
     def row_name(self) -> str | None:
@@ -96,7 +99,7 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
     RecordField("updated", FieldKind.DATE, Store.RECORD, "sourceLastModifiedTimestamp", None,
                 row_key="updatedAt"),
     RecordField("status", FieldKind.VALUE, Store.TICKET, "status", TICKET_TYPES, tuple(s.value for s in Status),
-                description="the status normalised across systems"),
+                description="the status normalised across systems", own_words_in="source_status"),
     RecordField("source_status", FieldKind.TEXT, Store.TICKET, "sourceStatus", TICKET_TYPES,
                 description="the status as the source system names it"),
     RecordField("priority", FieldKind.VALUE, Store.TICKET, "priority", TICKET_TYPES, tuple(p.value for p in Priority)),
@@ -106,7 +109,8 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
     RecordField("state_category", FieldKind.VALUE, Store.WORK, "stateCategory", WORK_ITEM_TYPES,
                 tuple(c.value for c in StateCategory),
                 description="the source's status mapped to a category every source shares: "
-                            + ", ".join(c.value for c in StateCategory)),
+                            + ", ".join(c.value for c in StateCategory),
+                own_words_in="source_status for a ticket, project_status for a project, release or iteration"),
     RecordField("content_state", FieldKind.VALUE, Store.RECORD, CONTENT_STATE_PROPERTY, None,
                 tuple(c.value for c in ContentState),
                 description="whether a page or document is live at its source: "
@@ -191,6 +195,8 @@ HIERARCHY_WORDS: frozenset[str] = frozenset({
 })
 # ``story`` is not a record type, it is an item_type.
 RECORD_TYPE_ALIASES: dict[str, str] = {"ISSUE": "TICKET"}
+# A word many trackers use for a value of a field with fixed values, and the value the connectors store for it.
+VALUE_ALIASES: dict[str, dict[str, str]] = {"priority": {"URGENT": Priority.HIGHEST.value}}
 LIST_FIELDS: tuple[str, ...] = tuple(f.name for f in FIELDS.values() if f.multi)
 
 # A role a question names, and the one edge type that holds it. The one list
@@ -301,6 +307,7 @@ __all__ = [
     "ROLE_EDGES",
     "ROLE_OF_EDGE",
     "ROW_SECTIONS",
+    "VALUE_ALIASES",
     "FieldKind",
     "RecordField",
     "Store",

@@ -441,8 +441,8 @@ async def _run(request: Request, body: RepoRef, record_id: str | None, call: Too
         repo = await _target(request, graph_provider, org_id, user_id, body.repo, record_id)
     except HTTPException:
         raise
-    except Exception:
-        container.logger().exception("code-graph repo lookup failed")
+    except Exception as exc:
+        log_failure(container.logger(), "code_graph.repo_lookup_failed", exc, include_error_text=False)
         return _response({"error": "graph unavailable"}, 503)
     if isinstance(repo, JSONResponse):
         return repo
@@ -453,8 +453,8 @@ async def _run(request: Request, body: RepoRef, record_id: str | None, call: Too
         toolset = _toolset(container, graph_provider, org_id, user_id, repo, retrieval_service)
         _ok, raw = await call(toolset, repo)
         result = json.loads(raw)
-    except Exception:
-        container.logger().exception("code-graph tool call failed")
+    except Exception as exc:
+        log_failure(container.logger(), "code_graph.tool_call_failed", exc, include_error_text=False)
         return _response({"error": "graph unavailable"}, 503)
     if isinstance(result, dict):
         result.pop(PUBLIC_ERROR_KEY, None)  # the agent's marker for a card-safe error; not part of this API
@@ -474,8 +474,8 @@ async def code_repos(request: Request) -> JSONResponse:
         repos = await _inside_limit(request, graph_provider, org_id, user_id, repos)
     except HTTPException:
         raise
-    except Exception:
-        container.logger().exception("code-graph repo listing failed")
+    except Exception as exc:
+        log_failure(container.logger(), "code_graph.repo_listing_failed", exc, include_error_text=False)
         return _response({"error": "graph unavailable"}, 503)
     names = [r.name for r in repos]
     try:
