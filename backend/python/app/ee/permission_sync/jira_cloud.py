@@ -1791,13 +1791,17 @@ class JiraCloudPermissionsMixin:
         """Whether the role or group a restricted comment names, or every group with product access for an internal note, is
         stored. The write drops a grant to one that is not (a role or group whose members could not be read on a first
         sync), which would leave the comment without those readers. One not written this sync counts when it is kept from
-        an earlier one. A product access group the group read left out (an app's) has no people to miss."""
-        if not comment.get("visibility"):
+        an earlier one. A product access group a complete group read left out (an app's) has no people to miss."""
+        if not comment.get("visibility") and self._groups_complete:
             grants = [g for g in grants if g.external_id in self._group_members] or grants
         for grant in grants:
             key = ("role" if grant.entity_type == EntityType.ROLE else "user_group", str(grant.external_id))
             if key not in self._principals_stored:
-                self._principals_stored[key] = await self._has_stored_access(*key)
+                try:
+                    self._principals_stored[key] = await self.data_entities_processor.principal_is_stored(
+                        key[0], self.connector_id, key[1])
+                except Exception as e:
+                    raise StoredAccessReadError(f"Could not read whether {key[0]} {key[1]} is stored") from e
             if not self._principals_stored[key]:
                 return False
         return bool(grants)

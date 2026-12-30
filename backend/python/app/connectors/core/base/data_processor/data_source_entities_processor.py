@@ -6989,6 +6989,19 @@ class DataSourceEntitiesProcessor:
         if group is not None:
             self._note_full_sync_seen(connector_id, CollectionNames.RECORD_GROUPS.value, group.id)
 
+    async def principal_is_stored(self, entity: str, connector_id: str, external_id: str) -> bool:
+        """Whether this connector's ``user_group`` or ``role`` ``external_id`` has a node, with members or without: what a
+        grant to it needs. Read only, so unlike ``has_stored_permissions(keep=True)`` it never shields a principal the source
+        no longer lists from the unlink after a full sync. A read that fails raises."""
+        async with self.data_store_provider.transaction() as tx_store:
+            if entity == "user_group":
+                node = await tx_store.get_user_group_by_external_id(connector_id, external_id, raise_on_error=True)
+            elif entity == "role":
+                node = await tx_store.get_app_role_by_external_id(connector_id, external_id, raise_on_error=True)
+            else:
+                raise ValueError(f"Unknown entity {entity!r}")
+        return node is not None
+
     async def has_stored_permissions(
         self, entity: str, connector_id: str, external_id: str, *, keep: bool = False
     ) -> bool:

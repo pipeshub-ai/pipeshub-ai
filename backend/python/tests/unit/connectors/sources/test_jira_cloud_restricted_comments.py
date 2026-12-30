@@ -25,12 +25,13 @@ from app.ee.permission_sync.jira_issue_security import (
 from app.ee.permission_sync.jira_comment_access import (
     restricted_comment_grants,
 )
+from app.connectors.sources.atlassian.core.read_outcome import StoredAccessReadError
 from app.connectors.sources.atlassian.jira_cloud.connector import JiraConnector
 from app.connectors.sources.atlassian.jira_cloud_personal.connector import (
     JiraCloudPersonalConnector,
 )
 from app.models.entities import CommentRecord, OriginTypes, RecordType, TicketRecord
-from app.models.permission import EntityType
+from app.models.permission import EntityType, Permission, PermissionType
 
 ROLE_COMMENT = {"id": "11", "author": {"accountId": "acc-a", "displayName": "Ann"},
                 "created": "2024-01-15T10:00:00.000+0000", "updated": "2024-01-15T10:00:00.000+0000",
@@ -83,7 +84,7 @@ def test_who_jira_shows_a_restricted_comment_to(comment, kwargs, expected) -> No
 def _connector(cls: type[JiraConnector] = JiraConnector) -> JiraConnector:
     dep = MagicMock()
     dep.skips_permission_writes = AsyncMock(return_value=False)
-    dep.has_stored_permissions = AsyncMock(return_value=True)
+    dep.principal_is_stored = AsyncMock(return_value=True)
     dep.org_id = "org-1"
     dep.get_record_by_external_id = AsyncMock(return_value=None)
     # Read when the field list is unknown, to keep the sprints and points stored: a stored ticket reads back
@@ -560,7 +561,7 @@ async def test_a_comment_whose_role_or_group_is_not_stored_is_read_again_and_the
     issue is then read first by the next sync, and this one ends as partial; before, it settled and stayed closed for good."""
     connector = _connector()
     await _read_roles(connector, {"PROJ": {"Member": "10101"}}, refused=("10101",))
-    connector.data_entities_processor.has_stored_permissions = AsyncMock(return_value=False)
+    connector.data_entities_processor.principal_is_stored = AsyncMock(return_value=False)
     with patch("app.connectors.sources.atlassian.jira_cloud.connector.note_unread_parts") as told:
         await _build(connector, _issue([comment]))
     assert "100" in connector._issues_to_retry and "100" not in connector._settle_after_dependents
@@ -570,7 +571,7 @@ async def test_a_comment_whose_role_or_group_is_not_stored_is_read_again_and_the
 async def test_a_role_written_by_this_sync_counts_as_stored_also_without_members() -> None:
     connector = _connector()
     await _read_roles(connector, {"PROJ": {"Member": "10101"}})
-    connector.data_entities_processor.has_stored_permissions = AsyncMock(return_value=False)
+    connector.data_entities_processor.principal_is_stored = AsyncMock(return_value=False)
     await _build(connector, _issue([{**ROLE_COMMENT, "visibility": {"type": "role", "value": "Member"}}]))
     assert "100" not in connector._issues_to_retry
 
@@ -580,6 +581,34 @@ async def test_an_apps_product_access_group_does_not_keep_an_internal_note_waiti
     connector = _connector()
     connector._app_roles_mapping = {"jira-software": [{"groupId": "g-sw"}, {"groupId": "g-addons"}]}
     connector._group_members = {"g-sw": []}
-    connector.data_entities_processor.has_stored_permissions = AsyncMock(side_effect=lambda _e, _c, gid, **_: gid == "g-sw")
+    connector._groups_complete = True
+    connector.data_entities_processor.principal_is_stored = AsyncMock(side_effect=lambda _e, _c, gid, **_: gid == "g-sw")
     await _build(connector, _issue([INTERNAL_NOTE]))
     assert "100" not in connector._issues_to_retry
+
+
+async def test_an_internal_note_waits_for_a_product_access_group_past_a_group_list_cut_short() -> None:
+    """The group may have people: a list that stopped early says nothing of whether it is an app's."""
+    connector = _connector()
+    connector._app_roles_mapping = {"jira-software": [{"groupId": "g-sw"}, {"groupId": "g-unread"}]}
+    connector._group_members = {"g-sw": []}
+    connector._groups_complete = False
+    connector.data_entities_processor.principal_is_stored = AsyncMock(side_effect=lambda _e, _c, gid: gid == "g-sw")
+    await _build(connector, _issue([INTERNAL_NOTE]))
+    assert "100" in connector._issues_to_retry
+
+
+async def test_the_check_of_a_comments_readers_keeps_nobodys_stored_members() -> None:
+    """Asking for stored members with ``keep`` would shield a group Jira no longer lists from the unlink after a full sync."""
+    connector = _connector()
+    connector.data_entities_processor.has_stored_permissions = AsyncMock(return_value=True)
+    await _build(connector, _issue([GROUP_COMMENT, ROLE_COMMENT]))
+    connector.data_entities_processor.has_stored_permissions.assert_not_awaited()
+
+
+async def test_a_failed_read_of_a_comments_readers_is_not_taken_for_not_stored() -> None:
+    connector = _connector()
+    connector.data_entities_processor.principal_is_stored = AsyncMock(side_effect=RuntimeError("database unavailable"))
+    with pytest.raises(StoredAccessReadError):
+        await connector._comment_readers_stored(GROUP_COMMENT, [
+            Permission(entity_type=EntityType.GROUP, external_id="g-admins", type=PermissionType.READ)])
