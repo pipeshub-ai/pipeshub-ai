@@ -267,7 +267,7 @@ def test_a_value_not_read_whole_is_unknown_in_the_document_and_the_resolved_valu
     assert LABELS.key in whole.document.attributes["attr_present"]
 
 
-def _mail_row(subject: str, connector: str = Connectors.OUTLOOK.value) -> dict[str, Any]:  # noqa: ANN401
+def _mail_row(subject: str, connector: str = Connectors.OUTLOOK.value) -> dict[str, Any]:
     return _row(recordType="MAIL", connectorName=connector, ticket=None, mail={"subject": subject})
 
 

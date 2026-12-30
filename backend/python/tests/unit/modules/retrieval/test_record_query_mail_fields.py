@@ -163,9 +163,10 @@ def test_missing_on_a_mail_whose_row_has_no_mail_part_is_unknown(missing: bool) 
     assert verdict.value is None and verdict.unknown_fields == frozenset({"subject"})
 
 
-def test_missing_on_a_record_that_is_no_mail_is_not_unknown() -> None:
+def test_a_record_that_is_no_mail_neither_lacks_nor_carries_a_subject() -> None:
+    # As a mail has no file size to lack: the field is not one of the record's.
     ticket = _row("t1", "TICKET", ticket={"status": "OPEN"})
-    assert _verdict({"field": "subject", "missing": True}, ticket) is True
+    assert _verdict({"field": "subject", "missing": True}, ticket) is False
     assert _verdict({"field": "subject", "missing": False}, ticket) is False
 
 

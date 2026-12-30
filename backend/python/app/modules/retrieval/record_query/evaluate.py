@@ -55,6 +55,8 @@ from app.modules.retrieval.record_fields import (
     FieldKind,
     RecordField,
     Store,
+    answers_mail_fields,
+    subject_or_none,
 )
 from app.modules.retrieval.record_fields import field as field_spec
 from app.modules.retrieval.record_query import attributes as attr
@@ -213,9 +215,10 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
             return None
     if name == "state_category":
         return state_category(row)
+    if _mail_field(name) and not answers_mail_fields(row.get("connectorName")):
+        return None
     if name == "subject":
-        subject = stored_value(row, FIELDS["subject"])
-        return None if subject is None or str(subject).strip().casefold() in NO_SUBJECT else subject
+        return subject_or_none(stored_value(row, FIELDS["subject"]))
     spec = INTERNAL_FIELDS.get(name) or FIELDS.get(name)
     if spec is None:
         raise KeyError(name)
@@ -239,10 +242,6 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
     if spec.blank_is_missing:
         return value or None
     return value
-
-
-# What mail connectors store as the subject of a mail that has none (Outlook, Gmail): no subject, never a value.
-NO_SUBJECT = frozenset({"", "no subject", "(no subject)"})
 
 
 def _mail_field(name: str | None) -> bool:
@@ -379,12 +378,12 @@ def _field(cond: FieldCondition, row: Row) -> Verdict:
 
 def _missing(cond: FieldCondition, row: Row) -> Verdict:
     """Never unknown for most fields: carrying no value (or carrying one) is the fact asked about. A field that can be
-    not known (``missing_is_unknown``, ``unknown_values``) is unknown either way where its value is not known, and a
+    not known (``missing_is_unknown``, ``unknown_values``, a mail field) is unknown either way where its value is not known, and a
     record outside its types neither lacks nor carries it (a mail has no file size to lack). A pull request may not
     have the field written (``_pull_request_may_hold``)."""
     value = field_value(row, cond.field)
     spec = field_spec(cond.field)
-    if spec.missing_is_unknown or spec.unknown_values:
+    if spec.missing_is_unknown or spec.unknown_values or spec.store is Store.MAIL:
         if not _of_types(spec, row):
             return Verdict(False)
         if value is None and _not_written(spec, row):
@@ -399,8 +398,11 @@ def _not_written(spec: RecordField, row: Row) -> bool:
     raw status) or a list stored only by newer writers, unless the record's type never carries it, the content state
     (most sources do not state it, so its absence says nothing of archived), a field every record of its types has at
     its source (a file's size and media type; a folder has no size), a field of the type node the record does not have
-    yet, or one a pull request may hold and has not written (``_pull_request_unwritten``)."""
+    yet, a mail field of a record whose connector answers none (``answers_mail_fields``), or one a pull request may hold
+    and has not written (``_pull_request_unwritten``)."""
     if spec.name == CONTENT_STATE or (spec.missing_is_unknown and _of_types(spec, row) and not _folder(row)):
+        return True
+    if spec.store is Store.MAIL and _of_types(spec, row) and not answers_mail_fields(row.get("connectorName")):
         return True
     if spec.unknown_values and _of_types(spec, row) and _told_unknown(spec, stored_value(row, spec)):
         return True
@@ -957,7 +959,7 @@ def unassigned(query: RecordQuery, rows: list[Row]) -> list[Group]:
         name = by.field or by.month or by.person_role or "person"
         label = (policy.NO_READABLE_PARENT if by.field and not is_attribute_key(by.field)
                  and field_spec(by.field).store is Store.PARENT else f"(no {name})")
-        # A mail row without its mail part did not read the node: not read, which says nothing of its being stored.
+        # A mail field is stored and not answered (a Gmail record, a row without its mail part): not read, not absent.
         unread = (f"unknown ({name} not read)" if is_attribute_key(by.field) or _mail_field(by.field)
                   else COMMENTERS_UNREAD_LABEL if by.person_role is not None else f"unknown ({name} not stored)")
         labels = {NO_VALUE: label, VALUE_UNKNOWN: unread}
@@ -1011,6 +1013,6 @@ def _without_values(query: RecordQuery, name: str, rows: list[Row]) -> list[Grou
     return [_group(query, key, label, rows_in) for key, label, rows_in in lines if rows_in]
 
 
-__all__ = ["NO_SUBJECT", "ROLES_HELD", "ROLE_CARRIERS", "OTHER", "bounded_groups", "may_be_in_another_group", "other_group", "EDGE_ENTITY_TYPES", "CLASSIFICATION_FAILED", "NO_TEXT", "MENTIONS", "NO_STATE_CATEGORY", "NO_STATUS", "STATE_CATEGORY",
+__all__ = ["ROLES_HELD", "ROLE_CARRIERS", "OTHER", "bounded_groups", "may_be_in_another_group", "other_group", "EDGE_ENTITY_TYPES", "CLASSIFICATION_FAILED", "NO_TEXT", "MENTIONS", "NO_STATE_CATEGORY", "NO_STATUS", "STATE_CATEGORY",
            "is_work_item", "raw_status", "state_category", "NOT_CLASSIFIED", "NO_ORGANIZATION", "NOT_KEPT", "NO_VALUE", "VALUE_UNKNOWN", "WITHOUT_VALUE", "UNASSIGNED_LABELS", "unassigned", "ROLE_OF_EDGE", "Row", "Tally", "Verdict", "AggregateValue", "aggregate_value", "evaluate", "evaluate_all",
            "field_value", "groups", "reads_pull_request", "record_type", "settle", "stored_value", "tally", "without_group"]
