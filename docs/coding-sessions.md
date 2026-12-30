@@ -16,7 +16,7 @@ Claude Code hook -> queue -> uploader -> PUT /api/v1/coding-sessions/{sessionId}
 
 ## What is stored
 
-Each session has a folder in a collection named "Claude Code sessions", which only its owner can open:
+Each session has a folder in a collection named "Claude Code sessions", which only its owner can open unless they share it:
 
 ```text
 Fix login redirect · 2026-12-28/
@@ -38,8 +38,9 @@ Not sent: thinking, images, system prompts, what the Read, Grep and Glob tools r
 ## Decisions
 
 - **An upload is the whole session, trimmed, not the new lines.** The server keeps no position per session, and a retry, a crash or a second import is harmless, because the push leaves unchanged records alone. A session grows at its end and parts are counted from its start, so a new turn re-indexes the last part and the summary only.
-- **The record version is the time of its last message.** An older upload that arrives late is refused by the push and counted as unchanged. A new title has no time of its own, so a version conflict is retried one version higher.
-- **Secrets are removed on the laptop and again on the server.** The plugin ships copies of `secret_scan.py` and `redact.py`; a unit test fails when a copy differs. Pattern matching misses some secrets, which is why the collection is private.
+- **The record version is the time of its last message, times 1,000, plus a revision.** An older upload that arrives late is refused by the push and counted as unchanged. A new title or an edited file has no message of its own, so it is stored as the next revision of the same time.
+- **Where a part ends does not depend on how hard the plugin cut the texts.** It cuts them harder as a session outgrows the 10 MB body, so each text counts for at most 1,000 characters, the smallest cut. Otherwise the ends would move and leave old parts behind.
+- **Secrets are removed on the laptop and again on the server.** The plugin ships copies of `secret_scan.py` and `redact.py`; a unit test fails when a copy differs. Pattern matching misses some secrets, which is why the collection starts private. Its owner can share it like any other collection; sessions uploaded after that are shared too.
 - **Deleting a session's folder deletes the session**: later uploads of it, and of its subagents, store nothing. A delete in a collection is permanent and leaves no trace, so the folder ids are kept in the configuration store (`/services/codingSessions/{org}/{user}/{session}`), and a saved id without a folder means it was deleted. A single deleted file comes back with the next upload. Deleting the collection does not stop uploads; pause the plugin for that.
 - **The folder's name follows the session's title** until the person renames the folder. Two sessions with one title and day get the start of the session id in the second name. A push never moves a record, so files people move stay where they put them.
 - **It has its own flag, not `ENABLE_KB_PUSH`.** It reuses the push code inside the service and does not open the push routes.

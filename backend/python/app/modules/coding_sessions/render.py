@@ -12,7 +12,13 @@ if TYPE_CHECKING:
 TURNS_PER_PART = 10
 #: A part also ends here, so one long turn after another does not make a record nobody can cite precisely.
 PART_CHARS = 60_000
+#: How much of one text counts towards that. The plugin cuts long texts harder as a session grows, to 1,000 characters at the
+#: least: counting more would move the ends of parts already stored, and leave the old ones behind.
+COUNTED_CHARS = 1_000
 BLOCK_CHARS = 8_000
+#: A record's version is the time of its last message times this, plus a revision for a change without a new message.
+REVISIONS = 1_000
+MAX_VERSION = 2**53 - REVISIONS  # what the push takes, for a transcript with a time far in the future
 MAX_LISTED = 200
 
 _UNSAFE_NAME = re.compile(r"[<>%\x00-\x1f\x7f]")
@@ -106,7 +112,7 @@ def _context(s: Session, origin: Origin) -> str:
 def _document(origin: Origin, tail: str, name: str, at: int, blocks: _Blocks) -> Document:
     external_id = f"{origin.prefix}:{tail}"
     return Document(external_id, {
-        "recordName": name, "mimeType": "application/blocks", "externalRecordId": external_id, "version": at,
+        "recordName": name, "mimeType": "application/blocks", "externalRecordId": external_id, "version": min(at * REVISIONS, MAX_VERSION),
         "blocksFormat": 1, **({"sourceLastModifiedTimestamp": at} if at else {}), "blocks": {"blocks": blocks.items},
     })
 
@@ -116,7 +122,8 @@ def split_turns(turns: list[Turn]) -> list[list[Turn]]:
     parts: list[list[Turn]] = []
     size = 0
     for turn in turns:
-        length = len(turn.prompt) + sum(len(t) for _, t in turn.parts)
+        # A diff of two cut texts can have any length, so each edit counts the same.
+        length = min(len(turn.prompt), COUNTED_CHARS) + sum(COUNTED_CHARS if k == "edit" else min(len(t), COUNTED_CHARS) for k, t in turn.parts)
         if not parts or len(parts[-1]) >= TURNS_PER_PART or size >= PART_CHARS:
             parts.append([])
             size = 0

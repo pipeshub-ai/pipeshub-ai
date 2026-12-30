@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import json
-import time
 
 import pytest
 
 from app.connectors.sources.localKB.push.contract import parse_envelope
 from app.modules.coding_sessions.redact import redact_text
-from app.modules.coding_sessions.render import Origin, render
-from app.modules.coding_sessions.transcript import attach_file, read_session
+from app.modules.coding_sessions.render import Origin, render, split_turns
+from app.modules.coding_sessions.transcript import Turn, attach_file, read_session
+from tests.support.cpu_budget import thread_cpu
 
 SID = "29e3177a-23d7-441c-ba95-336d43de4311"
 ORIGIN = Origin(SID, "shop", "https://github.com/acme/shop.git")
@@ -170,6 +170,24 @@ def test_code_that_only_names_a_secret_is_kept(code: str) -> None:
 def test_hostile_text_is_read_in_linear_time(hostile: str) -> None:
     big = hostile * (1_000_000 // len(hostile))
     log = Log().user(big).say(big).tool("Bash", {"command": "gh pr create"}, big).tool("Artifact", {"content": big}, "https://claude.ai/artifact/a1")
-    started = time.process_time()
-    documents(log)
-    assert time.process_time() - started < 10
+    with thread_cpu() as cpu:
+        documents(log)
+    assert cpu.seconds < 10
+
+
+@pytest.mark.parametrize("header", [
+    'curl -H "Authorization: Basic {}"', '{{"Authorization": "Basic {}"}}', "{{'authorization': 'Basic {}'}}", r'"{{\"Authorization\": \"Basic {}\"}}"', "Authorization=Basic {}",
+])
+def test_a_basic_credential_is_removed_however_the_header_is_quoted(header: str) -> None:
+    credential = "dXNlcjpodW50ZXIy" + "c2VjcmV0"
+    assert credential not in redact_text(header.format(credential))
+
+
+def test_parts_end_at_the_same_turns_however_hard_the_plugin_cut_the_texts() -> None:
+    def ends(limit: int) -> list[int]:
+        turns = [Turn(at=n, last_at=n, prompt="p" * min(limit, 700 * (n % 5)), parts=[
+            ("answer", "a" * min(limit, 3_000 * (n % 7))), ("edit", "e" * min(limit, 90 * n)), *[("command", "c" * min(limit, 5_000))] * (n % 40),
+        ]) for n in range(1, 150)]
+        return [part[-1].at for part in split_turns(turns)]
+
+    assert ends(100_000) == ends(20_000) == ends(4_000) == ends(1_000) and len(ends(1_000)) > 15

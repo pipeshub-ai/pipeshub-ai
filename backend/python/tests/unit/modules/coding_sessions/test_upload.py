@@ -188,6 +188,25 @@ def test_a_new_title_without_a_new_message_is_stored(client, server) -> None:
     assert (answer["updated"], answer["unchanged"]) == (1, 1)
 
 
+def test_changes_without_a_new_message_are_all_stored_and_an_older_upload_is_not(client, server) -> None:
+    def summary() -> str:
+        return next(r["recordName"] for (_, ext), r in server.records.items() if ext.endswith(":summary"))
+
+    for title in ("First", "Second", "Third", "Fourth"):
+        assert send(client, titled(title)).status_code == 200 and summary() == f"{title} - summary"
+    before = {k: r["version"] for k, r in server.records.items()}
+    assert send(client, titled("Fourth")).json()["updated"] == 0
+    assert {k: r["version"] for k, r in server.records.items()} == before, "a repeat changes no version"
+    send(client, titled("Older", LINE.replace("08:00", "07:00")))
+    assert summary() == "Fourth - summary"
+
+
+def test_every_version_of_an_attached_file_is_stored(client, server) -> None:
+    for text in ("draft", "second", "third"):
+        send(client, files=[{"path": "/w/notes.md", "content": text}])
+        assert text in json.dumps(next(r for (_, ext), r in server.records.items() if ":artifact:" in ext)["blocks"])
+
+
 def titled(title: str, line: str = LINE) -> str:
     return line + "\n" + json.dumps({"type": "ai-title", "aiTitle": title})
 
@@ -269,16 +288,38 @@ def test_a_folder_made_before_a_crash_is_used(client, server) -> None:
     assert send(client).status_code == 200 and len(server.folders) == before
 
 
-def test_a_lost_race_for_the_folder_leaves_none_behind(client, server) -> None:
+@pytest.mark.parametrize("winner", ["same folder", "another folder", "another slot"])
+def test_a_lost_race_for_the_folder_keeps_the_one_that_was_saved(client, server, winner) -> None:
+    """Two subagents of one session arrive together, and the other upload saves first."""
+    kb_id = send(client).json()["kbId"]
     key = f"{R.service.collection_key('org1', 'ana')}/{SID}"
+    make = server._folder
 
-    def another_process_wins(kb_id: str, name: str, *_a) -> dict:
-        server.config.data[key] = {"kbId": kb_id, "folders": {}}
-        return server._folder(kb_id, None, name)
+    def the_other_saves_first(kb: str, parent: str, name: str, *_a) -> dict:
+        made = make(kb, parent, name)
+        if name == "Subagents":
+            theirs = {"same folder": made["id"], "another folder": make(kb, parent, "Subagents (2)")["id"], "another slot": None}[winner]
+            saved = server.config.data[key]
+            more = {"subagents": {"id": theirs, "name": name, "wanted": name, "at": 0}} if theirs else {"agent:other": {"id": "x", "name": "x", "wanted": "x", "at": 0}}
+            server.config.data[key] = {**saved, "folders": {**saved["folders"], **more}}
+        return made
 
-    server.kb_service.create_folder_in_kb.side_effect = another_process_wins
+    server.kb_service.create_nested_folder.side_effect = the_other_saves_first
+    for _ in range(2):
+        answer = send(client, agentId="a1b2c3", agentName="Fix flaky tests")
+        assert answer.status_code == 200 and not answer.json()["deleted"]
+    saved = server.config.data[key]["folders"]
+    assert saved["subagents"]["id"] in server.folders and saved["agent:a1b2c3"]["id"] in server.folders
+    assert (kb_id, f"claude-code:{SID}:agent-a1b2c3:part-0001") in server.records
+    assert ("agent:other" in saved) == (winner == "another slot")
+
+
+def test_a_race_that_does_not_end_is_a_503_and_keeps_the_folder(client, server) -> None:
+    server.config.data[R.service.collection_key("org1", "ana")] = {"kbId": "kb0"}
+    server.kbs["kb0"] = {"id": "kb0", "orgId": "org1"}
+    server.config.compare_and_set_config = AsyncMock(return_value=False)
     answer = send(client)
-    assert answer.status_code == 503 and answer.headers["retry-after"] == "5" and not server.folders
+    assert answer.status_code == 503 and answer.headers["retry-after"] == "5" and len(server.folders) == 1
 
 
 def test_a_subagent_titled_by_its_whole_prompt_has_a_short_folder(client, server) -> None:

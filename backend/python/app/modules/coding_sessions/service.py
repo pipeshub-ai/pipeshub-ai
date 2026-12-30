@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.sources.localKB.push.contract import PushRefusal
 
+from .render import REVISIONS
+
 if TYPE_CHECKING:
     from app.config.configuration_service import ConfigurationService
     from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
@@ -28,12 +30,15 @@ logger = logging.getLogger(__name__)
 
 COLLECTION_NAME = "Claude Code sessions"
 SUBAGENTS_FOLDER = "Subagents"
+#: Named by the org and then the person, and erased with the org (``org_purge.org_keyed_directories``).
+SESSIONS_DIRECTORY = "/services/codingSessions/"
 _CONFLICT = 409
+_TRIES = 6
 _create_locks: dict[tuple[str, str], asyncio.Lock] = {}
 
 
 def collection_key(org_id: str, user_id: str) -> str:
-    return f"/services/codingSessions/{org_id}/{user_id}"
+    return f"{SESSIONS_DIRECTORY}{org_id}/{user_id}"
 
 
 @dataclass
@@ -43,20 +48,23 @@ class Stored:
     deleted: bool = False
 
 
-async def _usable(graph: IGraphDBProvider, kb_id: str, org_id: str) -> bool:
+async def _usable(graph: IGraphDBProvider, kb_id: str) -> bool:
     kb = await graph.get_document(kb_id, CollectionNames.APPS.value, raise_on_error=True)
-    return bool(kb) and kb.get("orgId") == org_id and not kb.get("isDeleted")
+    return bool(kb) and not kb.get("isDeleted")
 
 
 async def private_collection(
     config: ConfigurationService, graph: IGraphDBProvider, kb_service: KnowledgeBaseService, org_id: str, user_id: str,
 ) -> str:
-    """The id of the person's own collection for sessions, made on first use and again if they deleted it."""
+    """The id of the person's own collection for sessions, made on first use and again if they deleted it.
+
+    Nobody else can open it until its owner shares it, as with any collection. Uploads go on after that.
+    """
     key = collection_key(org_id, user_id)
     async with _create_locks.setdefault((org_id, user_id), asyncio.Lock()):
         saved = await config.get_config(key, use_cache=False, raise_on_error=True)
         kb_id = saved.get("kbId") if isinstance(saved, dict) else None
-        if kb_id and await _usable(graph, kb_id, org_id):
+        if kb_id and await _usable(graph, kb_id):
             return kb_id
         made = await kb_service.create_knowledge_base(user_id=user_id, org_id=org_id, name=COLLECTION_NAME)
         if not made or made.get("success") is False:
@@ -101,9 +109,12 @@ class _Folders:
         self.saved = new
         return True
 
+    def _entry(self, slot: str) -> dict[str, Any] | None:
+        return self.saved["folders"].get(slot) if isinstance(self.saved, dict) and self.saved.get("kbId") == self.kb_id else None
+
     async def get(self, slot: str, name: str, unique: str = "", parent: str | None = None, at: int | None = None) -> str:
         """The folder's id, made on first use. With ``at``, the name follows ``name`` until the person renames the folder."""
-        entry = self.saved["folders"].get(slot) if isinstance(self.saved, dict) and self.saved.get("kbId") == self.kb_id else None
+        entry = self._entry(slot)
         if entry is None:
             return await self._make(slot, name, unique, parent, at or 0)
         folder = await self.graph.get_document(entry["id"], CollectionNames.RECORDS.value, raise_on_error=True)
@@ -129,12 +140,19 @@ class _Folders:
             folder_id = (found or {}).get("id") or (found or {}).get("_key")
         if not folder_id:
             raise PushRefusal(503, "FOLDER_NOT_CREATED", "The session's folder could not be created; retry.", extra={"retryAfter": 5})
-        if not await self._save(slot, {"id": folder_id, "name": candidate, "wanted": name, "at": at}):
-            # Another process made one first: the retry uses that.
-            if made.get("success"):
-                await self.kb_service.delete_folder(self.kb_id, folder_id, self.user_id)
-            raise PushRefusal(503, "FOLDER_NOT_CREATED", "This session is being uploaded twice; retry.", extra={"retryAfter": 5})
-        return folder_id
+        for _ in range(_TRIES):
+            if await self._save(slot, {"id": folder_id, "name": candidate, "wanted": name, "at": at}):
+                return folder_id
+            # Another upload of this session saved first: another folder's id, or this one's.
+            await self.load()
+            saved = self._entry(slot)
+            if saved:
+                # It may have found the folder made here by its name, and saved that.
+                if made.get("success") and saved["id"] != folder_id:
+                    await self.kb_service.delete_folder(self.kb_id, folder_id, self.user_id)
+                return saved["id"]
+        # The folder stays: the retry finds it by its name.
+        raise PushRefusal(503, "FOLDER_NOT_CREATED", "This session is being uploaded twice; retry.", extra={"retryAfter": 5})
 
     async def _rename(self, slot: str, entry: dict[str, Any], name: str, unique: str, at: int) -> None:
         for candidate in dict.fromkeys((name, name + unique)):
@@ -167,27 +185,32 @@ async def session_folder(
 
 async def _push(push: KbPushService, doc: Document, kb_id: str, folder_id: str, org_id: str, user_id: str) -> tuple[str, str | None]:
     envelope: dict[str, Any] = doc.envelope
-    bumped = renamed = False
-    while True:
+    renamed = False
+    for left in reversed(range(_TRIES)):
         try:
             done = await push.push(kb_id=kb_id, user_id=user_id, org_id=org_id, body=json.dumps(envelope).encode(), folder_id=folder_id)
         except PushRefusal as r:
-            if r.reason == "STALE_VERSION":
-                return "unchanged", None  # an older upload that arrived late
             if r.reason in ("RECORD_IN_TRASH", "FOLDER_NOT_FOUND", "FOLDER_IN_TRASH"):
                 return "deleted", None  # the folder check passed, so these were deleted just now
-            if r.reason == "DUPLICATE_NAME" and not renamed:
-                renamed, bumped = True, False
-                tail = hashlib.sha256(doc.external_id.encode()).hexdigest()[:6]
-                envelope = {**doc.envelope, "recordName": f"{doc.envelope['recordName']} ({tail})"}
-                continue
-            # The version is the time of the last message. A new title, or a newer parser, changes a record without one.
-            if r.reason != "VERSION_CONFLICT" or bumped:
+            if r.reason == "STALE_VERSION" and r.extra["currentVersion"] // REVISIONS > doc.envelope["version"] // REVISIONS:
+                return "unchanged", None  # an older upload that arrived late
+            if not left:
                 raise
-            bumped = True
-            envelope = {**envelope, "version": r.extra["currentVersion"] + 1}
+            if r.reason == "DUPLICATE_NAME" and not renamed:
+                renamed = True
+                tail = hashlib.sha256(doc.external_id.encode()).hexdigest()[:6]
+                envelope = {**envelope, "recordName": f"{doc.envelope['recordName']} ({tail})"}
+            elif r.reason == "STALE_VERSION":
+                # The same last message, stored with a later revision: the same content is unchanged there, other content a conflict.
+                envelope = {**envelope, "version": r.extra["currentVersion"]}
+            elif r.reason == "VERSION_CONFLICT":
+                # A new title, a file edited since, or a newer parser changes a record without a new message.
+                envelope = {**envelope, "version": r.extra["currentVersion"] + 1}
+            else:
+                raise
         else:
             return done.status, done.record_id
+    raise AssertionError("unreachable")
 
 
 async def store_documents(push: KbPushService, docs: list[Document], *, kb_id: str, folder_id: str, org_id: str, user_id: str) -> Stored:

@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -21,6 +23,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -38,7 +41,13 @@ FILE_PRINTERS = {
     "cat", "head", "tail", "less", "more", "bat", "batcat", "nl", "tac", "sed", "awk", "grep", "egrep", "fgrep", "rg", "xxd", "strings",
     "get-content", "gc", "type", "select-string",
 }
-SHELL_PREFIXES = {"sudo", "command", "time", "nice", "env", "do", "then", "else", "if", "while", "!", "{"}
+#: Words before the command itself, with the options of each that take a value: ``sudo -u root cat x``.
+SHELL_PREFIXES = {
+    "sudo": ("CDghpRrtTUu", {"--user", "--group", "--host", "--prompt", "--chdir", "--chroot", "--close-from", "--other-user", "--role", "--type"}),
+    "env": ("uC", {"--unset", "--chdir"}), "nice": ("n", {"--adjustment"}), "time": ("fo", {"--format", "--output"}),
+    "timeout": ("sk", {"--signal", "--kill-after"}), "exec": ("a", set()),
+    **{word: ("", set()) for word in ("command", "nohup", "do", "then", "else", "if", "while", "!", "{")},
+}
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?^\s*\2[ \t]*$", re.DOTALL | re.MULTILINE)
 DOCUMENT_SUFFIXES = {".md", ".mdx", ".html", ".htm", ".csv", ".txt"}
 SECRET_KEY = re.compile(r"(?i)passw|secret|token|api_?key|credential|authorization")
@@ -129,12 +138,35 @@ def clean(value, limit: int, key: str = ""):  # noqa: ANN001, ANN201
     return value
 
 
+def _command_itself(words: list[str]) -> list[str]:
+    """The words from the command's name on, without ``VAR=x``, ``sudo -u root``, ``timeout 5`` and the like."""
+    while words:
+        name = re.split(r"[/\\]", words[0])[-1]
+        if re.match(r"\w+=", words[0]):
+            words = words[1:]
+            continue
+        if name not in SHELL_PREFIXES:
+            break
+        letters, long_options = SHELL_PREFIXES[name]
+        words = words[1:]
+        while words and words[0].startswith("-"):
+            option, words = words[0], words[1:]
+            if name == "command" and option in ("-v", "-V"):
+                return []  # says where a command is, and runs nothing
+            if option == "--":
+                break
+            # In ``-nu root`` the value is the next word, in ``-uroot`` it is the rest of this one.
+            takes_value = next((i for i, c in enumerate(option) if i and c in letters), None)
+            if option in long_options or (not option.startswith("--") and takes_value == len(option) - 1):
+                words = words[1:]
+        if name == "timeout":
+            words = words[1:]
+    return words
+
+
 def _prints_a_file(words: list[str]) -> bool:
     """Whether one simple command (no pipe, no ``&&``) shows a file's text."""
-    while words and (words[0] in SHELL_PREFIXES or re.match(r"\w+=", words[0])):
-        words = words[1:]
-    if len(words) > 2 and words[0] == "timeout":
-        return _prints_a_file(words[2:])
+    words = _command_itself(words)
     if not words or re.split(r"[/\\]", words[0])[-1].lower() not in FILE_PRINTERS:
         return False
     if words[0] == "sed" and any(w.startswith(("-i", "--in-place")) for w in words):
@@ -324,6 +356,10 @@ def upload_session(data: Path, note: dict, server: str, token: str) -> None:
         return
     sent_file = data / "sent" / f"{path.stem}.json"
     sent = read_json(sent_file)
+    # Another server, or another person's token, has none of what was sent before.
+    to = hashlib.sha256(f"{server}\n{token}".encode()).hexdigest()[:16]
+    if sent.get("to") != to:
+        sent = {"to": to}
     for part, agent in session_parts(path):
         stat = part.stat()
         mark = [stat.st_size, stat.st_mtime_ns]
@@ -357,7 +393,7 @@ def only_one(data: Path):  # noqa: ANN201
             lock.unlink()
 
 
-def drain(data: Path, server: str, token: str, lock: Path) -> None:
+def drain(data: Path, server: str, token: str, projects: str, lock: Path) -> None:
     failed: set[str] = set()
     while not (data / "paused").exists():
         notes = [(p, n) for p in sorted((data / "queue").glob("*.json")) if p.name not in failed and (n := read_json(p)).get("transcript")]
@@ -366,6 +402,9 @@ def drain(data: Path, server: str, token: str, lock: Path) -> None:
         os.utime(lock)
         path, note = min(notes, key=lambda item: item[1].get("at") or 0)
         # Each turn renews the note, so a session is sent once it has been quiet for a while, not after every reply.
+        if not included(str(note.get("cwd") or ""), projects):
+            path.unlink()  # the person took this project out after the session was queued
+            continue
         quiet_in = float(note.get("at") or 0) + SETTLE_S - time.time()
         if quiet_in > 0:
             time.sleep(min(quiet_in, 30))
@@ -385,10 +424,27 @@ def drain(data: Path, server: str, token: str, lock: Path) -> None:
             (data / "last_error.json").unlink()
 
 
-def upload(data: Path, server: str, token: str) -> None:
+def upload(data: Path, server: str, token: str, projects: str) -> None:
     with only_one(data) as lock:
         if lock is not None:
-            drain(data, server, token, lock)
+            drain(data, server, token, projects, lock)
+
+
+def address_problem(server: str) -> str:
+    """Why nothing may be sent to this address, or ""."""
+    try:
+        url = urllib.parse.urlsplit(server)
+        host = url.hostname or ""
+    except ValueError:
+        return "the PipesHub address is not valid"
+    if not host or url.scheme not in ("https", "http"):
+        return "the PipesHub address or token is not set"
+    if url.scheme == "https" or host == "localhost":
+        return ""
+    with contextlib.suppress(ValueError):
+        if ipaddress.ip_address(host).is_loopback:
+            return ""
+    return "the PipesHub address must start with https:// (http:// is only for a PipesHub on this computer)"
 
 
 # ---- commands -----------------------------------------------------------------------------------
@@ -452,10 +508,11 @@ def main() -> None:
     elif args.command == "upload":
         server = os.environ.get("CLAUDE_PLUGIN_OPTION_SERVER_URL", "").strip().rstrip("/")
         token = os.environ.get("CLAUDE_PLUGIN_OPTION_API_TOKEN", "").strip()
-        if server.startswith(("https://", "http://")) and token:
-            upload(data, server, token)
+        problem = address_problem(server) if token else "the PipesHub address or token is not set"
+        if problem:
+            write_json(data / "last_error.json", {"error": problem, "at": time.time()})
         else:
-            write_json(data / "last_error.json", {"error": "the PipesHub address or token is not set", "at": time.time()})
+            upload(data, server, token, os.environ.get("CLAUDE_PLUGIN_OPTION_PROJECTS", ""))
     elif args.command == "import":
         if not args.projects.strip():
             print("No projects are chosen, so nothing was queued. Set them with: claude plugin configure pipeshub-sessions")

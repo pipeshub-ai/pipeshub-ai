@@ -184,7 +184,7 @@ def _prompt_text(raw: str) -> str:
     """What the person typed: slash commands as typed, without what the harness wrapped around it."""
     text = clip(strip_harness_tags(raw), MAX_PROMPT * 2)
     if text.lstrip().startswith("<command-"):
-        name, args = between(text, "<command-name>", "</command-name>"), between(text, "<command-args>", "</command-args>")
+        name, args = (between(text, f"<{tag}>", f"</{tag}>") for tag in ("command-name", "command-args"))
         return f"{name} {args}".strip()
     return text.strip()
 
