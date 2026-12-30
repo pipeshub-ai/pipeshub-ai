@@ -89,6 +89,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/core/base/token_service/token_refresh_service.py', 'keyword', "'access_token_rejected'"): 1,
     ('connectors/core/base/token_service/toolset_token_refresh_service.py', 'attribute', "'adopted'"): 1,
     ('connectors/core/base/token_service/toolset_token_refresh_service.py', 'attribute', "'superseded'"): 1,
+    ('connectors/services/vector_store_rebuild.py', 'dict', 'CONNECTOR_OFF'): 1,  # a claimed record whose event was not sent is parked again
     ('connectors/sources/gitlab/repos.py', 'attribute', 'too_large_reason()'): 1,  # a file over the size limit: metadata only, never queued (AUTO_INDEX_OFF)
     ('connectors/sources/gitlab/repos.py', 'attribute', 'refused'): 1,  # the indexer's own "file type not supported" text, stored at sync: an outcome, not a wait
     ('connectors/services/event_service.py', 'keyword', 'admission.value'): 1,
@@ -429,6 +430,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'stage_moved'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'too_large'"): 2,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'too_large' if decision.refusal == 'too_large' else 'unsupported_type'"): 1,
+    ('services/messaging/kafka/handlers/record.py', 'dict', 'CONNECTOR_OFF'): 1,  # a rebuild parks the record again: AUTO_INDEX_OFF, not a wait
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'CONNECTOR_OFF'): 2,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'CONNECTOR_REMOVED'): 1,  # the FAILED parse-now marker of a removed connector, never a queued reason
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'FIELDS_ONLY_NOTHING_TO_INDEX'): 1,

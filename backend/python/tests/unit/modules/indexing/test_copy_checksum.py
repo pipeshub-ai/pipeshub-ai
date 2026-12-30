@@ -73,6 +73,8 @@ _B64 = base64.b64encode(bytes.fromhex(MD5)).decode()
     (None, {"md5Checksum": MD5, "indexingStatus": "NOT_STARTED", "firstQueuedAt": 9, "indexingAttempts": 0}, True),
     (None, {"md5Checksum": MD5, "indexingStatus": "PASSWORD_PROTECTED"}, False),
     (None, {"md5Checksum": MD5, "indexingStatus": "AUTO_INDEX_OFF"}, False),
+    (None, {"md5Checksum": MD5, "indexingStatus": "QUEUED", "rebuildClaimToken": "t"}, False),  # the same record, claimed by a rebuild
+    (MD5, {"md5Checksum": MD5, "indexingStatus": "QUEUED", "rebuildClaimToken": "t"}, True),
     (None, {"md5Checksum": MD5, "indexingStatus": "ENABLE_MULTIMODAL_MODELS"}, False),
     (None, {"md5Checksum": MD5, "indexingStatus": "FILE_TYPE_NOT_SUPPORTED"}, False),
     (None, {"md5Checksum": MD5, "failedAt": 5}, False),  # the write that ends a run with an error stamps both times

@@ -14,6 +14,7 @@ from app.modules.indexing.record_diagnostics import (
     WriteKind,
     aql_parts,
     cypher_parts,
+    parked_flag,
     reference,
     sql_patch,
 )
@@ -33,6 +34,7 @@ from app.services.vector_db.rebuild_state import (
     get_cleanup_phase,
     set_cleanup_phase,
 )
+from app.utils.user_errors import CONNECTOR_OFF
 
 
 def _config() -> ConfigurationService:
@@ -446,11 +448,13 @@ async def test_reindex_marks_parked_records_queued_before_it_sends_them(
     assert JOB_LOCK_KEY not in redis.store
 
 
-def _apply_if_match(statuses: dict[str, str], tokens: dict[str, str], rows: list[tuple[str, dict, dict]]) -> list[str]:
+def _apply_if_match(
+    statuses: dict[str, str], tokens: dict[str, str], rows: list[tuple[str, dict, dict]], reasons: dict[str, str] | None = None,
+) -> list[str]:
     """``update_nodes_fields_if_match`` over two dicts: status and rebuild claim per record id."""
     changed = []
     for record_id, updates, expected in rows:
-        held = {"indexingStatus": statuses.get(record_id), "rebuildClaimToken": tokens.get(record_id)}
+        held = {"indexingStatus": statuses.get(record_id), "rebuildClaimToken": tokens.get(record_id), "reason": (reasons or {}).get(record_id)}
         if any(held[field] != value for field, value in expected.items()):
             continue
         statuses[record_id] = updates["indexingStatus"]
@@ -489,6 +493,31 @@ async def test_reindex_parks_records_again_when_the_publish_raises() -> None:
         )
 
     assert statuses == {"r1": off}
+
+
+@pytest.mark.asyncio
+async def test_a_record_of_a_turned_off_connector_is_parked_again_with_its_reason() -> None:
+    """The mark that a turn-on looks for is set only by a write with both; a record that is off for another reason gets none."""
+    from app.connectors.services import vector_store_rebuild as rebuild
+
+    off = ProgressStatus.AUTO_INDEX_OFF.value
+    tokens, statuses, parked_with = {}, {"r1": off, "r2": off}, {}
+
+    def write(_collection: str, rows: list[tuple[str, dict, dict]]) -> list[str]:
+        applied = _apply_if_match(statuses, tokens, rows, {"r1": CONNECTOR_OFF})
+        parked_with.update({key: parked_flag(updates) for key, updates, _ in rows if key in applied})
+        return applied
+
+    graph = _parked_graph(statuses, tokens)
+    graph.update_nodes_fields_if_match = AsyncMock(side_effect=write)
+    processor = AsyncMock()
+    processor.reindex_existing_records = AsyncMock(side_effect=ConnectionError("broker down"))
+
+    with pytest.raises(ConnectionError):
+        await rebuild._reindex_page(processor, graph, AsyncMock(), MagicMock(), [_parked("r1"), _parked("r2")])
+
+    assert statuses == {"r1": off, "r2": off}
+    assert parked_with == {"r1": {"parkedWhileOff": True}, "r2": {}}
 
 
 @pytest.mark.asyncio
