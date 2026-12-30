@@ -177,6 +177,7 @@ describe('R35-SLACK D-SLACK-ASK: the bot that answers the thread posts the end t
     expect(sent[0]!.token).to.equal('xoxb-1');
     expect(sent[0]!.args).to.include({ channel: 'C0E2E', thread_ts: THREAD.threadTs, unfurl_links: false });
     expect(JSON.stringify(sent[0]!.args['blocks'])).to.contain('Created the ticket *ACME-1*');
+    expect(sent[0]!.args['text']).to.contain('Created the ticket *ACME-1*');
   });
 
   it('SLACKPOST-2: a failed run says so and links the conversation; a removed bot posts nothing', async () => {

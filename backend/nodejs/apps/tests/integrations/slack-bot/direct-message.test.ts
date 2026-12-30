@@ -281,6 +281,15 @@ describe('slack-bot: what a message asks, with earlier messages in its thread', 
       expect(changes.at(-1)).to.include({ text: REMOVED_MESSAGE }).and.to.have.property('blocks').that.deep.equals([])
     })
 
+    it('the finished answer has a text beside its blocks, for notifications and screen readers', async () => {
+      const { backend, all, until, done, changes } = thread(0)
+      backend.write(words('First words. '))
+      await until(() => all().includes('First words.'))
+      backend.end(finished)
+      await done
+      expect(changes.at(-1)).to.include({ text: 'The saved answer.' }).and.to.have.property('blocks').that.has.length(1)
+    })
+
     it('is only logged where Slack neither deletes nor changes it, and the answer still comes', async () => {
       const { backend, all, until, done } = thread(Infinity, { isFixed: true })
       backend.write(words('First words. '))

@@ -1,4 +1,5 @@
 import type { SlackThreadPoster } from '../../agent-harness/application/thread-replies';
+import { slackFallbackText } from '../../../integrations/slack-bot/src/helpers';
 import {
   finishedAnswer,
   newestBotResponse,
@@ -67,7 +68,11 @@ export class SlackBotThreadReplies implements SlackThreadPoster {
     }
     const finished = await finishedAnswer(answer);
     for (const blocks of [...finished.answer, ...finished.followUps]) {
-      await slack.chat.postMessage({ ...thread, text: '', blocks });
+      await slack.chat.postMessage({
+        ...thread,
+        text: slackFallbackText(blocks),
+        blocks,
+      });
     }
     for (const artifact of finished.artifacts) {
       await slack.chat.postMessage({ ...thread, text: artifact.text });
