@@ -88,15 +88,17 @@ mongo_state() {
       print("fence=" + ((f.findOne({_id: "fence"}) || {}).mode || "active"));' 2>>"$LOG" | sed -n 's/^fence=//p'
 }
 
-# Makes MongoDB the writable store again, wherever a move stopped. An unfinished copy goes first: the application changes documents
-# from here on, and a later run would take the old copies for good ones.
+# Makes MongoDB the writable store again, wherever a move stopped, and clears the copy in PostgreSQL: the application never ran on it,
+# and changes the documents in MongoDB from here on. An install that kept its documents in PostgreSQL before this move stays so.
 documents_back() {
+  ! has_override "$DOCS_FILE" || return 0
   case "$(mongo_state)" in
-    active) ;;
-    draining|readonly) "$SCRIPTS/migrate-to-postgres.sh" --reset >>"$LOG" 2>&1 && [ "$(mongo_state reopen)" = active ] ;;
-    retired) "$SCRIPTS/rollback-to-mongo.sh" >>"$LOG" 2>&1 ;;
+    active|draining|readonly) ;;
+    retired) "$SCRIPTS/rollback-to-mongo.sh" >>"$LOG" 2>&1 || return 1 ;;
     *) return 1 ;;
   esac
+  # the tool refuses this while MongoDB is retired, so it never empties a live store
+  "$SCRIPTS/migrate-to-postgres.sh" --reset >>"$LOG" 2>&1 && [ "$(mongo_state reopen)" = active ]
 }
 
 # ── PostgreSQL beside the other stores ────────────────────────────────────────
@@ -109,15 +111,15 @@ for key in ADMIN NODE CONNECTORS INDEXING QUERY KV JOBS MIGRATE BACKUP MONITOR; 
 done
 "${DC[@]}" up -d --wait postgres pgbouncer arango >&2
 if [ "$BACK" = 1 ]; then
-  step "Going back to MongoDB and ArangoDB"
+  step "Going back to the stores PipesHub ran on"
   "${DC[@]}" stop pipeshub-ai >&2
   "${DC[@]}" up -d --wait mongodb redis >&2
-  documents_back || die "MongoDB could not be made the store again, so PipesHub stays stopped. Nothing is lost. Details: $LOG"
+  documents_back || die "The documents could not be handed back to MongoDB, so PipesHub stays stopped. Nothing is lost. Details: $LOG"
   # A restart is what ends the read-only mode for good, and what tells a later move that its half-made copy of the graph is out of date.
   "${DC[@]}" restart arango >&2
   "${DC[@]}" up -d --wait arango >&2
   "${DC[@]}" up -d pipeshub-ai >&2
-  echo "PipesHub is starting on MongoDB and ArangoDB again, as before the move."
+  echo "PipesHub is starting on the stores it ran on before the move."
   exit 0
 fi
 "${DC[@]}" run --rm --no-deps -T pipeshub-migrate >>"$LOG" 2>&1 || die "PostgreSQL's tables could not be created. Nothing was moved and the application was not stopped. Details: $LOG"
@@ -164,7 +166,7 @@ how_to_go_on() { # whatever ended the run: a failed step, Ctrl+C, a closed termi
   if [ "$MOVING" = 1 ] && [ "$rc" != 0 ]; then
     {
       echo
-      echo "PipesHub is stopped and nothing is lost: MongoDB and ArangoDB still hold everything. Details: $LOG"
+      echo "PipesHub is stopped and nothing is lost: the stores it ran on still hold everything. Details: $LOG"
       echo "To go on from here, run this command again. To go back to how it was, run it with --back."
     } >&2 || true
   fi

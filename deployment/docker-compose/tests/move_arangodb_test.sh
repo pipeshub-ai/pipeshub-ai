@@ -128,12 +128,14 @@ install; RESTARTED=1 FENCE=retired run --yes
 check "a copy ArangoDB restarted under is made again from the start" "$RC $(steps)" "graph bulk|graph reset --wipe-target --confirm org1|graph bulk|graph verify"
 
 echo "== --back"
-for state in active:"" readonly:"migrate-to-postgres --reset|reopen|" retired:"rollback-to-mongo|"; do
+for state in active:"" readonly:"" retired:"rollback-to-mongo|"; do
   install; FENCE="${state%%:*}" run --back
-  check_eq "from a MongoDB that is ${state%%:*}, the app starts on the old stores" "$RC $(steps) $(switched)" "0 stop|${state#*:}restart-arango|start-old "
+  check_eq "from a MongoDB that is ${state%%:*}, the app starts on the old stores" "$RC $(steps) $(switched)" "0 stop|${state#*:}migrate-to-postgres --reset|reopen|restart-arango|start-old "
 done
 install; FENCE=retired FAIL="rollback-to-mongo " run --back
-check_not "MongoDB that is not the store again gets no app" "$RC $(steps)" "start"
+check_not "MongoDB that is not the store again gets no app" "$RC $(steps)" "start-old"
+install PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml; FENCE=retired run --back
+check_eq "documents that were on PostgreSQL before the move stay there" "$RC $(steps)" "0 stop|restart-arango|start-old"
 install PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml:docker-compose.postgres-graph.yml; run --back
 check_eq "a move that ended is not undone" "$RC $(steps)" "1 "
 

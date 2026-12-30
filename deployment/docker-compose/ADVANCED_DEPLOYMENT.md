@@ -186,18 +186,18 @@ scripts/move-arangodb-to-postgres.sh           # the move
 **What to expect**
 
 - PipesHub is unavailable from the moment you confirm until the command ends. The time depends on how much you have
-  indexed; the backup is often the longest part. Do not upgrade or start PipesHub meanwhile.
+  indexed. The backup is often the longest part, because it includes several GB of downloaded model files; if you have just
+  made one yourself, `--no-backup` skips it. Do not upgrade or start PipesHub meanwhile.
 - You need free disk space for the backup and for a second copy of your documents and graph.
 - The command stops the application, backs up the whole install, copies, compares every row, and checks that a sample of
   50 people can open the same records as before. Only then does PipesHub start on PostgreSQL.
+- Everyone has to sign in again afterwards.
 
 **If it stops partway**, it says what happened and whether PipesHub is running. Nothing is switched before the comparison
-passes. Run the same command again to go on, or go back:
+passes, so run the same command again to go on, even after a closed terminal or a restart. Or go back to how it was:
 
 ```bash
-scripts/rollback-to-mongo.sh
-docker compose -p pipeshub-ai restart arango   # your project's name, if it is not pipeshub-ai
-./install.sh
+scripts/move-arangodb-to-postgres.sh --back
 ```
 
 **After it succeeds**, sign in, search for something you know and open it. The old data stays in the volumes
